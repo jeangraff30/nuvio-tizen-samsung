@@ -540,14 +540,13 @@ public sealed class NuvioSupabaseClient : IDisposable
             // Optional RPC.
         }
 
-        // 6. Pull Watch Progress (Continue Watching)
+        // 6. Pull Watch Progress (Continue Watching) — sem limite 100 (paridade Android WatchProgressSyncService)
         var watchProgress = new List<WatchProgressEntry>();
         try
         {
             var wpPayload = new JsonObject
             {
-                ["p_profile_id"] = activeProfile.Id,
-                ["p_limit"] = 100
+                ["p_profile_id"] = activeProfile.Id
             }.ToJsonString();
             var wpBody = await ExecuteAuthed(HttpMethod.Post, "/rest/v1/rpc/sync_pull_watch_progress", wpPayload).ConfigureAwait(false);
             if (JsonNode.Parse(wpBody) is JsonArray wpArr)
@@ -634,19 +633,26 @@ public sealed class NuvioSupabaseClient : IDisposable
             // Optional RPC.
         }
 
-        // 8. Pull Watched items
+        // 8. Pull Watched items (paginado em blocos de 900, paridade Android WatchedItemsSyncService)
         var watchedItems = new List<WatchedItemEntry>();
         try
         {
-            var wiPayload = new JsonObject
+            const int watchedPageSize = 900;
+            const int maxWatchedPages = 15;
+            for (int page = 1; page <= maxWatchedPages; page++)
             {
-                ["p_profile_id"] = activeProfile.Id,
-                ["p_page"] = 1,
-                ["p_page_size"] = 300
-            }.ToJsonString();
-            var wiBody = await ExecuteAuthed(HttpMethod.Post, "/rest/v1/rpc/sync_pull_watched_items", wiPayload).ConfigureAwait(false);
-            if (JsonNode.Parse(wiBody) is JsonArray wiArr)
-            {
+                var wiPayload = new JsonObject
+                {
+                    ["p_profile_id"] = activeProfile.Id,
+                    ["p_page"] = page,
+                    ["p_page_size"] = watchedPageSize
+                }.ToJsonString();
+                var wiBody = await ExecuteAuthed(HttpMethod.Post, "/rest/v1/rpc/sync_pull_watched_items", wiPayload).ConfigureAwait(false);
+                if (JsonNode.Parse(wiBody) is not JsonArray wiArr || wiArr.Count == 0)
+                {
+                    break;
+                }
+
                 foreach (var row in wiArr.OfType<JsonObject>())
                 {
                     var contentId = GetString(row, "content_id");
@@ -660,6 +666,11 @@ public sealed class NuvioSupabaseClient : IDisposable
                         Episode = row["episode"]?.GetValue<int?>(),
                         WatchedAtMs = row["watched_at"]?.GetValue<long?>() ?? 0
                     });
+                }
+
+                if (wiArr.Count < watchedPageSize)
+                {
+                    break;
                 }
             }
         }

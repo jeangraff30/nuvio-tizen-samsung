@@ -1202,6 +1202,9 @@ public sealed partial class PocMainShell
     }
 
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> _verifiedNextUpKeys = new(StringComparer.OrdinalIgnoreCase);
+    private int _cwEnrichRunning;
+    private int _cwEnrichPending;
+    private int _cwEnrichRetryCount;
 
     private static bool NeedsContinueWatchingEnrichment(WatchProgressEntry w)
     {
@@ -1332,6 +1335,33 @@ public sealed partial class PocMainShell
 
     private async Task EnrichContinueWatchingMetadataAsync()
     {
+        if (Interlocked.Exchange(ref _cwEnrichRunning, 1) != 0)
+        {
+            Interlocked.Exchange(ref _cwEnrichPending, 1);
+            return;
+        }
+
+        try
+        {
+            do
+            {
+                Interlocked.Exchange(ref _cwEnrichPending, 0);
+                await RunContinueWatchingEnrichmentPassAsync().ConfigureAwait(false);
+            }
+            while (Interlocked.Exchange(ref _cwEnrichPending, 0) != 0);
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _cwEnrichRunning, 0);
+            if (Interlocked.Exchange(ref _cwEnrichPending, 0) != 0)
+            {
+                _ = EnrichContinueWatchingMetadataAsync();
+            }
+        }
+    }
+
+    private async Task RunContinueWatchingEnrichmentPassAsync()
+    {
         var stateSnapshot = _store.Current;
         var cwCards = WatchProgressEntry.DeduplicateForContinueWatching(
             stateSnapshot.WatchProgress,
@@ -1340,11 +1370,13 @@ public sealed partial class PocMainShell
         var completedSeeds = WatchProgressEntry.ExtractCompletedSeriesSeeds(
             stateSnapshot.WatchProgress,
             stateSnapshot.WatchedItems,
-            maxCount: 32);
+            maxCount: 48);
 
         var workBySeries = new Dictionary<string, (WatchProgressEntry Entry, bool NeedsNextUpCheck)>(StringComparer.OrdinalIgnoreCase);
+        var seedBySeries = new Dictionary<string, WatchProgressEntry>(StringComparer.OrdinalIgnoreCase);
         foreach (var seed in completedSeeds)
         {
+            seedBySeries[seed.NormalizedSeriesKey] = seed;
             bool needsCheck = NeedsContinueWatchingNextUpVerification(seed);
             bool needsArt = NeedsContinueWatchingEnrichment(seed);
             if (needsCheck || needsArt)
@@ -1360,7 +1392,9 @@ public sealed partial class PocMainShell
             }
         }
 
-        var items = workBySeries.Values.Take(32).ToList();
+        var items = workBySeries.Values.Take(48).ToList();
+        NuvioDiagnosticsLog.Write("HOME",
+            $"ContinueWatching pipeline: wp={stateSnapshot.WatchProgress.Count}, watched={stateSnapshot.WatchedItems.Count}, seeds={completedSeeds.Count}, cardsAtuais={cwCards.Count}, aVerificar={items.Count}");
         if (items.Count == 0) return;
 
         List<AddonManifest> manifests;
@@ -1411,10 +1445,12 @@ public sealed partial class PocMainShell
                     {
                         try
                         {
-                            var cand = await _addons.FetchMetaAsync(mUrl, primaryType, lookupId).ConfigureAwait(false);
+                            using var reqCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                            var cand = await _addons.FetchMetaAsync(mUrl, primaryType, lookupId, reqCts.Token).ConfigureAwait(false);
                             if (cand is null && isKitsu && !primaryType.Equals("anime", StringComparison.OrdinalIgnoreCase))
                             {
-                                cand = await _addons.FetchMetaAsync(mUrl, "anime", lookupId).ConfigureAwait(false);
+                                using var reqCts2 = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                                cand = await _addons.FetchMetaAsync(mUrl, "anime", lookupId, reqCts2.Token).ConfigureAwait(false);
                             }
                             if (cand is not null)
                             {
@@ -1453,7 +1489,8 @@ public sealed partial class PocMainShell
                     // 2. For IMDb IDs (tt...), try Cinemeta (with series/movie fallback), then installed meta addons if Videos missing
                     try
                     {
-                        meta = await _addons.FetchMetaAsync(CinemetaBaseUrl, primaryType, lookupId).ConfigureAwait(false);
+                        using var cmCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                        meta = await _addons.FetchMetaAsync(CinemetaBaseUrl, primaryType, lookupId, cmCts.Token).ConfigureAwait(false);
                     }
                     catch { }
 
@@ -1461,7 +1498,8 @@ public sealed partial class PocMainShell
                     {
                         try
                         {
-                            var altMeta = await _addons.FetchMetaAsync(CinemetaBaseUrl, altType, lookupId).ConfigureAwait(false);
+                            using var altCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                            var altMeta = await _addons.FetchMetaAsync(CinemetaBaseUrl, altType, lookupId, altCts.Token).ConfigureAwait(false);
                             if (altMeta is not null && (meta is null || (meta.Videos.Count == 0 && altMeta.Videos.Count > 0)))
                             {
                                 meta = altMeta;
@@ -1482,7 +1520,8 @@ public sealed partial class PocMainShell
                         {
                             try
                             {
-                                var cand = await _addons.FetchMetaAsync(mUrl, "series", lookupId).ConfigureAwait(false);
+                                using var addonCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                                var cand = await _addons.FetchMetaAsync(mUrl, "series", lookupId, addonCts.Token).ConfigureAwait(false);
                                 if (cand is not null && cand.Videos.Count > 0)
                                 {
                                     meta = meta is null ? cand : meta with { Videos = cand.Videos };
@@ -1513,13 +1552,15 @@ public sealed partial class PocMainShell
                 if (meta is not null && _tmdb.IsConfigured &&
                     (_store.Current.Settings.EnrichMetadataWithTmdbPtBr || IsRawContentId(meta.Name) || string.IsNullOrWhiteSpace(meta.Background)))
                 {
-                    meta = await _tmdb.EnrichMetaAsync(meta, "pt-BR").ConfigureAwait(false);
+                    using var tmdbCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                    meta = await _tmdb.EnrichMetaAsync(meta, "pt-BR", tmdbCts.Token).ConfigureAwait(false);
                 }
 
                 // 4. Fallback TMDB para episódios reais quando Cinemeta/addon não retornou `Videos`
                 if (needVideos && meta is not null && meta.Videos.Count == 0 && _tmdb.IsConfigured && (isImdb || isTmdb || !string.IsNullOrWhiteSpace(meta.ImdbId)))
                 {
-                    meta = await _tmdb.PopulateEpisodesFromTmdbAsync(meta, entry.Season ?? 1, "pt-BR").ConfigureAwait(false);
+                    using var epCts = new CancellationTokenSource(TimeSpan.FromSeconds(6));
+                    meta = await _tmdb.PopulateEpisodesFromTmdbAsync(meta, entry.Season ?? 1, "pt-BR", epCts.Token).ConfigureAwait(false);
                 }
 
                 if (meta is null) return;
@@ -1571,11 +1612,13 @@ public sealed partial class PocMainShell
                 }
             }
 
+            var matchedKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var next = prev.WatchProgress.Select(w =>
             {
                 var updated = w;
                 if (enrichedByKey.TryGetValue(w.NormalizedSeriesKey, out var meta))
                 {
+                    matchedKeys.Add(w.NormalizedSeriesKey);
                     updated = updated with
                     {
                         Name = !IsRawContentId(meta.Name) ? meta.Name : updated.Name,
@@ -1586,6 +1629,7 @@ public sealed partial class PocMainShell
                 }
                 if (nextUpBySeries.TryGetValue(w.NormalizedSeriesKey, out var nu))
                 {
+                    matchedKeys.Add(w.NormalizedSeriesKey);
                     updated = updated with
                     {
                         NextUpVerifiedSeason = nu.CompletedS,
@@ -1594,15 +1638,94 @@ public sealed partial class PocMainShell
                         NextAiredSeason = nu.Res.HasNextEpisode ? nu.Res.NextSeason : null,
                         NextAiredEpisode = nu.Res.HasNextEpisode ? nu.Res.NextEpisode : null,
                         NextAiredVideoId = nu.Res.HasNextEpisode ? nu.Res.NextVideoId : null,
-                        NextAiredEpisodeTitle = nu.Res.HasNextEpisode ? nu.Res.NextEpisodeTitle : null
+                        NextAiredEpisodeTitle = nu.Res.HasNextEpisode ? nu.Res.NextEpisodeTitle : null,
+                        NextAiredReleasedMs = nu.Res.HasNextEpisode ? nu.Res.NextReleasedMs : null
                     };
                 }
                 return updated;
             }).ToList();
+
+            // Séries presentes apenas em WatchedItems (Supabase/Trakt/Simkl) com próximo episódio confirmado:
+            // persiste um seed verificado em WatchProgress para aparecer imediatamente na Home e sobreviver a reinícios.
+            foreach (var (seriesKey, nu) in nextUpBySeries)
+            {
+                if (matchedKeys.Contains(seriesKey) || !nu.Res.HasNextEpisode) continue;
+                enrichedByKey.TryGetValue(seriesKey, out var meta);
+                seedBySeries.TryGetValue(seriesKey, out var seed);
+
+                var cleanId = !string.IsNullOrWhiteSpace(seed?.ContentId) ? seed!.ContentId : seriesKey;
+                var cType = !string.IsNullOrWhiteSpace(meta?.Type) && !meta!.Type.Equals("movie", StringComparison.OrdinalIgnoreCase)
+                    ? meta.Type
+                    : (!string.IsNullOrWhiteSpace(seed?.ContentType) ? seed!.ContentType : "series");
+                var name = meta is not null && !IsRawContentId(meta.Name)
+                    ? meta.Name
+                    : (!string.IsNullOrWhiteSpace(seed?.Name) ? seed!.Name : cleanId);
+                long lastWatched = seed?.LastWatchedMs > 0
+                    ? seed.LastWatchedMs
+                    : DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+
+                next.Add(new WatchProgressEntry
+                {
+                    ProgressKey = WatchProgressEntry.BuildProgressKey(cleanId, nu.CompletedS, nu.CompletedE),
+                    ContentId = cleanId,
+                    ContentType = cType,
+                    VideoId = $"{cleanId}:{nu.CompletedS}:{nu.CompletedE}",
+                    Name = name,
+                    Poster = meta?.Poster,
+                    Backdrop = meta?.Background,
+                    Logo = meta?.Logo,
+                    Season = nu.CompletedS,
+                    Episode = nu.CompletedE,
+                    PositionMs = 1,
+                    DurationMs = 1,
+                    LastWatchedMs = lastWatched,
+                    NextUpVerifiedSeason = nu.CompletedS,
+                    NextUpVerifiedEpisode = nu.CompletedE,
+                    HasNextAiredEpisode = true,
+                    NextAiredSeason = nu.Res.NextSeason,
+                    NextAiredEpisode = nu.Res.NextEpisode,
+                    NextAiredVideoId = nu.Res.NextVideoId,
+                    NextAiredEpisodeTitle = nu.Res.NextEpisodeTitle,
+                    NextAiredReleasedMs = nu.Res.NextReleasedMs
+                });
+            }
+
+            next = next.OrderByDescending(w => w.LastWatchedMs).Take(1000).ToList();
             return prev with { WatchProgress = next };
         });
 
+        var finalSnapshot = _store.Current;
+        var finalCw = WatchProgressEntry.DeduplicateForContinueWatching(
+            finalSnapshot.WatchProgress,
+            maxCount: 20,
+            watchedItems: finalSnapshot.WatchedItems);
+        var summary = string.Join(", ", finalCw.Take(8).Select(c =>
+            c.Season is > 0 && c.Episode is > 0
+                ? $"{c.Name}({(c.IsNextUp ? "NextUp " : "")}S{c.Season:00}E{c.Episode:00})"
+                : c.Name));
+        NuvioDiagnosticsLog.Write("HOME", $"ContinueWatching pronto: {finalCw.Count} card(s) [{summary}]");
+
         UiThreadDispatcher.Post(() => PushHomeDataToUi(_loadedManifests.Count));
+
+        // Se algum seed concluído falhou por timeout transitório de rede (ainda sem HasNextAiredEpisode),
+        // agenda nova tentativa automática em 12s (máx. 2 retries) para nunca ficar preso com apenas ~3 cards!
+        int remainingUnverified = completedSeeds.Count(s =>
+            s.Season is > 0 && s.Episode is > 0 &&
+            !_verifiedNextUpKeys.ContainsKey($"{s.NormalizedSeriesKey}:{s.Season}:{s.Episode}") &&
+            !finalSnapshot.WatchProgress.Any(w =>
+                string.Equals(w.NormalizedSeriesKey, s.NormalizedSeriesKey, StringComparison.OrdinalIgnoreCase) &&
+                w.HasNextAiredEpisode.HasValue &&
+                w.NextUpVerifiedSeason == s.Season &&
+                w.NextUpVerifiedEpisode == s.Episode));
+        if (remainingUnverified > 0 && Interlocked.Increment(ref _cwEnrichRetryCount) <= 2)
+        {
+            NuvioDiagnosticsLog.Write("HOME", $"ContinueWatching: {remainingUnverified} série(s) ainda sem verificação de NextUp; agendando retry #{_cwEnrichRetryCount} em 12s");
+            _ = Task.Run(async () =>
+            {
+                await Task.Delay(TimeSpan.FromSeconds(12)).ConfigureAwait(false);
+                await EnrichContinueWatchingMetadataAsync().ConfigureAwait(false);
+            });
+        }
     }
 
     private static (int Season, int Episode, string? VideoId) FindFurthestCompletedEpisode(AppPersistedState state, string seriesKey)
@@ -1670,7 +1793,8 @@ public sealed partial class PocMainShell
                         w.NextUpVerifiedEpisode == furthestE &&
                         w.HasNextAiredEpisode == res.HasNextEpisode &&
                         w.NextAiredSeason == (res.HasNextEpisode ? res.NextSeason : null) &&
-                        w.NextAiredEpisode == (res.HasNextEpisode ? res.NextEpisode : null))
+                        w.NextAiredEpisode == (res.HasNextEpisode ? res.NextEpisode : null) &&
+                        w.NextAiredReleasedMs == (res.HasNextEpisode ? res.NextReleasedMs : null))
                     {
                         return w;
                     }
@@ -1683,7 +1807,8 @@ public sealed partial class PocMainShell
                         NextAiredSeason = res.HasNextEpisode ? res.NextSeason : null,
                         NextAiredEpisode = res.HasNextEpisode ? res.NextEpisode : null,
                         NextAiredVideoId = res.HasNextEpisode ? res.NextVideoId : null,
-                        NextAiredEpisodeTitle = res.HasNextEpisode ? res.NextEpisodeTitle : null
+                        NextAiredEpisodeTitle = res.HasNextEpisode ? res.NextEpisodeTitle : null,
+                        NextAiredReleasedMs = res.HasNextEpisode ? res.NextReleasedMs : null
                     };
                 }).ToList();
                 return changed ? prev with { WatchProgress = next } : prev;

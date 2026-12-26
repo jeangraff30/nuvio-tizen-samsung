@@ -183,4 +183,204 @@ public sealed class ContinueWatchingNextUpTests
         Assert.True(res.HasKnownCatalog);
         Assert.False(res.HasNextEpisode);
     }
+
+    [Fact]
+    public void ExtractCompletedSeriesSeeds_IncludesWatchedItemsOnlySeries_AndCleansEpisodeSuffix()
+    {
+        var watched = new[]
+        {
+            new WatchedItemEntry
+            {
+                ContentId = "tt1111111",
+                ContentType = "series",
+                Title = "Severance — S01E03",
+                Season = 1,
+                Episode = 3,
+                WatchedAtMs = 10_000
+            },
+            new WatchedItemEntry
+            {
+                ContentId = "tt1111111",
+                ContentType = "series",
+                Title = "Severance — S01E05",
+                Season = 1,
+                Episode = 5,
+                WatchedAtMs = 20_000
+            },
+            new WatchedItemEntry
+            {
+                ContentId = "tt2222222",
+                ContentType = "movie",
+                Title = "Watched Movie Only",
+                WatchedAtMs = 30_000
+            }
+        };
+
+        var seeds = WatchProgressEntry.ExtractCompletedSeriesSeeds(
+            Array.Empty<WatchProgressEntry>(),
+            watchedItems: watched);
+
+        Assert.Single(seeds);
+        Assert.Equal("tt1111111", seeds[0].ContentId);
+        Assert.Equal("Severance", seeds[0].Name);
+        Assert.Equal(1, seeds[0].Season);
+        Assert.Equal(5, seeds[0].Episode);
+        Assert.Equal(20_000, seeds[0].LastWatchedMs);
+        Assert.True(seeds[0].IsCompleted);
+    }
+
+    [Fact]
+    public void DeduplicateForContinueWatching_EmitsVerifiedNextUpForWatchedItemsOnlySeries()
+    {
+        var watched = new[]
+        {
+            new WatchedItemEntry
+            {
+                ContentId = "tt3333333",
+                ContentType = "tv",
+                Title = "Frieren — S01E12",
+                Season = 1,
+                Episode = 12,
+                WatchedAtMs = 50_000
+            }
+        };
+
+        // Sem resolver, nunca fabrica Ep 13 às cegas
+        var unverified = WatchProgressEntry.DeduplicateForContinueWatching(
+            Array.Empty<WatchProgressEntry>(),
+            watchedItems: watched);
+        Assert.Empty(unverified);
+
+        // Com resolver confirmando S01E13, gera card NextUp limpo
+        var verified = WatchProgressEntry.DeduplicateForContinueWatching(
+            Array.Empty<WatchProgressEntry>(),
+            watchedItems: watched,
+            nextEpisodeResolver: (key, s, e) =>
+                key == "tt3333333" && s == 1 && e == 12
+                    ? new NextEpisodeResolution(true, true, 1, 13, "tt3333333:1:13", "Aversion to One's Own Kind")
+                    : default);
+
+        Assert.Single(verified);
+        Assert.True(verified[0].IsNextUp);
+        Assert.Equal("Frieren", verified[0].Name);
+        Assert.Equal(1, verified[0].Season);
+        Assert.Equal(13, verified[0].Episode);
+        Assert.Equal("tt3333333:1:13", verified[0].VideoId);
+        Assert.Equal(50_000, verified[0].LastWatchedMs);
+    }
+
+    [Fact]
+    public void DeduplicateForContinueWatching_PreservesEarlyInProgressItems_WithPositionAboveZero()
+    {
+        var entry = new WatchProgressEntry
+        {
+            ProgressKey = "tt4444444",
+            ContentId = "tt4444444",
+            ContentType = "movie",
+            VideoId = "tt4444444",
+            Name = "Filme Recém Iniciado",
+            PositionMs = 2_500,
+            DurationMs = 6_000_000,
+            LastWatchedMs = 99_000
+        };
+
+        var cw = WatchProgressEntry.DeduplicateForContinueWatching(new[] { entry });
+        Assert.Single(cw);
+        Assert.Equal("tt4444444", cw[0].ContentId);
+        Assert.False(cw[0].IsNextUp);
+    }
+
+    [Fact]
+    public void DeduplicateForContinueWatching_CollapsesDuplicateSeriesAcrossDifferentIdNamespaces()
+    {
+        // Mesmo título ("Blue Box") em IDs diferentes (tt vs kitsu) -> exibe APENAS a última visualização (T2 E6)!
+        var entries = new[]
+        {
+            new WatchProgressEntry
+            {
+                ProgressKey = "kitsu:47083_s1e5",
+                ContentId = "kitsu:47083",
+                ContentType = "series",
+                VideoId = "kitsu:47083:5",
+                Name = "Blue Box",
+                Season = 1,
+                Episode = 5,
+                PositionMs = 400_000,
+                DurationMs = 1_440_000,
+                LastWatchedMs = 100_000
+            },
+            new WatchProgressEntry
+            {
+                ProgressKey = "tt30093910_s2e6",
+                ContentId = "tt30093910",
+                ContentType = "series",
+                VideoId = "tt30093910:2:6",
+                Name = "Blue Box",
+                Season = 2,
+                Episode = 6,
+                PositionMs = 600_000,
+                DurationMs = 1_440_000,
+                LastWatchedMs = 200_000
+            }
+        };
+
+        var cw = WatchProgressEntry.DeduplicateForContinueWatching(entries);
+        Assert.Single(cw);
+        Assert.Equal("tt30093910", cw[0].ContentId);
+        Assert.Equal(2, cw[0].Season);
+        Assert.Equal(6, cw[0].Episode);
+    }
+
+    [Fact]
+    public void DeduplicateForContinueWatching_PromotesNewlyAiredEpisodeOrRenewedSeasonToFront()
+    {
+        long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        long tenDaysAgo = nowMs - (10L * 24 * 60 * 60 * 1000);
+        long twoDaysAgo = nowMs - (2L * 24 * 60 * 60 * 1000);
+        long airedToday = nowMs - (2L * 60 * 60 * 1000);
+
+        // Série antiga cuja nova temporada/ep estreou HOJE deve pular para a frente de outra série vista há 2 dias!
+        var renewedSeries = new WatchProgressEntry
+        {
+            ProgressKey = "tt9001_s1e12",
+            ContentId = "tt9001",
+            ContentType = "series",
+            VideoId = "tt9001:1:12",
+            Name = "Série Renovada",
+            Season = 1,
+            Episode = 12,
+            PositionMs = 1_440_000,
+            DurationMs = 1_440_000,
+            LastWatchedMs = tenDaysAgo,
+            NextUpVerifiedSeason = 1,
+            NextUpVerifiedEpisode = 12,
+            HasNextAiredEpisode = true,
+            NextAiredSeason = 2,
+            NextAiredEpisode = 1,
+            NextAiredVideoId = "tt9001:2:1",
+            NextAiredReleasedMs = airedToday
+        };
+
+        var recentShow = new WatchProgressEntry
+        {
+            ProgressKey = "tt9002_s1e3",
+            ContentId = "tt9002",
+            ContentType = "series",
+            VideoId = "tt9002:1:3",
+            Name = "Série Vista Ontem",
+            Season = 1,
+            Episode = 3,
+            PositionMs = 500_000,
+            DurationMs = 2_400_000,
+            LastWatchedMs = twoDaysAgo
+        };
+
+        var cw = WatchProgressEntry.DeduplicateForContinueWatching(new[] { recentShow, renewedSeries });
+        Assert.Equal(2, cw.Count);
+        Assert.Equal("tt9001", cw[0].ContentId);
+        Assert.Equal(2, cw[0].Season);
+        Assert.Equal(1, cw[0].Episode);
+        Assert.True(cw[0].IsNewReleasePromotion());
+        Assert.Equal("tt9002", cw[1].ContentId);
+    }
 }

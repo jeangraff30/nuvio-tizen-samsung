@@ -341,13 +341,16 @@ public sealed partial class PocMainShell
         var (addedWatched, addedLib, addedPb) = MergeTrackingSnapshot(snap);
         NuvioDiagnosticsLog.Write("SYNC", $"Trakt sync: +{addedWatched} assistidos, +{addedLib} biblioteca, +{addedPb} em andamento");
         if (addedPb > 0 || addedWatched > 0) _ = EnrichContinueWatchingMetadataAsync();
-        if (showToast)
+        if (showToast || addedPb > 0 || addedWatched > 0 || addedLib > 0)
         {
             UiThreadDispatcher.Post(() =>
             {
                 PushHomeDataToUi(_loadedManifests.Count);
                 RefreshLibraryView();
-                _settingsView.SetStatus($"Trakt sincronizado: +{addedWatched} assistidos, +{addedLib} biblioteca, +{addedPb} em andamento.");
+                if (showToast)
+                {
+                    _settingsView.SetStatus($"Trakt sincronizado: +{addedWatched} assistidos, +{addedLib} biblioteca, +{addedPb} em andamento.");
+                }
             });
         }
     }
@@ -361,13 +364,16 @@ public sealed partial class PocMainShell
         var (addedWatched, addedLib, addedPb) = MergeTrackingSnapshot(snap);
         NuvioDiagnosticsLog.Write("SYNC", $"Simkl sync: +{addedWatched} assistidos, +{addedLib} biblioteca, +{addedPb} em andamento");
         if (addedPb > 0 || addedWatched > 0) _ = EnrichContinueWatchingMetadataAsync();
-        if (showToast)
+        if (showToast || addedPb > 0 || addedWatched > 0 || addedLib > 0)
         {
             UiThreadDispatcher.Post(() =>
             {
                 PushHomeDataToUi(_loadedManifests.Count);
                 RefreshLibraryView();
-                _settingsView.SetStatus($"Simkl sincronizado: +{addedWatched} assistidos, +{addedLib} biblioteca, +{addedPb} em andamento.");
+                if (showToast)
+                {
+                    _settingsView.SetStatus($"Simkl sincronizado: +{addedWatched} assistidos, +{addedLib} biblioteca, +{addedPb} em andamento.");
+                }
             });
         }
     }

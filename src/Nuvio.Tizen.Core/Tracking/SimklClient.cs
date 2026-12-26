@@ -502,7 +502,13 @@ public sealed class SimklClient
                 foreach (var entry in shows.OfType<JsonObject>())
                 {
                     var status = entry["status"]?.GetValue<string>() ?? string.Empty;
-                    var show = entry["show"]?.AsObject();
+                    if (status.Equals("dropped", StringComparison.OrdinalIgnoreCase) ||
+                        status.Equals("notinteresting", StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    var show = (entry["show"] ?? entry["anime"])?.AsObject();
                     var id = ExtractPrimaryId(show?["ids"]?.AsObject());
                     if (string.IsNullOrWhiteSpace(id)) continue;
                     var title = show?["title"]?.GetValue<string>() ?? id;
@@ -530,6 +536,8 @@ public sealed class SimklClient
                             {
                                 int epNum = epObj["number"]?.GetValue<int>() ?? 0;
                                 if (epNum <= 0) continue;
+                                var epWatchedRaw = epObj["watched_at"]?.GetValue<string>();
+                                long epTs = !string.IsNullOrWhiteSpace(epWatchedRaw) ? ParseIsoToMs(epWatchedRaw) : ts;
                                 snapshot.WatchedItems.Add(new WatchedItemEntry
                                 {
                                     ContentId = id,
@@ -537,9 +545,28 @@ public sealed class SimklClient
                                     Title = $"{title} — S{seasonNum:00}E{epNum:00}",
                                     Season = seasonNum,
                                     Episode = epNum,
-                                    WatchedAtMs = ts
+                                    WatchedAtMs = epTs
                                 });
                             }
+                        }
+                    }
+                    else if (entry["episodes"] is JsonArray flatEps)
+                    {
+                        foreach (var epObj in flatEps.OfType<JsonObject>())
+                        {
+                            int epNum = epObj["number"]?.GetValue<int>() ?? 0;
+                            if (epNum <= 0) continue;
+                            var epWatchedRaw = epObj["watched_at"]?.GetValue<string>();
+                            long epTs = !string.IsNullOrWhiteSpace(epWatchedRaw) ? ParseIsoToMs(epWatchedRaw) : ts;
+                            snapshot.WatchedItems.Add(new WatchedItemEntry
+                            {
+                                ContentId = id,
+                                ContentType = "series",
+                                Title = $"{title} — S01E{epNum:00}",
+                                Season = 1,
+                                Episode = epNum,
+                                WatchedAtMs = epTs
+                            });
                         }
                     }
                 }

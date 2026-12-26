@@ -76,6 +76,35 @@ public sealed record WatchProgressEntry
     public int? NextAiredEpisode { get; init; }
     public string? NextAiredVideoId { get; init; }
     public string? NextAiredEpisodeTitle { get; init; }
+    public long? NextAiredReleasedMs { get; init; }
+
+    /// <summary>
+    /// Verdadeiro quando um novo episódio ou nova temporada estreou DEPOIS da última vez que o usuário
+    /// concluiu o episódio anterior (janela de 60 dias, paridade com `isReleaseAlert` do Nuvio Android),
+    /// promovendo automaticamente o card para a frente da fileira Continue Assistindo.
+    /// </summary>
+    public bool IsNewReleasePromotion(long? nowMs = null)
+    {
+        if (!IsNextUp || NextAiredReleasedMs is not long relMs || relMs <= 0) return false;
+        long now = nowMs ?? DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        const long sixtyDaysMs = 60L * 24 * 60 * 60 * 1000;
+        const long oneDayToleranceMs = 24L * 60 * 60 * 1000;
+        return relMs > LastWatchedMs &&
+               relMs <= now + oneDayToleranceMs &&
+               (now - relMs) < sixtyDaysMs;
+    }
+
+    public long GetEffectiveSortTimestampMs(long? nowMs = null)
+    {
+        long now = nowMs ?? DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        if (IsNewReleasePromotion(now))
+        {
+            return Math.Min(NextAiredReleasedMs!.Value, now);
+        }
+        return LastWatchedMs;
+    }
+
+    public long EffectiveSortTimestampMs => GetEffectiveSortTimestampMs();
 
     public double ProgressFraction =>
         DurationMs > 0 ? Math.Clamp((double)PositionMs / DurationMs, 0.0, 1.0) : 0.0;
@@ -176,10 +205,36 @@ public sealed record WatchProgressEntry
         return $"{completed.ContentId}:{nextSeason}:{nextEpisode}";
     }
 
+    private static bool IsSeriesContentType(string? contentType) =>
+        !string.IsNullOrWhiteSpace(contentType) &&
+        (contentType.Equals("series", StringComparison.OrdinalIgnoreCase) ||
+         contentType.Equals("tv", StringComparison.OrdinalIgnoreCase) ||
+         contentType.Equals("anime", StringComparison.OrdinalIgnoreCase));
+
+    private static string CleanWatchedSeriesName(string? rawTitle, string fallbackId)
+    {
+        if (string.IsNullOrWhiteSpace(rawTitle)) return fallbackId;
+        var s = rawTitle.Trim();
+        int dashIdx = s.LastIndexOf(" — S", StringComparison.OrdinalIgnoreCase);
+        if (dashIdx <= 0) dashIdx = s.LastIndexOf(" - S", StringComparison.OrdinalIgnoreCase);
+        if (dashIdx > 0 && dashIdx + 5 < s.Length && char.IsDigit(s[dashIdx + 4]))
+        {
+            s = s[..dashIdx].Trim();
+        }
+        return string.IsNullOrWhiteSpace(s) ? fallbackId : s;
+    }
+
+    private static bool IsNonRawName(string? name) =>
+        !string.IsNullOrWhiteSpace(name) &&
+        !name.StartsWith("tt", StringComparison.OrdinalIgnoreCase) &&
+        !name.StartsWith("kitsu:", StringComparison.OrdinalIgnoreCase) &&
+        !name.StartsWith("tmdb:", StringComparison.OrdinalIgnoreCase);
+
     /// <summary>
     /// Builds Continue Watching cards matching Nuvio Android's `nextUpFromFurthestEpisode` policy:
     /// - At most ONE card per movie/series, ordered by most recent activity (`LastWatchedMs`).
-    /// - For series, finds the furthest completed episode `(Season, Episode)` across `WatchProgress` + `WatchedItems`.
+    /// - For series, finds the furthest completed episode `(Season, Episode)` across `WatchProgress` + `WatchedItems`
+    ///   (including series present only in `WatchedItems`, matching Android `observeNextUpSeeds`).
     /// - An older incomplete episode (e.g. Ep 67) NEVER overrides a further completed episode (e.g. Ep 78 -> NextUp Ep 79),
     ///   unless the user actively played it MORE RECENTLY than the furthest completed episode.
     /// </summary>
@@ -220,17 +275,84 @@ public sealed record WatchProgressEntry
             list.Add(entry);
         }
 
-        var candidates = new List<WatchProgressEntry>();
-        foreach (var (key, list) in groups)
+        var allKeys = new HashSet<string>(groups.Keys, StringComparer.OrdinalIgnoreCase);
+        foreach (var wk in watchedByKey.Keys)
         {
+            allKeys.Add(wk);
+        }
+
+        var candidates = new List<WatchProgressEntry>();
+        foreach (var key in allKeys)
+        {
+            groups.TryGetValue(key, out var list);
+            watchedByKey.TryGetValue(key, out var wItems);
+
+            if (list is null || list.Count == 0)
+            {
+                // Série presente apenas em WatchedItems (ex.: sincronizada de Supabase/Trakt/Simkl):
+                // só emite card NextUp diretamente se houver resolver em memória confirmando o próximo episódio.
+                if (nextEpisodeResolver is null || wItems is null || wItems.Count == 0) continue;
+
+                int wFurthestS = -1;
+                int wFurthestE = -1;
+                long wFurthestTs = -1;
+                WatchedItemEntry? wBest = null;
+                foreach (var w in wItems)
+                {
+                    if (w.Season is not > 0 || w.Episode is not > 0) continue;
+                    int s = w.Season.Value;
+                    int ep = w.Episode.Value;
+                    if (s > wFurthestS || (s == wFurthestS && ep > wFurthestE) || (s == wFurthestS && ep == wFurthestE && w.WatchedAtMs > wFurthestTs))
+                    {
+                        wFurthestS = s;
+                        wFurthestE = ep;
+                        wFurthestTs = w.WatchedAtMs;
+                        wBest = w;
+                    }
+                }
+                if (wBest is null || wFurthestS <= 0 || wFurthestE <= 0) continue;
+
+                var res = nextEpisodeResolver(key, wFurthestS, wFurthestE);
+                if (!res.HasKnownCatalog || !res.HasNextEpisode || res.NextSeason <= 0 || res.NextEpisode <= 0) continue;
+
+                var cType = IsSeriesContentType(wBest.ContentType) ? wBest.ContentType : "series";
+                var cleanName = wItems
+                    .Select(w => CleanWatchedSeriesName(w.Title, string.Empty))
+                    .FirstOrDefault(IsNonRawName)
+                    ?? CleanWatchedSeriesName(wBest.Title, key);
+
+                var syntheticCard = new WatchProgressEntry
+                {
+                    ProgressKey = BuildProgressKey(key, res.NextSeason, res.NextEpisode),
+                    ContentId = key,
+                    ContentType = cType,
+                    VideoId = !string.IsNullOrWhiteSpace(res.NextVideoId) ? res.NextVideoId! : $"{key}:{res.NextSeason}:{res.NextEpisode}",
+                    Name = cleanName,
+                    Season = res.NextSeason,
+                    Episode = res.NextEpisode,
+                    EpisodeTitle = res.NextEpisodeTitle,
+                    PositionMs = 0,
+                    DurationMs = 0,
+                    LastWatchedMs = wFurthestTs,
+                    NextAiredReleasedMs = res.NextReleasedMs,
+                    IsNextUp = true
+                };
+                if (predicate is null || predicate(syntheticCard))
+                {
+                    candidates.Add(syntheticCard);
+                }
+                continue;
+            }
+
             bool isSeries = list.Any(e => e.Season is > 0 && e.Episode is > 0) ||
-                            list.Any(e => e.ContentType.Equals("series", StringComparison.OrdinalIgnoreCase));
+                            list.Any(e => IsSeriesContentType(e.ContentType)) ||
+                            (wItems is not null && wItems.Any(w => w.Season is > 0 && w.Episode is > 0));
 
             if (!isSeries)
             {
                 // Filme: mantém o progresso em andamento mais recente, desde que não tenha sido concluído depois
                 var latestInProgress = list
-                    .Where(e => !e.IsCompleted && e.PositionMs > 5_000)
+                    .Where(e => !e.IsCompleted && e.PositionMs > 0)
                     .OrderByDescending(e => e.LastWatchedMs)
                     .FirstOrDefault();
                 if (latestInProgress is null) continue;
@@ -240,9 +362,9 @@ public sealed record WatchProgressEntry
                     .Select(e => e.LastWatchedMs)
                     .DefaultIfEmpty(-1)
                     .Max();
-                if (watchedByKey.TryGetValue(key, out var wMovies))
+                if (wItems is not null)
                 {
-                    long wmTs = wMovies
+                    long wmTs = wItems
                         .Where(w => w.Season is null or <= 0)
                         .Select(w => w.WatchedAtMs)
                         .DefaultIfEmpty(-1)
@@ -277,9 +399,9 @@ public sealed record WatchProgressEntry
                 }
             }
 
-            if (watchedByKey.TryGetValue(key, out var wEps))
+            if (wItems is not null)
             {
-                foreach (var w in wEps)
+                foreach (var w in wItems)
                 {
                     if (w.Season is not > 0 || w.Episode is not > 0) continue;
                     int s = w.Season.Value;
@@ -294,7 +416,7 @@ public sealed record WatchProgressEntry
             }
 
             var latestIp = list
-                .Where(e => !e.IsCompleted && e.PositionMs > 5_000 && e.Season is > 0 && e.Episode is > 0)
+                .Where(e => !e.IsCompleted && e.PositionMs > 0 && e.Season is > 0 && e.Episode is > 0)
                 .OrderByDescending(e => e.LastWatchedMs)
                 .FirstOrDefault();
 
@@ -318,10 +440,7 @@ public sealed record WatchProgressEntry
                 var template = furthestProgTemplate ?? list.OrderByDescending(e => e.LastWatchedMs).First();
                 var richName = list
                     .Select(e => e.Name)
-                    .FirstOrDefault(n => !string.IsNullOrWhiteSpace(n) &&
-                                         !n.StartsWith("tt", StringComparison.OrdinalIgnoreCase) &&
-                                         !n.StartsWith("kitsu:", StringComparison.OrdinalIgnoreCase) &&
-                                         !n.StartsWith("tmdb:", StringComparison.OrdinalIgnoreCase))
+                    .FirstOrDefault(IsNonRawName)
                     ?? template.Name;
                 var richPoster = list.Select(e => e.Poster).FirstOrDefault(p => !string.IsNullOrWhiteSpace(p)) ?? template.Poster;
                 var richBackdrop = list.Select(e => e.Backdrop).FirstOrDefault(b => !string.IsNullOrWhiteSpace(b)) ?? template.Backdrop;
@@ -331,6 +450,7 @@ public sealed record WatchProgressEntry
                 int nextE = 0;
                 string? nextVideoId = null;
                 string? nextEpTitle = null;
+                long? nextReleasedMs = null;
                 bool hasVerifiedNext = false;
 
                 // Paridade com Nuvio Android (`resolveNextUpVideoFromMeta`):
@@ -350,6 +470,7 @@ public sealed record WatchProgressEntry
                         nextE = res.NextEpisode;
                         nextVideoId = res.NextVideoId;
                         nextEpTitle = res.NextEpisodeTitle;
+                        nextReleasedMs = res.NextReleasedMs;
                         hasVerifiedNext = true;
                     }
                 }
@@ -370,6 +491,7 @@ public sealed record WatchProgressEntry
                         nextE = verifiedEntry.NextAiredEpisode.Value;
                         nextVideoId = verifiedEntry.NextAiredVideoId;
                         nextEpTitle = verifiedEntry.NextAiredEpisodeTitle;
+                        nextReleasedMs = verifiedEntry.NextAiredReleasedMs;
                         hasVerifiedNext = true;
                     }
                 }
@@ -393,20 +515,97 @@ public sealed record WatchProgressEntry
                     PositionMs = 0,
                     DurationMs = 0,
                     LastWatchedMs = Math.Max(furthestTs, template.LastWatchedMs),
+                    NextAiredReleasedMs = nextReleasedMs,
                     IsNextUp = true
                 });
             }
         }
 
-        return candidates
-            .OrderByDescending(c => c.LastWatchedMs)
+        // Deduplicação final por título normalizado entre IDs distintos da mesma série
+        // (ex.: kitsu:47083 "Blue Box" T1 E5 vs tt30093910 "Blue Box" T2 E6 -> mantém somente a última visualização!)
+        var nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var deduped = CollapseDuplicateTitleCandidates(candidates, nowMs);
+
+        return deduped
+            .OrderByDescending(c => c.GetEffectiveSortTimestampMs(nowMs))
+            .ThenByDescending(c => c.LastWatchedMs)
             .Take(maxCount)
             .ToList();
     }
 
+    private static string NormalizeTitleForDedup(string? name)
+    {
+        if (!IsNonRawName(name)) return string.Empty;
+        var clean = CleanWatchedSeriesName(name, string.Empty);
+        if (string.IsNullOrWhiteSpace(clean)) return string.Empty;
+        var decomposed = clean.Normalize(System.Text.NormalizationForm.FormD);
+        var sb = new System.Text.StringBuilder(decomposed.Length);
+        foreach (char c in decomposed)
+        {
+            var cat = System.Globalization.CharUnicodeInfo.GetUnicodeCategory(c);
+            if (cat == System.Globalization.UnicodeCategory.NonSpacingMark) continue;
+            if (char.IsLetterOrDigit(c)) sb.Append(char.ToLowerInvariant(c));
+        }
+        return sb.Length >= 3 ? sb.ToString() : string.Empty;
+    }
+
+    private static List<WatchProgressEntry> CollapseDuplicateTitleCandidates(List<WatchProgressEntry> candidates, long nowMs)
+    {
+        if (candidates.Count <= 1) return candidates;
+        var byTitle = new Dictionary<string, WatchProgressEntry>(StringComparer.Ordinal);
+        var unkeyed = new List<WatchProgressEntry>();
+
+        foreach (var c in candidates)
+        {
+            bool isSeries = (c.Season is > 0 && c.Episode is > 0) || IsSeriesContentType(c.ContentType);
+            var normTitle = NormalizeTitleForDedup(c.Name);
+            if (string.IsNullOrEmpty(normTitle))
+            {
+                unkeyed.Add(c);
+                continue;
+            }
+            var bucketKey = $"{(isSeries ? "s" : "m")}:{normTitle}";
+            if (!byTitle.TryGetValue(bucketKey, out var cur))
+            {
+                byTitle[bucketKey] = c;
+                continue;
+            }
+
+            // Mantém a atividade mais recente (ou episódio recém-lançado promovido); em empate, prefere temporada/ep maior e arte rica
+            long curSort = cur.GetEffectiveSortTimestampMs(nowMs);
+            long candSort = c.GetEffectiveSortTimestampMs(nowMs);
+            bool candWins = candSort > curSort ||
+                            (candSort == curSort && c.LastWatchedMs > cur.LastWatchedMs) ||
+                            (candSort == curSort && c.LastWatchedMs == cur.LastWatchedMs &&
+                             ((c.Season ?? 0) > (cur.Season ?? 0) ||
+                              ((c.Season ?? 0) == (cur.Season ?? 0) && (c.Episode ?? 0) > (cur.Episode ?? 0))));
+            if (candWins)
+            {
+                byTitle[bucketKey] = c with
+                {
+                    Poster = !string.IsNullOrWhiteSpace(c.Poster) ? c.Poster : cur.Poster,
+                    Backdrop = !string.IsNullOrWhiteSpace(c.Backdrop) ? c.Backdrop : cur.Backdrop,
+                    Logo = !string.IsNullOrWhiteSpace(c.Logo) ? c.Logo : cur.Logo
+                };
+            }
+            else
+            {
+                byTitle[bucketKey] = cur with
+                {
+                    Poster = !string.IsNullOrWhiteSpace(cur.Poster) ? cur.Poster : c.Poster,
+                    Backdrop = !string.IsNullOrWhiteSpace(cur.Backdrop) ? cur.Backdrop : c.Backdrop,
+                    Logo = !string.IsNullOrWhiteSpace(cur.Logo) ? cur.Logo : c.Logo
+                };
+            }
+        }
+
+        unkeyed.AddRange(byTitle.Values);
+        return unkeyed;
+    }
+
     /// <summary>
-    /// Extracts completed-series NextUp seeds (matching Nuvio Android `buildLightweightNextUpItems`):
-    /// returns every series whose latest activity is a completed episode (not superseded by a newer in-progress episode)
+    /// Extracts completed-series NextUp seeds (matching Nuvio Android `observeNextUpSeeds` + `buildLightweightNextUpItems`):
+    /// returns every series whose latest activity is a completed episode — across BOTH `WatchProgress` AND `WatchedItems` —
     /// so the background enrichment pipeline can validate the real next aired episode against metadata.
     /// </summary>
     public static List<WatchProgressEntry> ExtractCompletedSeriesSeeds(
@@ -443,11 +642,69 @@ public sealed record WatchProgressEntry
             list.Add(entry);
         }
 
-        var seeds = new List<WatchProgressEntry>();
-        foreach (var (key, list) in groups)
+        var allKeys = new HashSet<string>(groups.Keys, StringComparer.OrdinalIgnoreCase);
+        foreach (var wk in watchedByKey.Keys)
         {
+            allKeys.Add(wk);
+        }
+
+        var seeds = new List<WatchProgressEntry>();
+        foreach (var key in allKeys)
+        {
+            groups.TryGetValue(key, out var list);
+            watchedByKey.TryGetValue(key, out var wEps);
+
+            if (list is null || list.Count == 0)
+            {
+                // Série existente apenas em WatchedItems (Supabase watched_items / Trakt / Simkl)
+                if (wEps is null || wEps.Count == 0) continue;
+
+                int wFurthestS = -1;
+                int wFurthestE = -1;
+                long wFurthestTs = -1;
+                WatchedItemEntry? wBest = null;
+
+                foreach (var w in wEps)
+                {
+                    if (w.Season is not > 0 || w.Episode is not > 0) continue;
+                    int s = w.Season.Value;
+                    int ep = w.Episode.Value;
+                    if (s > wFurthestS || (s == wFurthestS && ep > wFurthestE) || (s == wFurthestS && ep == wFurthestE && w.WatchedAtMs > wFurthestTs))
+                    {
+                        wFurthestS = s;
+                        wFurthestE = ep;
+                        wFurthestTs = w.WatchedAtMs;
+                        wBest = w;
+                    }
+                }
+
+                if (wBest is null || wFurthestS <= 0 || wFurthestE <= 0) continue;
+
+                var cleanTitle = wEps
+                    .Select(w => CleanWatchedSeriesName(w.Title, string.Empty))
+                    .FirstOrDefault(IsNonRawName)
+                    ?? CleanWatchedSeriesName(wBest.Title, key);
+                var cType = IsSeriesContentType(wBest.ContentType) ? wBest.ContentType : "series";
+
+                seeds.Add(new WatchProgressEntry
+                {
+                    ProgressKey = BuildProgressKey(key, wFurthestS, wFurthestE),
+                    ContentId = key,
+                    ContentType = cType,
+                    VideoId = $"{key}:{wFurthestS}:{wFurthestE}",
+                    Name = cleanTitle,
+                    Season = wFurthestS,
+                    Episode = wFurthestE,
+                    PositionMs = 1,
+                    DurationMs = 1,
+                    LastWatchedMs = wFurthestTs
+                });
+                continue;
+            }
+
             bool isSeries = list.Any(e => e.Season is > 0 && e.Episode is > 0) ||
-                            list.Any(e => e.ContentType.Equals("series", StringComparison.OrdinalIgnoreCase));
+                            list.Any(e => IsSeriesContentType(e.ContentType)) ||
+                            (wEps is not null && wEps.Any(w => w.Season is > 0 && w.Episode is > 0));
             if (!isSeries) continue;
 
             int furthestS = -1;
@@ -469,7 +726,7 @@ public sealed record WatchProgressEntry
                 }
             }
 
-            if (watchedByKey.TryGetValue(key, out var wEps))
+            if (wEps is not null)
             {
                 foreach (var w in wEps)
                 {
@@ -488,7 +745,7 @@ public sealed record WatchProgressEntry
             if (furthestS <= 0 || furthestE <= 0) continue;
 
             var latestIp = list
-                .Where(e => !e.IsCompleted && e.PositionMs > 5_000 && e.Season is > 0 && e.Episode is > 0)
+                .Where(e => !e.IsCompleted && e.PositionMs > 0 && e.Season is > 0 && e.Episode is > 0)
                 .OrderByDescending(e => e.LastWatchedMs)
                 .FirstOrDefault();
 
@@ -521,7 +778,8 @@ public sealed record WatchProgressEntry
                 NextAiredSeason = verifiedEntry?.NextAiredSeason,
                 NextAiredEpisode = verifiedEntry?.NextAiredEpisode,
                 NextAiredVideoId = verifiedEntry?.NextAiredVideoId,
-                NextAiredEpisodeTitle = verifiedEntry?.NextAiredEpisodeTitle
+                NextAiredEpisodeTitle = verifiedEntry?.NextAiredEpisodeTitle,
+                NextAiredReleasedMs = verifiedEntry?.NextAiredReleasedMs
             });
         }
 
@@ -662,6 +920,19 @@ public sealed record SimklAuthSession
     public bool IsAuthenticated => !string.IsNullOrWhiteSpace(AccessToken);
 }
 
+public sealed record RememberedStreamSource
+{
+    public string SeriesKey { get; init; } = string.Empty;
+    public string BingeGroup { get; init; } = string.Empty;
+    public string ReleaseGroup { get; init; } = string.Empty;
+    public string AddonName { get; init; } = string.Empty;
+    public string Filename { get; init; } = string.Empty;
+    public string QualityHint { get; init; } = string.Empty;
+    public string Resolution { get; init; } = string.Empty;
+    public bool PreferPortugueseOrDub { get; init; }
+    public long UpdatedAtMs { get; init; }
+}
+
 public sealed record AppPersistedState
 {
     public NuvioServerConfig ServerConfig { get; init; } = new();
@@ -679,6 +950,7 @@ public sealed record AppPersistedState
     public List<WatchedItemEntry> WatchedItems { get; init; } = new();
     public List<HomeCatalogOrderEntry> HomeCatalogOrder { get; init; } = new();
     public List<SyncedCollectionSummary> Collections { get; init; } = new();
+    public Dictionary<string, RememberedStreamSource> RememberedSeriesSources { get; init; } = new(StringComparer.OrdinalIgnoreCase);
     public AppUserSettings Settings { get; init; } = new();
 }
 
@@ -935,6 +1207,20 @@ public sealed record EpisodeItem
             return Available == true;
         }
     }
+
+    public long? TryGetReleaseUtcMs()
+    {
+        if (string.IsNullOrWhiteSpace(Released)) return null;
+        if (DateTimeOffset.TryParse(
+            Released,
+            System.Globalization.CultureInfo.InvariantCulture,
+            System.Globalization.DateTimeStyles.AssumeUniversal,
+            out var dt))
+        {
+            return dt.ToUnixTimeMilliseconds();
+        }
+        return null;
+    }
 }
 
 public sealed record CastMemberItem
@@ -1066,15 +1352,30 @@ public sealed record MetaDetail
         }
 
         int watchedSeason = episodes[watchedIndex].Season;
+        var seasonsWithReleaseDates = episodes
+            .Where(e => !string.IsNullOrWhiteSpace(e.Released))
+            .Select(e => e.Season)
+            .ToHashSet();
+
         EpisodeItem? bestNext = null;
         for (int i = watchedIndex + 1; i < episodes.Count; i++)
         {
             var candidate = episodes[i];
             if (unavailableSeasons.Contains(candidate.Season)) continue;
-            if (!candidate.IsAiredForNextUp) continue;
+
+            bool isSeasonRollover = candidate.Season != watchedSeason;
+            bool sameSeasonHasNoDates = !isSeasonRollover && !seasonsWithReleaseDates.Contains(candidate.Season);
+
+            if (sameSeasonHasNoDates)
+            {
+                if (candidate.Available == false) continue;
+            }
+            else
+            {
+                if (!candidate.IsAiredForNextUp) continue;
+            }
 
             // Virada de temporada exige data válida já lançada (ou confirmação explícita Available==true)
-            bool isSeasonRollover = candidate.Season != watchedSeason;
             if (isSeasonRollover && string.IsNullOrWhiteSpace(candidate.Released) && candidate.Available != true)
             {
                 continue;
@@ -1095,7 +1396,8 @@ public sealed record MetaDetail
             NextSeason: bestNext.Season,
             NextEpisode: bestNext.Episode,
             NextVideoId: string.IsNullOrWhiteSpace(bestNext.Id) ? null : bestNext.Id,
-            NextEpisodeTitle: string.IsNullOrWhiteSpace(bestNext.Title) ? null : bestNext.Title);
+            NextEpisodeTitle: string.IsNullOrWhiteSpace(bestNext.Title) ? null : bestNext.Title,
+            NextReleasedMs: bestNext.TryGetReleaseUtcMs());
     }
 }
 
@@ -1105,7 +1407,8 @@ public readonly record struct NextEpisodeResolution(
     int NextSeason,
     int NextEpisode,
     string? NextVideoId = null,
-    string? NextEpisodeTitle = null);
+    string? NextEpisodeTitle = null,
+    long? NextReleasedMs = null);
 
 public sealed record ExternalSubtitleItem
 {

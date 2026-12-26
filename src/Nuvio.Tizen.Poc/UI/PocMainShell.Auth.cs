@@ -236,6 +236,7 @@ public sealed partial class PocMainShell
             });
 
             _tvLoginStatus = $"Sync OK: {result.AddonUrls.Count} addons, {result.Collections.Count} coleções, {result.LibraryItems.Count} biblioteca, Perfil #{result.EffectiveProfileId}.";
+            NuvioDiagnosticsLog.Write("SYNC", $"Supabase sync OK (Perfil #{result.EffectiveProfileId}): {result.WatchProgress.Count} progressos, {result.WatchedItems.Count} assistidos, {result.LibraryItems.Count} biblioteca, {result.AddonUrls.Count} addons");
             UiThreadDispatcher.Post(() =>
             {
                 RefreshAllBoundViews();
@@ -461,6 +462,16 @@ public sealed partial class PocMainShell
 
     private async Task InitializeStartupDataAsync()
     {
+        // Auto-sync Trakt/Simkl em segundo plano (paridade Nuvio Android)
+        if (_store.Current.TraktSession is { IsAuthenticated: true })
+        {
+            _ = Task.Run(() => SyncTraktNowAsync(showToast: false));
+        }
+        if (_store.Current.SimklSession is { IsAuthenticated: true })
+        {
+            _ = Task.Run(() => SyncSimklNowAsync(showToast: false));
+        }
+
         if (_store.Current.AuthSession is { IsAuthenticated: true })
         {
             string? syncErr = null;
@@ -570,13 +581,45 @@ public sealed partial class PocMainShell
 
     private static List<WatchProgressEntry> MergeWatchProgress(List<WatchProgressEntry> local, List<WatchProgressEntry> remote)
     {
+        static string CanonicalEntryKey(WatchProgressEntry e)
+        {
+            var sk = e.NormalizedSeriesKey;
+            if (!string.IsNullOrEmpty(sk) && e.Season is > 0 && e.Episode is > 0)
+            {
+                return $"{sk}_s{e.Season.Value}e{e.Episode.Value}";
+            }
+            return !string.IsNullOrEmpty(sk) ? sk : e.ProgressKey;
+        }
+
         var map = new Dictionary<string, WatchProgressEntry>(StringComparer.OrdinalIgnoreCase);
-        foreach (var l in local) map[l.ProgressKey] = l;
+        var verifiedBySeries = new Dictionary<string, WatchProgressEntry>(StringComparer.OrdinalIgnoreCase);
+        foreach (var l in local)
+        {
+            var ck = CanonicalEntryKey(l);
+            if (!map.TryGetValue(ck, out var prev) || l.LastWatchedMs >= prev.LastWatchedMs)
+            {
+                map[ck] = l;
+            }
+            if (l.HasNextAiredEpisode.HasValue && !string.IsNullOrEmpty(l.NormalizedSeriesKey))
+            {
+                if (!verifiedBySeries.TryGetValue(l.NormalizedSeriesKey, out var curV) ||
+                    (l.NextUpVerifiedSeason ?? 0) > (curV.NextUpVerifiedSeason ?? 0) ||
+                    ((l.NextUpVerifiedSeason ?? 0) == (curV.NextUpVerifiedSeason ?? 0) && (l.NextUpVerifiedEpisode ?? 0) >= (curV.NextUpVerifiedEpisode ?? 0)))
+                {
+                    verifiedBySeries[l.NormalizedSeriesKey] = l;
+                }
+            }
+        }
         foreach (var r in remote)
         {
-            if (!map.TryGetValue(r.ProgressKey, out var existing) || r.LastWatchedMs >= existing.LastWatchedMs)
+            var ck = CanonicalEntryKey(r);
+            bool hasExisting = map.TryGetValue(ck, out var existing);
+            verifiedBySeries.TryGetValue(r.NormalizedSeriesKey, out var seriesVerified);
+            var verifySource = existing?.HasNextAiredEpisode.HasValue == true ? existing : seriesVerified;
+
+            if (!hasExisting || r.LastWatchedMs >= existing!.LastWatchedMs)
             {
-                map[r.ProgressKey] = r with
+                map[ck] = r with
                 {
                     Name = !IsRawContentId(existing?.Name)
                         ? existing!.Name
@@ -584,17 +627,18 @@ public sealed partial class PocMainShell
                     Poster = FirstNonEmptyString(existing?.Poster, r.Poster),
                     Backdrop = FirstNonEmptyString(existing?.Backdrop, r.Backdrop),
                     Logo = FirstNonEmptyString(existing?.Logo, r.Logo),
-                    NextUpVerifiedSeason = existing?.NextUpVerifiedSeason ?? r.NextUpVerifiedSeason,
-                    NextUpVerifiedEpisode = existing?.NextUpVerifiedEpisode ?? r.NextUpVerifiedEpisode,
-                    HasNextAiredEpisode = existing?.HasNextAiredEpisode ?? r.HasNextAiredEpisode,
-                    NextAiredSeason = existing?.NextAiredSeason ?? r.NextAiredSeason,
-                    NextAiredEpisode = existing?.NextAiredEpisode ?? r.NextAiredEpisode,
-                    NextAiredVideoId = existing?.NextAiredVideoId ?? r.NextAiredVideoId,
-                    NextAiredEpisodeTitle = existing?.NextAiredEpisodeTitle ?? r.NextAiredEpisodeTitle
+                    NextUpVerifiedSeason = verifySource?.NextUpVerifiedSeason ?? r.NextUpVerifiedSeason,
+                    NextUpVerifiedEpisode = verifySource?.NextUpVerifiedEpisode ?? r.NextUpVerifiedEpisode,
+                    HasNextAiredEpisode = verifySource?.HasNextAiredEpisode ?? r.HasNextAiredEpisode,
+                    NextAiredSeason = verifySource?.NextAiredSeason ?? r.NextAiredSeason,
+                    NextAiredEpisode = verifySource?.NextAiredEpisode ?? r.NextAiredEpisode,
+                    NextAiredVideoId = verifySource?.NextAiredVideoId ?? r.NextAiredVideoId,
+                    NextAiredEpisodeTitle = verifySource?.NextAiredEpisodeTitle ?? r.NextAiredEpisodeTitle,
+                    NextAiredReleasedMs = verifySource?.NextAiredReleasedMs ?? r.NextAiredReleasedMs
                 };
             }
         }
-        return map.Values.OrderByDescending(w => w.LastWatchedMs).Take(100).ToList();
+        return map.Values.OrderByDescending(w => w.LastWatchedMs).Take(1000).ToList();
     }
 
     private static List<LibraryItem> MergeLibrary(List<LibraryItem> local, List<LibraryItem> remote)
