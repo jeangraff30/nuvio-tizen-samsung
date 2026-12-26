@@ -13,9 +13,12 @@ namespace Nuvio.Tizen.Poc.UI.Player;
 public sealed class PlayerLoadingOverlay : View
 {
     private readonly View _spinnerHost;
+    private Action? _onFadeInCompleted;
     private Animation? _spinAnim;
     private Animation? _fadeAnim;
     private bool _dismissing;
+
+    public event Action? VideoReadyFadeStarted;
 
     public PlayerLoadingOverlay(PosterImageCache _)
     {
@@ -42,10 +45,10 @@ public sealed class PlayerLoadingOverlay : View
             PositionUsesPivotPoint = false
         };
 
-        const int petals = 12;
+        int petals = size <= 36f ? 8 : 12;
         float radius = size * 0.34f;
-        float petalW = Math.Max(4f, size * 0.082f);
-        float petalH = Math.Max(12f, size * 0.25f);
+        float petalW = Math.Max(2.2f, size * (petals <= 8 ? 0.105f : 0.082f));
+        float petalH = Math.Max(6.5f, size * (petals <= 8 ? 0.27f : 0.25f));
         float center = size / 2f;
 
         for (int i = 0; i < petals; i++)
@@ -63,6 +66,7 @@ public sealed class PlayerLoadingOverlay : View
                 Position = new Position(cx - petalW / 2f, cy - petalH / 2f),
                 BackgroundColor = new Color(1f, 1f, 1f, alpha),
                 CornerRadius = NuvioThemeTokens.UniformRadius(petalW / 2f),
+                CornerRadiusPolicy = VisualTransformPolicyType.Absolute,
                 PivotPoint = Position.PivotPointCenter,
                 Orientation = new Rotation(new Radian(rad), PositionAxis.Z)
             };
@@ -87,14 +91,60 @@ public sealed class PlayerLoadingOverlay : View
         }
     }
 
-    public void ShowForRequest(StreamPlaybackRequest _)
+    public void ShowForRequest(
+        StreamPlaybackRequest _,
+        bool animateFadeIn = false,
+        float startOpacity = 0.01f,
+        Action? onFadeInCompleted = null)
     {
         StopAnimations();
         _dismissing = false;
-        Opacity = 1.0f;
+        _onFadeInCompleted = onFadeInCompleted;
         Show();
         RaiseToTop();
         _spinAnim = StartSpinnerRotation(_spinnerHost);
+
+        if (animateFadeIn && startOpacity < 0.96f)
+        {
+            float clampedStart = Math.Clamp(startOpacity, 0.01f, 0.95f);
+            int remainingMs = Math.Clamp((int)MathF.Round(280f * (1f - clampedStart)), 120, 280);
+            try
+            {
+                Opacity = clampedStart;
+                var anim = new Animation(remainingMs)
+                {
+                    DefaultAlphaFunction = UiAnimationHelper.SmoothDecelCurve()
+                };
+                anim.AnimateTo(this, "Opacity", 1.0f);
+                anim.Finished += (_, _) =>
+                {
+                    if (ReferenceEquals(_fadeAnim, anim)) _fadeAnim = null;
+                    try { anim.Dispose(); } catch { }
+                    if (!_dismissing)
+                    {
+                        Opacity = 1.0f;
+                        InvokeFadeInCompletedOnce();
+                    }
+                };
+                _fadeAnim = anim;
+                anim.Play();
+                return;
+            }
+            catch
+            {
+                Opacity = 1.0f;
+            }
+        }
+
+        Opacity = 1.0f;
+        InvokeFadeInCompletedOnce();
+    }
+
+    private void InvokeFadeInCompletedOnce()
+    {
+        var cb = _onFadeInCompleted;
+        _onFadeInCompleted = null;
+        try { cb?.Invoke(); } catch { }
     }
 
     public void SetStatus(string _)
@@ -115,6 +165,7 @@ public sealed class PlayerLoadingOverlay : View
     public void HideImmediate()
     {
         StopAnimations();
+        _onFadeInCompleted = null;
         _dismissing = false;
         Opacity = 1.0f;
         Hide();
@@ -124,11 +175,21 @@ public sealed class PlayerLoadingOverlay : View
     {
         if (_dismissing || !Visibility) return;
         _dismissing = true;
+        // Ensure dashboard underneath is hidden before fading out to the live hardware video plane
+        InvokeFadeInCompletedOnce();
+        try
+        {
+            VideoReadyFadeStarted?.Invoke();
+        }
+        catch { }
         try
         {
             _fadeAnim?.Stop();
             _fadeAnim?.Dispose();
-            _fadeAnim = new Animation(220);
+            _fadeAnim = new Animation(240)
+            {
+                DefaultAlphaFunction = new AlphaFunction(AlphaFunction.BuiltinFunctions.EaseOut)
+            };
             _fadeAnim.AnimateTo(this, "Opacity", 0.0f);
             _fadeAnim.Finished += (_, _) =>
             {

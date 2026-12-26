@@ -59,21 +59,18 @@ public sealed class PlayerOverlayView : View
     private SubtitleRenderFrame _activeSubtitleFrame = SubtitleRenderFrame.Empty;
     private SubtitleStyleConfig _subStyle = new(38, "#FFFFFF", 0.0f, false, true, "#000000", 1.0f, 6, false);
 
-    // 2. Top-Center Subtle OSD Pill & Mini Seek Overlay
-    private readonly View _seekOverlay;
-    private readonly TextLabel _seekDeltaLabel;
-    private readonly View _seekMiniPlayed;
-    private readonly TextLabel _seekMiniTimeLabel;
-    private readonly global::Tizen.NUI.Timer _seekOverlayTimer;
+    // 2. Seek-Only Auto-Hide Timer (minimal timeline + tracking timestamp + skip/shuttle icons)
+    private readonly global::Tizen.NUI.Timer _seekOnlyAutoHideTimer;
 
     // 3. Main Nuvio TV Minimalist HUD
     private readonly View _hudContainer;
     private readonly View _hudScrim;
     private readonly View _mainBarGroup;
+    private readonly View _hudChromeGroup;
     private readonly TextLabel _eyebrowLabel;
     private readonly TextLabel _titleLabel;
 
-    // 3 Circular Frosted Buttons above Timeline Right (Legendas, Áudio, Fontes/Addons)
+    // 4 Circular Frosted Buttons above Timeline Right (Video Options, Subtitles, Audio, Sources/Addons)
     private readonly NuvioFocusableCard _videoOptionsBtn;
     private readonly NuvioFocusableCard _subtitlesBtn;
     private readonly ImageView _subtitlesIcon;
@@ -82,13 +79,20 @@ public sealed class PlayerOverlayView : View
     private readonly NuvioFocusableCard _sourcesBtn;
     private readonly ImageView _sourcesIcon;
 
-    // Full-Width Thin Nuvio TV Scrubber
+    // Full-Width Thin Nuvio TV Scrubber + Tracking Timestamp Row directly underneath thumb
     private readonly View _scrubberFocusView;
     private readonly View _scrubberTrack;
     private readonly View _scrubberBuffered;
     private readonly View _scrubberPlayed;
     private readonly View _scrubberThumb;
-    private readonly TextLabel _elapsedTimeLabel;
+    private readonly View _thumbTimeRow;
+    private readonly TextLabel _thumbLeftSpeedLbl;
+    private readonly ImageView _thumbLeftIcon;
+    private readonly TextLabel _thumbTimeLbl;
+    private readonly ImageView _thumbRightIcon;
+    private readonly TextLabel _thumbRightSpeedLbl;
+    private readonly View _thumbSpinner;
+    private Animation? _thumbSpinnerAnim;
     private readonly TextLabel _remainingTimeLabel;
 
     // Bottom Frosted Pills Row ("Informações", "Continue Assistindo", optional "Episódios")
@@ -100,10 +104,14 @@ public sealed class PlayerOverlayView : View
     private readonly NuvioFocusableCard _episodesPillBtn;
     private readonly TextLabel _episodesPillLbl;
 
-    // 4. Nuvio TV Lower Frosted Tray (Photo 5: Info / Cast / Continue Watching / Episodes)
+    // 4. Lower Expandable Tray (Info uses subtle translucent card; Continue Watching & Episodes render borderless cards directly over scrim)
     private readonly View _trayCard;
+    private readonly View _trayInfoBoxBg;
     private readonly View _trayContentHost;
     private readonly List<View> _trayFocusableItems = new();
+    private Animation? _hudFadeAnim;
+    private Animation? _trayAnim;
+    private Animation? _trayContentFadeAnim;
 
     // 5. Floating Frosted Popover Menu (Photos 1 & 4)
     private readonly NuvioPlayerPopover _popover;
@@ -112,17 +120,50 @@ public sealed class PlayerOverlayView : View
     private readonly NuvioFocusableCard _skipBtn;
     private readonly TextLabel _skipBtnLabel;
     private readonly View _skipProgressFill;
+    private Animation? _skipBtnAnim;
+    private float _skipBtnTargetY = 946f;
+
+    private const float PostPlayPipX = 1236f;
+    private const float PostPlayPipY = 52f;
+    private const float PostPlayPipW = 608f;
+    private const float PostPlayPipH = 342f;
+    private const float PostPlayPipCornerRadius = 18f;
+    private const float PostPlayPipFocusPadX = 9f;
+    private const float PostPlayPipFocusPadY = 5f;
 
     private readonly View _postPlayCard;
+    private readonly View[] _postPlayBlackSlices = new View[4];
+    private readonly ImageView[] _postPlayBlackCorners = new ImageView[4];
+    private readonly View _postPlayArtHost;
+    private readonly View[] _postPlayArtClips = new View[4];
+    private readonly View[] _postPlayArtOffsets = new View[4];
     private readonly ImageView[] _postPlayThumbSlices = new ImageView[4];
+    private readonly ImageView[] _postPlayArtCorners = new ImageView[4];
+    private readonly View _postPlayPipFrame;
     private readonly View _postPlayPipBackdrop;
+    private readonly View _postPlayPipMaskA;
+    private readonly View _postPlayPipMaskB;
+    private readonly View _postPlayUiGroup;
     private readonly ImageView _postPlayLogo;
     private readonly TextLabel _postPlaySeriesFallback;
     private readonly TextLabel _postPlayEpLabel;
     private readonly TextLabel _postPlayCountdownLabel;
     private readonly NuvioFocusableCard _postPlayPlayBtn;
+    private readonly TextLabel _postPlayPlayLabel;
     private readonly ImageView _postPlayRingIcon;
-    private readonly NuvioFocusableCard _postPlayDismissBtn;
+    private readonly Shadow _postPlayPipFocusedShadow = new(24f, NuvioThemeTokens.FromHex("#000000", 0.56f), new Vector2(0f, 8f), new Vector2(2f, 2f));
+    private readonly Shadow _postPlayPipRestingShadow = new(14f, NuvioThemeTokens.FromHex("#000000", 0.34f), new Vector2(0f, 4f), new Vector2(0f, 0f));
+    private global::Tizen.NUI.Timer? _postPlayPipAnimTimer;
+    private global::Tizen.NUI.Timer? _postPlayPipFocusTimer;
+    private global::Tizen.NUI.Timer? _postPlayPipSettleTimer;
+    private float _curPipX = PostPlayPipX;
+    private float _curPipY = PostPlayPipY;
+    private float _curPipW = PostPlayPipW;
+    private float _curPipH = PostPlayPipH;
+    private bool _postPlayTransitioning;
+    private bool _postPlayExpanding;
+    private bool _postPlayPipFocused;
+    private bool _postPlayPlayFocused = true;
     private bool _postPlayDismissedForEpisode;
     private int _postPlayTotalSeconds = 12;
 
@@ -161,6 +202,7 @@ public sealed class PlayerOverlayView : View
 
     private PlayerTelemetrySnapshot? _lastSnap;
     private bool _hudVisible;
+    private bool _seekOnlyHudActive;
     private TrayTab _trayTab = TrayTab.None;
     private View? _preferredTrayFocusItem;
     private bool _debugStatsVisible;
@@ -176,8 +218,10 @@ public sealed class PlayerOverlayView : View
     // Hybrid scrubbing: short tap = ±10s skip; hold >= 350ms = continuous 1x..5x shuttle (commit on OK/Play/Pause)
     private string _lastElapsedRendered = string.Empty;
     private string _lastRemainingRendered = string.Empty;
-    private string _lastMiniDeltaRendered = string.Empty;
-    private string _lastMiniTimeRendered = string.Empty;
+    private string _lastThumbLeftIconPath = string.Empty;
+    private string _lastThumbRightIconPath = string.Empty;
+    private int _lastTapSkipDir;
+    private long _lastTapSkipUntilTicks;
     private long _lastScrubTouchTicks;
     private readonly ScrubShuttleController _shuttle = new();
 
@@ -284,60 +328,6 @@ public sealed class PlayerOverlayView : View
         _parentalGuideOverlay = new PlayerParentalGuideOverlay();
         Add(_parentalGuideOverlay);
 
-        // ── 3. Mini Quick-Seek Pill (when HUD is hidden) ──
-        _seekOverlay = new View
-        {
-            Position = new Position(610, 916),
-            Size = new Size(700, 86),
-            BackgroundColor = NuvioThemeTokens.FromHex("#1C1C1E", 0.88f),
-            CornerRadius = NuvioThemeTokens.UniformRadius(24f),
-            CornerRadiusPolicy = VisualTransformPolicyType.Absolute,
-            BorderlineWidth = 0f
-        };
-        _seekDeltaLabel = new TextLabel
-        {
-            Position = new Position(26, 12),
-            Size = new Size(220, 32),
-            Text = "+10s",
-            FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-            PixelSize = 23f,
-            TextColor = Color.White
-        };
-        NuvioUiComponents.ApplyFontWeight(_seekDeltaLabel, "bold");
-        _seekOverlay.Add(_seekDeltaLabel);
-
-        _seekMiniTimeLabel = new TextLabel
-        {
-            Position = new Position(260, 12),
-            Size = new Size(414, 32),
-            Text = "00:00 / 00:00",
-            FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-            PixelSize = 20f,
-            TextColor = new Color(1f, 1f, 1f, 0.82f),
-            HorizontalAlignment = HorizontalAlignment.End
-        };
-        _seekOverlay.Add(_seekMiniTimeLabel);
-
-        var miniTrack = new View
-        {
-            Position = new Position(26, 56),
-            Size = new Size(648, 7),
-            BackgroundColor = new Color(1f, 1f, 1f, 0.24f),
-            CornerRadius = NuvioThemeTokens.UniformRadius(3.5f),
-            CornerRadiusPolicy = VisualTransformPolicyType.Absolute
-        };
-        _seekMiniPlayed = new View
-        {
-            Size = new Size(0, 7),
-            BackgroundColor = Color.White,
-            CornerRadius = NuvioThemeTokens.UniformRadius(3.5f),
-            CornerRadiusPolicy = VisualTransformPolicyType.Absolute
-        };
-        miniTrack.Add(_seekMiniPlayed);
-        _seekOverlay.Add(miniTrack);
-        _seekOverlay.Hide();
-        Add(_seekOverlay);
-
         // ── 5. Main Nuvio TV Minimalist HUD Container ──
         _hudContainer = new View
         {
@@ -353,7 +343,7 @@ public sealed class PlayerOverlayView : View
             (1.0f, NuvioThemeTokens.FromHex("#000000", 0.86f)));
         _hudContainer.Add(_hudScrim);
 
-        // 5A. Main Bar Group (Eyebrow + Title + 3 Circular Buttons + Full-Width Thin Scrubber)
+        // 5A. Main Bar Group: Full-HUD Chrome (hidden in seek-only minimal mode) + Scrubber + Tracking Timestamp
         _mainBarGroup = new View
         {
             Size = new Size(NuvioThemeTokens.ViewportWidth, NuvioThemeTokens.ViewportHeight),
@@ -361,6 +351,14 @@ public sealed class PlayerOverlayView : View
             BackgroundColor = Color.Transparent
         };
         _hudContainer.Add(_mainBarGroup);
+
+        _hudChromeGroup = new View
+        {
+            Size = new Size(NuvioThemeTokens.ViewportWidth, NuvioThemeTokens.ViewportHeight),
+            Position = new Position(0, 0),
+            BackgroundColor = Color.Transparent
+        };
+        _mainBarGroup.Add(_hudChromeGroup);
 
         _eyebrowLabel = new TextLabel
         {
@@ -374,7 +372,7 @@ public sealed class PlayerOverlayView : View
             Ellipsis = true
         };
         NuvioUiComponents.ApplyFontWeight(_eyebrowLabel, "semibold");
-        _mainBarGroup.Add(_eyebrowLabel);
+        _hudChromeGroup.Add(_eyebrowLabel);
 
         _titleLabel = new TextLabel
         {
@@ -388,7 +386,7 @@ public sealed class PlayerOverlayView : View
             Ellipsis = true
         };
         NuvioUiComponents.ApplyFontWeight(_titleLabel, "bold");
-        _mainBarGroup.Add(_titleLabel);
+        _hudChromeGroup.Add(_titleLabel);
 
         // 4 Circular Frosted Action Buttons (Video Speed/Aspect, Subtitles, Audio, Sources/Addons)
         (_videoOptionsBtn, _) = CreateNuvioCircleButton(1594f, 834f, "ic_player_aspect_ratio.svg", () =>
@@ -411,10 +409,10 @@ public sealed class PlayerOverlayView : View
             _lastPopoverTriggerBtn = _sourcesBtn;
             OpenPopover(NuvioPlayerPopover.PopoverMode.Sources);
         });
-        _mainBarGroup.Add(_videoOptionsBtn);
-        _mainBarGroup.Add(_subtitlesBtn);
-        _mainBarGroup.Add(_audioBtn);
-        _mainBarGroup.Add(_sourcesBtn);
+        _hudChromeGroup.Add(_videoOptionsBtn);
+        _hudChromeGroup.Add(_subtitlesBtn);
+        _hudChromeGroup.Add(_audioBtn);
+        _hudChromeGroup.Add(_sourcesBtn);
 
         // Full-Width Thin Nuvio TV Scrubber
         _scrubberFocusView = new View
@@ -489,31 +487,103 @@ public sealed class PlayerOverlayView : View
         _scrubberFocusView.KeyEvent += OnScrubberKeyEvent;
         _mainBarGroup.Add(_scrubberFocusView);
 
-        _elapsedTimeLabel = new TextLabel
+        // Tracking timestamp + skip/shuttle/pause/loading indicator row directly underneath the moving scrubber thumb!
+        _thumbTimeRow = new View
         {
-            Position = new Position(76, 926),
-            Size = new Size(560, 28),
-            Text = "00:00  ▶",
-            FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-            PixelSize = 20f,
-            TextColor = new Color(1f, 1f, 1f, 0.92f),
-            TextShadow = new TextShadow(Color.Black, new Vector2(0f, 1f), 4f)
+            Position = new Position(76, 922),
+            Size = new Size(380, 34),
+            BackgroundColor = Color.Transparent
         };
-        NuvioUiComponents.ApplyFontWeight(_elapsedTimeLabel, "semibold");
-        _mainBarGroup.Add(_elapsedTimeLabel);
+        _thumbLeftSpeedLbl = new TextLabel
+        {
+            Position = new Position(0, 0),
+            Size = new Size(28, 34),
+            Text = string.Empty,
+            FontFamily = NuvioThemeTokens.PrimaryFontFamily,
+            PixelSize = 23f,
+            TextColor = Color.White,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            Ellipsis = false,
+            TextShadow = new TextShadow(Color.Black, new Vector2(0f, 2f), 5f)
+        };
+        NuvioUiComponents.ApplyFontWeight(_thumbLeftSpeedLbl, "bold");
+        _thumbLeftSpeedLbl.Hide();
+        _thumbTimeRow.Add(_thumbLeftSpeedLbl);
+
+        _thumbLeftIcon = new ImageView
+        {
+            Position = new Position(0, 3),
+            Size = new Size(28, 28),
+            FittingMode = FittingModeType.ShrinkToFit,
+            Color = Color.White
+        };
+        _thumbLeftIcon.Hide();
+        _thumbTimeRow.Add(_thumbLeftIcon);
+
+        _thumbTimeLbl = new TextLabel
+        {
+            Position = new Position(0, 0),
+            Size = new Size(140, 34),
+            Text = "00:00",
+            FontFamily = NuvioThemeTokens.PrimaryFontFamily,
+            PixelSize = 23f,
+            TextColor = Color.White,
+            HorizontalAlignment = HorizontalAlignment.Begin,
+            VerticalAlignment = VerticalAlignment.Center,
+            Ellipsis = false,
+            TextShadow = new TextShadow(Color.Black, new Vector2(0f, 2f), 5f)
+        };
+        NuvioUiComponents.ApplyFontWeight(_thumbTimeLbl, "bold");
+        _thumbTimeRow.Add(_thumbTimeLbl);
+
+        _thumbRightIcon = new ImageView
+        {
+            Position = new Position(0, 3),
+            Size = new Size(28, 28),
+            FittingMode = FittingModeType.ShrinkToFit,
+            Color = Color.White
+        };
+        _thumbRightIcon.Hide();
+        _thumbTimeRow.Add(_thumbRightIcon);
+
+        _thumbRightSpeedLbl = new TextLabel
+        {
+            Position = new Position(0, 0),
+            Size = new Size(28, 34),
+            Text = string.Empty,
+            FontFamily = NuvioThemeTokens.PrimaryFontFamily,
+            PixelSize = 23f,
+            TextColor = Color.White,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            Ellipsis = false,
+            TextShadow = new TextShadow(Color.Black, new Vector2(0f, 2f), 5f)
+        };
+        NuvioUiComponents.ApplyFontWeight(_thumbRightSpeedLbl, "bold");
+        _thumbRightSpeedLbl.Hide();
+        _thumbTimeRow.Add(_thumbRightSpeedLbl);
+
+        _thumbSpinner = PlayerLoadingOverlay.CreateNuvioActivitySpinner(28f);
+        _thumbSpinner.Position = new Position(0, 3);
+        _thumbSpinner.Hide();
+        _thumbTimeRow.Add(_thumbSpinner);
+        _mainBarGroup.Add(_thumbTimeRow);
 
         _remainingTimeLabel = new TextLabel
         {
-            Position = new Position(1600, 926),
-            Size = new Size(246, 28),
+            Position = new Position(1626, 922),
+            Size = new Size(220, 34),
             Text = "-00:00",
             FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-            PixelSize = 20f,
-            TextColor = new Color(1f, 1f, 1f, 0.92f),
+            PixelSize = 23f,
+            TextColor = Color.White,
             HorizontalAlignment = HorizontalAlignment.End,
-            TextShadow = new TextShadow(Color.Black, new Vector2(0f, 1f), 4f)
+            VerticalAlignment = VerticalAlignment.Center,
+            Ellipsis = false,
+            TextShadow = new TextShadow(Color.Black, new Vector2(0f, 2f), 5f)
         };
-        NuvioUiComponents.ApplyFontWeight(_remainingTimeLabel, "semibold");
+        NuvioUiComponents.ApplyFontWeight(_remainingTimeLabel, "bold");
         _mainBarGroup.Add(_remainingTimeLabel);
 
         // 5B. Bottom Frosted Pills Row (Photos 2, 3, 5: Informações | Continue Assistindo | Episódios [series])
@@ -539,17 +609,32 @@ public sealed class PlayerOverlayView : View
         _pillsRow.Add(_episodesPillBtn);
         _hudContainer.Add(_pillsRow);
 
-        // 5C. Expandable Lower Frosted Tray Card (Universal Liquid Glass matching Home Sidebar)
-        _trayCard = NuvioUiComponents.CreateFrostedGlassPanel(
-            76f, 738f, 1768f, 286f,
-            cornerRadius: NuvioUiComponents.GlassPanelCornerRadius,
-            pivotPoint: Position.PivotPointCenter);
+        // 5C. Expandable Lower Tray (zero heavy GPU blur over live video; Info shows a clean translucent card,
+        // while Continue Watching & Episodes render ONLY the cards directly over the subtle player gradient!)
+        _trayCard = new View
+        {
+            Position = new Position(76f, 738f),
+            Size = new Size(1768f, 286f),
+            BackgroundColor = Color.Transparent
+        };
+        _trayInfoBoxBg = new View
+        {
+            Position = new Position(0f, 0f),
+            Size = new Size(1768f, 220f),
+            BackgroundColor = NuvioThemeTokens.FromHex("#1C1C1E", 0.84f),
+            BorderlineWidth = 1f,
+            BorderlineColor = new Color(1f, 1f, 1f, 0.16f)
+        };
+        NuvioUiComponents.ApplyCircularRoundedCorners(_trayInfoBoxBg, 34f);
+        NuvioUiComponents.ApplyDepthShadow(_trayInfoBoxBg, blurRadius: 28f, opacity: 0.48f, offsetY: 12f, extents: 2f);
+        _trayCard.Add(_trayInfoBoxBg);
+
         _trayContentHost = new View
         {
             Position = new Position(0, 0),
             Size = new Size(1768, 286),
             BackgroundColor = Color.Transparent,
-            ClippingMode = ClippingModeType.ClipToBoundingBox
+            ClippingMode = ClippingModeType.Disabled
         };
         _trayCard.Add(_trayContentHost);
         _trayCard.Hide();
@@ -565,6 +650,7 @@ public sealed class PlayerOverlayView : View
         _popover.Closed += () =>
         {
             TouchInteraction();
+            SyncSkipButtonPosition(animate: true);
             var restore = _lastPopoverTriggerBtn ?? _subtitlesBtn;
             if (_hudVisible) FocusManager.Instance.SetCurrentFocusView(restore);
         };
@@ -613,7 +699,7 @@ public sealed class PlayerOverlayView : View
         _skipBtn.Hide();
         Add(_skipBtn);
 
-        // ── 8. Next Episode Post-Play Fullscreen Nuvio TV Overlay (PiP ao vivo + anel circular de contagem) ──
+        // ── 8. Next Episode Post-Play Fullscreen Overlay (animated PiP shrink/expand + zero TV launcher leak + focusable PiP) ──
         _postPlayCard = new View
         {
             Position = new Position(0, 0),
@@ -621,48 +707,109 @@ public sealed class PlayerOverlayView : View
             BackgroundColor = Color.Transparent
         };
 
-        // 4 faixas recortadas em volta do retângulo PiP (1236, 52, 608, 342) para deixar o vídeo real
-        // do episódio/créditos aparecer ao vivo dentro do PiP no canto superior direito!
-        const float pipX = 1236f, pipY = 52f, pipW = 608f, pipH = 342f;
-        var sliceRects = new (float X, float Y, float W, float H)[]
+        // Layer 8A: 4 ALWAYS-OPAQUE BLACK backing panels framing the live HW video cutout so the transparent NUI window
+        // NEVER exposes the Samsung TV launcher behind the app during PiP shrink, fade-in, focus zoom, or expand!
+        for (int s = 0; s < 4; s++)
         {
-            (0f, 0f, NuvioThemeTokens.ViewportWidth, pipY),
-            (0f, pipY, pipX, pipH),
-            (pipX + pipW, pipY, NuvioThemeTokens.ViewportWidth - (pipX + pipW), pipH),
-            (0f, pipY + pipH, NuvioThemeTokens.ViewportWidth, NuvioThemeTokens.ViewportHeight - (pipY + pipH))
+            var blackSlice = new View
+            {
+                Position = new Position(0, 0),
+                Size = new Size(0, 0),
+                BackgroundColor = Color.Black
+            };
+            _postPlayBlackSlices[s] = blackSlice;
+            _postPlayCard.Add(blackSlice);
+        }
+
+        // 4 cantos arredondados pretos opacos (backing dos cantos arredondados do PiP para zero vazamento da TV)
+        var (blackCornerSvgs, alphaCornerSvgs) = EnsurePostPlayCornerSvgPaths();
+        for (int c = 0; c < 4; c++)
+        {
+            var blackCorner = new ImageView
+            {
+                Position = new Position(0, 0),
+                Size = new Size(0, 0),
+                ResourceUrl = blackCornerSvgs[c],
+                FittingMode = FittingModeType.Fill
+            };
+            blackCorner.Hide();
+            _postPlayBlackCorners[c] = blackCorner;
+            _postPlayCard.Add(blackCorner);
+        }
+
+        // Layer 8B: 4 artwork cutout slices + 4 rounded-corner artwork masks + scrims that smoothly fade in (0 -> 1)
+        _postPlayArtHost = new View
+        {
+            Position = new Position(0, 0),
+            Size = new Size(NuvioThemeTokens.ViewportWidth, NuvioThemeTokens.ViewportHeight),
+            BackgroundColor = Color.Transparent
         };
         for (int s = 0; s < 4; s++)
         {
-            var r = sliceRects[s];
             var clipHost = new View
             {
-                Position = new Position(r.X, r.Y),
-                Size = new Size(r.W, r.H),
-                BackgroundColor = Color.Black,
+                Position = new Position(0, 0),
+                Size = new Size(0, 0),
+                BackgroundColor = Color.Transparent,
                 ClippingMode = ClippingModeType.ClipToBoundingBox
+            };
+            var offsetHost = new View
+            {
+                Position = new Position(0, 0),
+                Size = new Size(NuvioThemeTokens.ViewportWidth, NuvioThemeTokens.ViewportHeight),
+                BackgroundColor = Color.Transparent
             };
             var sliceImg = new ImageView
             {
-                Position = new Position(-r.X, -r.Y),
+                Position = new Position(0, 0),
                 Size = new Size(NuvioThemeTokens.ViewportWidth, NuvioThemeTokens.ViewportHeight),
                 FittingMode = FittingModeType.ScaleToFill
             };
-            clipHost.Add(sliceImg);
-            _postPlayCard.Add(clipHost);
+            offsetHost.Add(sliceImg);
+            clipHost.Add(offsetHost);
+            _postPlayArtClips[s] = clipHost;
+            _postPlayArtOffsets[s] = offsetHost;
             _postPlayThumbSlices[s] = sliceImg;
+            _postPlayArtHost.Add(clipHost);
         }
 
+        // 4 cantos arredondados com a própria arte do próximo episódio (AlphaMaskURL + PixelArea = bordas realmente curvas no PiP!)
+        for (int c = 0; c < 4; c++)
+        {
+            var artCorner = new ImageView
+            {
+                Position = new Position(0, 0),
+                Size = new Size(0, 0),
+                FittingMode = FittingModeType.Fill,
+                AlphaMaskURL = alphaCornerSvgs[c],
+                CropToMask = false
+            };
+            artCorner.Hide();
+            _postPlayArtCorners[c] = artCorner;
+            _postPlayArtHost.Add(artCorner);
+        }
+        _postPlayThumbSlices[0].ResourceReady += (_, _) => SyncPostPlayArtCornerResources();
+
         // Scrims suaves fora da área do PiP para legibilidade cinematográfica no canto inferior esquerdo
-        _postPlayCard.Add(PlayerVisualHelper.CreateHorizontalGradient(
+        _postPlayArtHost.Add(PlayerVisualHelper.CreateHorizontalGradient(
             0f, 0f, 1120f, NuvioThemeTokens.ViewportHeight,
             (0.0f, new Color(0f, 0f, 0f, 0.74f)),
             (0.55f, new Color(0f, 0f, 0f, 0.34f)),
             (1.0f, Color.Transparent)));
-        _postPlayCard.Add(PlayerVisualHelper.CreateVerticalGradient(
+        _postPlayArtHost.Add(PlayerVisualHelper.CreateVerticalGradient(
             0f, 520f, NuvioThemeTokens.ViewportWidth, 560f,
             (0.0f, Color.Transparent),
             (0.65f, new Color(0f, 0f, 0f, 0.56f)),
             (1.0f, new Color(0f, 0f, 0f, 0.88f))));
+        _postPlayCard.Add(_postPlayArtHost);
+
+        // Layer 8C: Action UI Group (header, countdown, logo, episode title, action pills) — enters with +12px -> 0 slide + fade!
+        _postPlayUiGroup = new View
+        {
+            Position = new Position(0, 0),
+            Size = new Size(NuvioThemeTokens.ViewportWidth, NuvioThemeTokens.ViewportHeight),
+            BackgroundColor = Color.Transparent
+        };
 
         // Canto superior esquerdo: "Continue assistindo"
         var continueHdr = new TextLabel
@@ -675,41 +822,19 @@ public sealed class PlayerOverlayView : View
             TextColor = Color.White
         };
         NuvioUiComponents.ApplyFontWeight(continueHdr, "semibold");
-        _postPlayCard.Add(continueHdr);
-
-        // Canto superior direito: moldura transparente do PiP (vídeo ao vivo passa direto por trás;
-        // fundo preto aparece automaticamente se o episódio já terminou para nunca vazar o launcher da TV)
-        var pipFrame = new View
-        {
-            Position = new Position(pipX, pipY),
-            Size = new Size(pipW, pipH),
-            BackgroundColor = Color.Transparent,
-            CornerRadius = NuvioThemeTokens.UniformRadius(16f),
-            BorderlineWidth = 2f,
-            BorderlineColor = new Color(1f, 1f, 1f, 0.24f),
-            ClippingMode = ClippingModeType.ClipToBoundingBox
-        };
-        _postPlayPipBackdrop = new View
-        {
-            Position = new Position(0, 0),
-            Size = new Size(pipW, pipH),
-            BackgroundColor = Color.Black
-        };
-        _postPlayPipBackdrop.Hide();
-        pipFrame.Add(_postPlayPipBackdrop);
-        _postPlayCard.Add(pipFrame);
+        _postPlayUiGroup.Add(continueHdr);
 
         _postPlayCountdownLabel = new TextLabel
         {
-            Position = new Position(pipX, pipY + pipH + 12f),
-            Size = new Size(pipW, 32),
+            Position = new Position(PostPlayPipX, PostPlayPipY + PostPlayPipH + 14f),
+            Size = new Size(PostPlayPipW, 32),
             Text = string.Empty,
             FontFamily = NuvioThemeTokens.PrimaryFontFamily,
             PixelSize = 18f,
             TextColor = new Color(1f, 1f, 1f, 0.78f),
             HorizontalAlignment = HorizontalAlignment.End
         };
-        _postPlayCard.Add(_postPlayCountdownLabel);
+        _postPlayUiGroup.Add(_postPlayCountdownLabel);
 
         // Canto inferior esquerdo: Logo da série (ou título fallback), T{s}, E{e} · Título, e Pílula Branca com anel circular
         _postPlayLogo = new ImageView
@@ -718,7 +843,7 @@ public sealed class PlayerOverlayView : View
             Size = new Size(440, 148),
             FittingMode = FittingModeType.ShrinkToFit
         };
-        _postPlayCard.Add(_postPlayLogo);
+        _postPlayUiGroup.Add(_postPlayLogo);
 
         _postPlaySeriesFallback = new TextLabel
         {
@@ -734,7 +859,7 @@ public sealed class PlayerOverlayView : View
         };
         NuvioUiComponents.ApplyFontWeight(_postPlaySeriesFallback, "bold");
         _postPlaySeriesFallback.Hide();
-        _postPlayCard.Add(_postPlaySeriesFallback);
+        _postPlayUiGroup.Add(_postPlaySeriesFallback);
 
         _postPlayEpLabel = new TextLabel
         {
@@ -747,14 +872,15 @@ public sealed class PlayerOverlayView : View
             Ellipsis = true
         };
         NuvioUiComponents.ApplyFontWeight(_postPlayEpLabel, "medium");
-        _postPlayCard.Add(_postPlayEpLabel);
+        _postPlayUiGroup.Add(_postPlayEpLabel);
 
         _postPlayPlayBtn = new NuvioFocusableCard(
             width: 318f, height: 64f,
-            normalBackground: NuvioThemeTokens.FromHex("#F2F2F7", 0.95f),
+            normalBackground: NuvioThemeTokens.FromHex("#1C1C1E", 0.82f),
             focusedBackground: Color.White,
             focusRingColor: Color.Transparent,
-            cornerRadius: 32f, focusedScale: 1.05f, borderless: true)
+            cornerRadius: 32f, focusedScale: 1.06f, borderless: true,
+            animateBackgroundFill: true, focusAnimDurationMs: 180)
         {
             Position = new Position(76, 922)
         };
@@ -765,7 +891,7 @@ public sealed class PlayerOverlayView : View
             FittingMode = FittingModeType.ScaleToFill
         };
         _postPlayPlayBtn.Add(_postPlayRingIcon);
-        var playNextLbl = new TextLabel
+        _postPlayPlayLabel = new TextLabel
         {
             Position = new Position(68, 0),
             Size = new Size(234, 64),
@@ -776,40 +902,79 @@ public sealed class PlayerOverlayView : View
             HorizontalAlignment = HorizontalAlignment.Begin,
             VerticalAlignment = VerticalAlignment.Center
         };
-        NuvioUiComponents.ApplyFontWeight(playNextLbl, "bold");
-        _postPlayPlayBtn.Add(playNextLbl);
+        NuvioUiComponents.ApplyFontWeight(_postPlayPlayLabel, "bold");
+        _postPlayPlayBtn.Add(_postPlayPlayLabel);
+        _postPlayPlayBtn.FocusGained += (_, _) =>
+        {
+            _postPlayPlayFocused = true;
+            _postPlayPlayLabel.TextColor = NuvioThemeTokens.FromHex("#1C1C1E");
+            UpdatePostPlayRingIcon(_postPlaySecondsLeft, _postPlayTotalSeconds);
+        };
+        _postPlayPlayBtn.FocusLost += (_, _) =>
+        {
+            _postPlayPlayFocused = false;
+            _postPlayPlayLabel.TextColor = new Color(1f, 1f, 1f, 0.90f);
+            UpdatePostPlayRingIcon(_postPlaySecondsLeft, _postPlayTotalSeconds);
+        };
         _postPlayPlayBtn.Activated += (_, _) => TriggerPlayNextEpisode();
-        _postPlayCard.Add(_postPlayPlayBtn);
+        _postPlayUiGroup.Add(_postPlayPlayBtn);
+        _postPlayCard.Add(_postPlayUiGroup);
 
-        _postPlayDismissBtn = new NuvioFocusableCard(
-            width: 180f, height: 64f,
-            normalBackground: NuvioThemeTokens.FromHex("#1C1C1E", 0.78f),
-            focusedBackground: Color.White,
-            focusRingColor: Color.Transparent,
-            cornerRadius: 32f, focusedScale: 1.04f, borderless: true)
+        // Layer 8D: Canto superior direito — Mini-Player PiP arredondado focável (sobe foco com ↑ -> leve ampliação + sombra suave;
+        // OK ou Voltar expande o vídeo de volta para 100% da tela!)
+        _postPlayPipFrame = new View
         {
-            Position = new Position(412, 922)
+            Position = new Position(PostPlayPipX, PostPlayPipY),
+            Size = new Size(PostPlayPipW, PostPlayPipH),
+            BackgroundColor = Color.Transparent,
+            CornerRadius = NuvioThemeTokens.UniformRadius(PostPlayPipCornerRadius),
+            CornerRadiusPolicy = VisualTransformPolicyType.Absolute,
+            BorderlineWidth = 1.5f,
+            BorderlineColor = new Color(1f, 1f, 1f, 0.20f),
+            ClippingMode = ClippingModeType.ClipToBoundingBox,
+            Focusable = true,
+            FocusableInTouch = true
         };
-        UiAnimationHelper.TryApplyBackgroundBlur(_postPlayDismissBtn, 38f);
-        var dismissLbl = new TextLabel
+        _postPlayPipBackdrop = new View
         {
-            Size = new Size(180, 64),
-            Text = L.T("common.cancel"),
-            FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-            PixelSize = 21f,
-            TextColor = new Color(1f, 1f, 1f, 0.88f),
-            HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Center
+            Position = new Position(0, 0),
+            Size = new Size(PostPlayPipW, PostPlayPipH),
+            BackgroundColor = Color.Black
         };
-        NuvioUiComponents.ApplyFontWeight(dismissLbl, "bold");
-        _postPlayDismissBtn.Add(dismissLbl);
-        _postPlayDismissBtn.FocusGained += (_, _) => dismissLbl.TextColor = Color.Black;
-        _postPlayDismissBtn.FocusLost += (_, _) => dismissLbl.TextColor = new Color(1f, 1f, 1f, 0.88f);
-        _postPlayDismissBtn.Activated += (_, _) => DismissPostPlay();
-        _postPlayCard.Add(_postPlayDismissBtn);
+        _postPlayPipBackdrop.Hide();
+        _postPlayPipFrame.Add(_postPlayPipBackdrop);
 
-        _postPlayPlayBtn.RightFocusableView = _postPlayDismissBtn;
-        _postPlayDismissBtn.LeftFocusableView = _postPlayPlayBtn;
+        _postPlayPipMaskA = new View { BackgroundColor = Color.Black };
+        _postPlayPipMaskB = new View { BackgroundColor = Color.Black };
+        _postPlayPipMaskA.Hide();
+        _postPlayPipMaskB.Hide();
+        _postPlayPipFrame.Add(_postPlayPipMaskA);
+        _postPlayPipFrame.Add(_postPlayPipMaskB);
+
+        _postPlayPipFrame.FocusGained += (_, _) => OnPostPlayPipFocusChanged(focused: true);
+        _postPlayPipFrame.FocusLost += (_, _) => OnPostPlayPipFocusChanged(focused: false);
+        _postPlayPipFrame.KeyEvent += (_, args) =>
+        {
+            if (args.Key.State == Key.StateType.Down &&
+                args.Key.KeyPressedName is "Return" or "KP_Enter" or "Enter" or "Select")
+            {
+                DismissPostPlay();
+                return true;
+            }
+            return false;
+        };
+        _postPlayCard.Add(_postPlayPipFrame);
+
+        // Navegação D-Pad travada no Post-Play limpo (somente [▶ Próximo episódio] + PiP acima; Voltar retorna ao player):
+        _postPlayPlayBtn.LeftFocusableView = _postPlayPlayBtn;
+        _postPlayPlayBtn.RightFocusableView = _postPlayPlayBtn;
+        _postPlayPlayBtn.UpFocusableView = _postPlayPipFrame;
+        _postPlayPlayBtn.DownFocusableView = _postPlayPlayBtn;
+
+        _postPlayPipFrame.LeftFocusableView = _postPlayPipFrame;
+        _postPlayPipFrame.RightFocusableView = _postPlayPipFrame;
+        _postPlayPipFrame.UpFocusableView = _postPlayPipFrame;
+        _postPlayPipFrame.DownFocusableView = _postPlayPlayBtn;
         _postPlayCard.Hide();
         Add(_postPlayCard);
 
@@ -835,16 +1000,37 @@ public sealed class PlayerOverlayView : View
         Add(_postPlayRecsOverlay);
 
         _loadingOverlay = new PlayerLoadingOverlay(_imageCache);
+        _loadingOverlay.VideoReadyFadeStarted += () =>
+        {
+            if (_player.IsInPlaybackMode && !_postPlayCard.Visibility && !_postPlayRecsOverlay.Visibility)
+            {
+                ShowHud(allowWhileLoadingFading: true);
+            }
+        };
         Add(_loadingOverlay);
 
         // ── 10. Timers & Player Signals ──
-        _seekOverlayTimer = new global::Tizen.NUI.Timer(1500u);
-        _seekOverlayTimer.Tick += (_, _) => { _seekOverlay.Hide(); _seekOverlayTimer.Stop(); return false; };
+        _seekOnlyAutoHideTimer = new global::Tizen.NUI.Timer(1200u);
+        _seekOnlyAutoHideTimer.Tick += (_, _) =>
+        {
+            if (_shuttle.IsActive || _player.IsSeekingOrBuffering)
+            {
+                return true;
+            }
+            _seekOnlyAutoHideTimer.Stop();
+            if (_seekOnlyHudActive)
+            {
+                _lastTapSkipDir = 0;
+                _lastTapSkipUntilTicks = 0;
+                HideHud();
+            }
+            return false;
+        };
 
         _scrubTickTimer = new global::Tizen.NUI.Timer(33u);
         _scrubTickTimer.Tick += (_, _) => OnScrubTick();
 
-        _scrubCommitTimer = new global::Tizen.NUI.Timer(240u);
+        _scrubCommitTimer = new global::Tizen.NUI.Timer(650u);
         _scrubCommitTimer.Tick += (_, _) =>
         {
             _scrubCommitTimer.Stop();
@@ -893,9 +1079,21 @@ public sealed class PlayerOverlayView : View
         // Não exibir pílula OSD superior na troca de áudio/legenda automática
         _player.ManualPauseChanged += isPaused =>
         {
-            if (isPaused) ShowHud();
-            else TouchInteraction();
+            if (_shuttle.IsActive) return;
+            if (isPaused)
+            {
+                ShowHud();
+            }
+            else
+            {
+                TouchInteraction();
+                if (_hudVisible && _lastSnap is not null)
+                {
+                    RenderScrubberVisual(Math.Max(0, _lastSnap.PositionMs), Math.Max(0, _lastSnap.DurationMs), _lastSnap.BufferedPositionMs, null, 0, 0);
+                }
+            }
         };
+        _player.SeekLoadingStateChanged += OnSeekLoadingStateChanged;
 
         // Prevent unused-event warning while preserving public API compatibility
         _ = PlaybackSpeedChanged;
@@ -913,7 +1111,10 @@ public sealed class PlayerOverlayView : View
         IReadOnlySet<string> watchedEpKeys,
         AppUserSettings settings,
         IReadOnlyList<WatchProgressEntry>? continueWatching = null,
-        IReadOnlyList<WatchedItemEntry>? watchedItems = null)
+        IReadOnlyList<WatchedItemEntry>? watchedItems = null,
+        bool animateFadeIn = false,
+        float initialFadeOpacity = 0.01f,
+        Action? onFadeToBlackCompleted = null)
     {
         ResetScrubState();
         _activeRequest = request;
@@ -989,23 +1190,35 @@ public sealed class PlayerOverlayView : View
 
         WireBaseHudFocus();
 
-        _popover.Close(notifyCaller: false);
-        CloseTray(restoreScrubberFocus: false);
+        _popover.Close(notifyCaller: false, immediate: true);
+        CloseTray(restoreScrubberFocus: false, immediate: true);
+        StopAllPostPlayTimers();
         _postPlayTimer.Stop();
         _postPlayCard.Hide();
+        _player.ClearPostPlayPipRect();
         for (int i = 0; i < _postPlayThumbSlices.Length; i++) _imageCache.ReleaseFrom(_postPlayThumbSlices[i]);
         _imageCache.ReleaseFrom(_postPlayLogo);
         _postPlayRecsOverlay.Hide();
         _stillWatchingOverlay.HideImmediate();
         _parentalGuideOverlay.ResetForNewPlayback();
+        StopSkipBtnAnim();
         _skipBtn.Hide();
-        _seekOverlay.Hide();
+        _skipBtn.Opacity = 1f;
+        _skipBtnTargetY = 946f;
+        _skipBtn.PositionY = 946f;
+        _seekOnlyAutoHideTimer.Stop();
+        _seekOnlyHudActive = false;
+        _lastTapSkipDir = 0;
+        _lastTapSkipUntilTicks = 0;
+        StopThumbSpinner();
+        StopHudFadeAnim();
+        _hudContainer.Opacity = 1f;
         _hudContainer.Hide();
         _hudVisible = false;
         _player.SetHudVisibleHint(false);
         FocusManager.Instance.ClearFocus();
 
-        _loadingOverlay.ShowForRequest(request);
+        _loadingOverlay.ShowForRequest(request, animateFadeIn, initialFadeOpacity, onFadeToBlackCompleted);
         HideLetterboxBars();
         Show();
         RaiseToTop();
@@ -1043,16 +1256,26 @@ public sealed class PlayerOverlayView : View
         _emulatorBadge.Hide();
         _hudTimer.Stop();
         _postPlayTimer.Stop();
-        _seekOverlayTimer.Stop();
+        _seekOnlyAutoHideTimer.Stop();
+        _seekOnlyHudActive = false;
+        _lastTapSkipDir = 0;
+        _lastTapSkipUntilTicks = 0;
 
-        _popover.Close(notifyCaller: false);
-        CloseTray(restoreScrubberFocus: false);
+        _popover.Close(notifyCaller: false, immediate: true);
+        CloseTray(restoreScrubberFocus: false, immediate: true);
+        StopAllPostPlayTimers();
+        StopThumbSpinner();
+        StopHudFadeAnim();
+        StopSkipBtnAnim();
+        _hudContainer.Opacity = 1f;
         _hudContainer.Hide();
         _hudVisible = false;
         _player.SetHudVisibleHint(false);
         _skipBtn.Hide();
+        _skipBtn.Opacity = 1f;
         _postPlayCard.Hide();
-        _postPlayRecsOverlay.Hide();
+        _player.ClearPostPlayPipRect();
+        _postPlayRecsOverlay.CloseImmediate();
         _stillWatchingOverlay.HideImmediate();
         _parentalGuideOverlay.ResetForNewPlayback();
         _loadingOverlay.Hide();
@@ -1062,7 +1285,6 @@ public sealed class PlayerOverlayView : View
         _topSubtitleBox.Hide();
         _midSubtitleBox.Hide();
         _subtitleBox.Hide();
-        _seekOverlay.Hide();
         Hide();
     }
 
@@ -1114,7 +1336,12 @@ public sealed class PlayerOverlayView : View
                     }
                 }
                 _skipBtn.Hide();
-                _player.SeekToMs(seg.EndMs);
+                long targetMs = seg.EndMs;
+                if (_lastSnap is { DurationMs: > 2000 } && targetMs >= _lastSnap.DurationMs - 500)
+                {
+                    targetMs = Math.Max(0L, _lastSnap.DurationMs - 1000L);
+                }
+                _player.SeekToMs(targetMs);
             }
             catch (Exception ex)
             {
@@ -1129,18 +1356,171 @@ public sealed class PlayerOverlayView : View
         _preloadedNextSourceLabel = sourceLabel;
     }
 
-    public void ShowHud()
+    private void StopHudFadeAnim()
     {
-        if (_loadingOverlay.Visibility || _postPlayRecsOverlay.Visibility) return;
+        var a = _hudFadeAnim;
+        _hudFadeAnim = null;
+        if (a is not null)
+        {
+            try { a.Stop(); a.Dispose(); } catch { }
+        }
+    }
+
+    private void StopTrayAnims()
+    {
+        var a = _trayAnim;
+        _trayAnim = null;
+        if (a is not null)
+        {
+            try { a.Stop(); a.Dispose(); } catch { }
+        }
+        var f = _trayContentFadeAnim;
+        _trayContentFadeAnim = null;
+        if (f is not null)
+        {
+            try { f.Stop(); f.Dispose(); } catch { }
+        }
+    }
+
+    private void StopSkipBtnAnim()
+    {
+        var a = _skipBtnAnim;
+        _skipBtnAnim = null;
+        if (a is not null)
+        {
+            try { a.Stop(); a.Dispose(); } catch { }
+        }
+    }
+
+    private float ComputeDesiredSkipButtonY()
+    {
+        if (_hudVisible && !_seekOnlyHudActive) return 746f;
+        if (_seekOnlyHudActive) return 820f;
+        return 946f;
+    }
+
+    private void SyncSkipButtonPosition(bool animate)
+    {
+        float targetY = ComputeDesiredSkipButtonY();
+        if (_popover.IsOpen || _trayTab != TrayTab.None)
+        {
+            if (_skipBtn.Visibility)
+            {
+                StopSkipBtnAnim();
+                UiAnimationHelper.FadeOutAndHide(_skipBtn, 140);
+            }
+            _skipBtnTargetY = targetY;
+            return;
+        }
+
+        if (!_skipBtn.Visibility)
+        {
+            _skipBtnTargetY = targetY;
+            _skipBtn.PositionY = targetY;
+            return;
+        }
+
+        if (MathF.Abs(targetY - _skipBtnTargetY) < 1f) return;
+        _skipBtnTargetY = targetY;
+        StopSkipBtnAnim();
+
+        if (!animate)
+        {
+            _skipBtn.PositionY = targetY;
+            return;
+        }
+
+        try
+        {
+            var anim = new Animation(240)
+            {
+                DefaultAlphaFunction = UiAnimationHelper.SmoothDecelCurve()
+            };
+            anim.AnimateTo(_skipBtn, "PositionY", targetY);
+            _skipBtnAnim = anim;
+            anim.Finished += (_, _) =>
+            {
+                if (ReferenceEquals(_skipBtnAnim, anim)) _skipBtnAnim = null;
+                try { anim.Dispose(); } catch { }
+            };
+            anim.Play();
+        }
+        catch
+        {
+            _skipBtn.PositionY = targetY;
+        }
+    }
+
+    public void ShowHud(bool allowWhileLoadingFading = false)
+    {
+        if ((!allowWhileLoadingFading && _loadingOverlay.Visibility) || _postPlayRecsOverlay.Visibility) return;
+        bool wasFullVisible = _hudVisible && !_seekOnlyHudActive && _hudContainer.Visibility && _hudContainer.Opacity > 0.9f;
+        bool upgradingFromSeekOnly = _seekOnlyHudActive && _hudContainer.Visibility && _hudContainer.Opacity > 0.5f;
+        _seekOnlyAutoHideTimer.Stop();
+        _seekOnlyHudActive = false;
+        _lastTapSkipDir = 0;
+        _lastTapSkipUntilTicks = 0;
         _hudVisible = true;
         _player.SetHudVisibleHint(true);
-        _hudContainer.Show();
+        StopHudFadeAnim();
+
         if (_trayTab == TrayTab.None)
         {
+            _hudChromeGroup.Show();
+            _pillsRow.Show();
+            _mainBarGroup.PositionY = 0f;
+            _mainBarGroup.Opacity = 1f;
             _mainBarGroup.Show();
             _pillsRow.PositionY = 976f;
             _trayCard.Hide();
         }
+
+        _hudContainer.Show();
+        if (upgradingFromSeekOnly)
+        {
+            // Keep timeline bar solid while smoothly fading in title/buttons/pills
+            _hudContainer.Opacity = 1.0f;
+            UiAnimationHelper.FadeIn(_hudChromeGroup, 200);
+            UiAnimationHelper.FadeIn(_pillsRow, 200);
+        }
+        else if (!wasFullVisible)
+        {
+            _hudChromeGroup.Opacity = 1.0f;
+            _pillsRow.Opacity = 1.0f;
+            try
+            {
+                _hudContainer.Opacity = 0.02f;
+                var anim = new Animation(260)
+                {
+                    DefaultAlphaFunction = UiAnimationHelper.SmoothDecelCurve()
+                };
+                anim.AnimateTo(_hudContainer, "Opacity", 1.0f);
+                _hudFadeAnim = anim;
+                anim.Finished += (_, _) =>
+                {
+                    if (ReferenceEquals(_hudFadeAnim, anim)) _hudFadeAnim = null;
+                    try { anim.Dispose(); } catch { }
+                };
+                anim.Play();
+            }
+            catch
+            {
+                _hudContainer.Opacity = 1.0f;
+            }
+        }
+        else
+        {
+            _hudContainer.Opacity = 1.0f;
+            _hudChromeGroup.Opacity = 1.0f;
+            _pillsRow.Opacity = 1.0f;
+        }
+
+        if (_lastSnap is not null && !_shuttle.IsActive)
+        {
+            RenderScrubberVisual(Math.Max(0, _lastSnap.PositionMs), Math.Max(0, _lastSnap.DurationMs), _lastSnap.BufferedPositionMs, null, 0, 0);
+        }
+
+        SyncSkipButtonPosition(animate: true);
         RepositionSubtitleBox();
         TouchInteraction();
 
@@ -1151,20 +1531,121 @@ public sealed class PlayerOverlayView : View
         _hudTimer.Start();
     }
 
-    public void HideHud()
+    private void ShowSeekOnlyHud(bool focusScrubber)
+    {
+        if (_loadingOverlay.Visibility || _postPlayRecsOverlay.Visibility || _postPlayCard.Visibility) return;
+        bool wasVisible = _hudContainer.Visibility && _hudContainer.Opacity > 0.9f;
+
+        if (_popover.IsOpen) _popover.Close(notifyCaller: false, immediate: true);
+        if (_trayTab != TrayTab.None) CloseTray(restoreScrubberFocus: false, immediate: true);
+
+        _seekOnlyHudActive = true;
+        _hudVisible = true;
+        _player.SetHudVisibleHint(true);
+        _hudTimer.Stop();
+        StopHudFadeAnim();
+
+        // Seek-only minimal mode: hide title, eyebrow, circular buttons & bottom pills —
+        // show ONLY the timeline bar + tracking timestamp & skip/shuttle icons directly under the thumb!
+        _hudChromeGroup.Hide();
+        _pillsRow.Hide();
+        _trayCard.Hide();
+        _remainingTimeLabel.Hide();
+        _mainBarGroup.PositionY = 0f;
+        _mainBarGroup.Opacity = 1f;
+        _mainBarGroup.Show();
+        _hudContainer.Show();
+
+        if (!wasVisible)
+        {
+            try
+            {
+                _hudContainer.Opacity = 0.02f;
+                var anim = new Animation(180)
+                {
+                    DefaultAlphaFunction = UiAnimationHelper.SmoothDecelCurve()
+                };
+                anim.AnimateTo(_hudContainer, "Opacity", 1.0f);
+                _hudFadeAnim = anim;
+                anim.Finished += (_, _) =>
+                {
+                    if (ReferenceEquals(_hudFadeAnim, anim)) _hudFadeAnim = null;
+                    try { anim.Dispose(); } catch { }
+                };
+                anim.Play();
+            }
+            catch
+            {
+                _hudContainer.Opacity = 1.0f;
+            }
+        }
+        else
+        {
+            _hudContainer.Opacity = 1.0f;
+        }
+
+        if (focusScrubber)
+        {
+            FocusManager.Instance.SetCurrentFocusView(_scrubberFocusView);
+        }
+        SyncSkipButtonPosition(animate: true);
+        RepositionSubtitleBox();
+    }
+
+    public void HideHud(bool immediate = false)
     {
         CommitScrubIfActive(resumePlayback: _shuttle.WasPlayingBeforeScrub);
-        _popover.Close(notifyCaller: false);
-        CloseTray(restoreScrubberFocus: false);
+        _seekOnlyAutoHideTimer.Stop();
+        _seekOnlyHudActive = false;
+        _lastTapSkipDir = 0;
+        _lastTapSkipUntilTicks = 0;
+        _popover.Close(notifyCaller: false, immediate: true);
+        CloseTray(restoreScrubberFocus: false, immediate: true);
+        bool wasVisible = _hudVisible || _hudContainer.Visibility;
         _hudVisible = false;
         _player.SetHudVisibleHint(false);
-        _hudContainer.Hide();
         _hudTimer.Stop();
         if (!_postPlayCard.Visibility && !_postPlayRecsOverlay.Visibility && !_stillWatchingOverlay.IsOpen)
         {
             FocusManager.Instance.ClearFocus();
         }
+        SyncSkipButtonPosition(animate: !immediate);
+        StopThumbSpinner();
         RepositionSubtitleBox();
+
+        StopHudFadeAnim();
+        if (immediate || !wasVisible)
+        {
+            _hudContainer.Opacity = 1.0f;
+            _hudContainer.Hide();
+            return;
+        }
+
+        try
+        {
+            var anim = new Animation(180)
+            {
+                DefaultAlphaFunction = new AlphaFunction(AlphaFunction.BuiltinFunctions.EaseOut)
+            };
+            anim.AnimateTo(_hudContainer, "Opacity", 0.0f);
+            _hudFadeAnim = anim;
+            anim.Finished += (_, _) =>
+            {
+                if (ReferenceEquals(_hudFadeAnim, anim)) _hudFadeAnim = null;
+                try { anim.Dispose(); } catch { }
+                if (!_hudVisible)
+                {
+                    _hudContainer.Hide();
+                    _hudContainer.Opacity = 1.0f;
+                }
+            };
+            anim.Play();
+        }
+        catch
+        {
+            _hudContainer.Opacity = 1.0f;
+            _hudContainer.Hide();
+        }
     }
 
     public void TouchInteraction()
@@ -1201,23 +1682,16 @@ public sealed class PlayerOverlayView : View
 
     public void HandleQuickSeekFeedback(int deltaMs)
     {
-        if (_hudVisible)
-        {
-            TouchInteraction();
-            return;
-        }
-        int sec = deltaMs / 1000;
-        _seekDeltaLabel.Text = sec >= 0 ? $"+{sec}s" : $"{sec}s";
+        if (deltaMs == 0 || _loadingOverlay.Visibility || _postPlayRecsOverlay.Visibility) return;
+        int dir = deltaMs > 0 ? 1 : -1;
+        _lastTapSkipDir = dir;
+        _lastTapSkipUntilTicks = Environment.TickCount64 + 1500;
+        ShowSeekOnlyHud(focusScrubber: true);
         long pos = Math.Max(0, _player.LastPositionMs);
         long dur = Math.Max(0, _player.DurationMs);
-        _seekMiniTimeLabel.Text = $"{FormatTime(pos)} / {FormatTime(dur)}";
-        if (dur > 0)
-        {
-            _seekMiniPlayed.SizeWidth = (float)(648.0 * Math.Clamp((double)pos / dur, 0.0, 1.0));
-        }
-        _seekOverlay.Show();
-        _seekOverlayTimer.Stop();
-        _seekOverlayTimer.Start();
+        RenderScrubberVisual(pos, dur, _lastSnap?.BufferedPositionMs ?? 0L, deltaMs, dir, speedLevel: 0);
+        _seekOnlyAutoHideTimer.Stop();
+        _seekOnlyAutoHideTimer.Start();
     }
 
     public void HandleSeekKeyDown(int dir, int tapStepMs = 10_000)
@@ -1237,14 +1711,22 @@ public sealed class PlayerOverlayView : View
         }
 
         _scrubCommitTimer.Stop();
+        _seekOnlyAutoHideTimer.Stop();
 
-        if (outcome == ScrubPressOutcome.ShuttleEntered)
+        if (outcome == ScrubPressOutcome.TapStepped)
+        {
+            _lastTapSkipDir = dir;
+            _lastTapSkipUntilTicks = now + 1600;
+            ShowSeekOnlyHud(focusScrubber: true);
+        }
+        else if (outcome == ScrubPressOutcome.ShuttleEntered)
         {
             EnterShuttleVisualMode();
         }
-        else if (outcome == ScrubPressOutcome.ShuttleStepped && !_hudVisible)
+        else if (outcome == ScrubPressOutcome.ShuttleStepped)
         {
-            ShowHud();
+            _player.SetShuttlePauseHold(true);
+            ShowSeekOnlyHud(focusScrubber: true);
         }
 
         RenderCurrentScrubFeedback();
@@ -1270,22 +1752,14 @@ public sealed class PlayerOverlayView : View
     private void EnterShuttleVisualMode()
     {
         _scrubCommitTimer.Stop();
-        _seekOverlay.Hide();
-        _seekOverlayTimer.Stop();
+        _seekOnlyAutoHideTimer.Stop();
+        _lastTapSkipDir = 0;
+        _lastTapSkipUntilTicks = 0;
 
-        if (_player.IsPlaying)
-        {
-            _player.Pause();
-        }
+        // Immediately freeze/pause video on the UI thread for the entire duration of 1x..5x shuttle!
+        _player.SetShuttlePauseHold(true);
 
-        if (!_hudVisible)
-        {
-            ShowHud();
-        }
-        else
-        {
-            FocusManager.Instance.SetCurrentFocusView(_scrubberFocusView);
-        }
+        ShowSeekOnlyHud(focusScrubber: true);
     }
 
     public void CommitScrub(bool resumePlayback = true) => CommitScrubIfActive(resumePlayback);
@@ -1329,8 +1803,9 @@ public sealed class PlayerOverlayView : View
         }
         if (_postPlayRecsOverlay.Visibility)
         {
-            _postPlayRecsOverlay.Hide();
-            return false;
+            _postPlayRecsOverlay.CloseImmediate();
+            ReturnToDetailsRequested?.Invoke();
+            return true;
         }
         if (_hudVisible && !_player.IsPaused)
         {
@@ -1356,12 +1831,19 @@ public sealed class PlayerOverlayView : View
 
         UpdateLetterboxBars(snap);
 
-        // Update Nuvio TV timeline & timestamps when HUD is visible (without overriding active scrub)
+        // Update timeline & tracking timestamp when HUD or seek-only bar is visible (without overriding active scrub)
         if (_hudVisible && !_shuttle.IsActive)
         {
             long pos = Math.Max(0, snap.PositionMs);
             long dur = Math.Max(0, snap.DurationMs);
-            RenderScrubberVisual(pos, dur, snap.BufferedPositionMs, scrubDeltaMs: null, scrubDir: 0, speedLabel: null);
+            bool keepTapIcon = _seekOnlyHudActive && _lastTapSkipDir != 0 && Environment.TickCount64 <= _lastTapSkipUntilTicks;
+            RenderScrubberVisual(
+                pos,
+                dur,
+                snap.BufferedPositionMs,
+                scrubDeltaMs: keepTapIcon ? (_lastTapSkipDir * 10_000L) : null,
+                scrubDir: keepTapIcon ? _lastTapSkipDir : 0,
+                speedLevel: 0);
         }
         else if (_hudVisible && _shuttle.IsActive && snap.DurationMs > 0)
         {
@@ -1393,51 +1875,171 @@ public sealed class PlayerOverlayView : View
 
     private void OpenPopover(NuvioPlayerPopover.PopoverMode mode)
     {
-        if (_trayTab != TrayTab.None) CloseTray(restoreScrubberFocus: false);
+        if (_trayTab != TrayTab.None) CloseTray(restoreScrubberFocus: false, immediate: true);
         var activeKey = $"{_activeRequest?.StreamAddonName}|{_activeRequest?.StreamName}|{_activeRequest?.Url}";
         _popover.BindContext(_player, _lastSnap, _availableStreams, activeKey, _subStyle);
+        float anchorX = _lastPopoverTriggerBtn is not null
+            ? _lastPopoverTriggerBtn.PositionX + _lastPopoverTriggerBtn.SizeWidth * 0.5f
+            : 1686f;
         switch (mode)
         {
-            case NuvioPlayerPopover.PopoverMode.SubtitlesRoot: _popover.OpenSubtitles(); break;
-            case NuvioPlayerPopover.PopoverMode.Audio: _popover.OpenAudio(); break;
-            case NuvioPlayerPopover.PopoverMode.Sources: _popover.OpenSources(); break;
-            case NuvioPlayerPopover.PopoverMode.VideoOptions: _popover.OpenVideoOptions(); break;
+            case NuvioPlayerPopover.PopoverMode.SubtitlesRoot: _popover.OpenSubtitles(anchorX); break;
+            case NuvioPlayerPopover.PopoverMode.Audio: _popover.OpenAudio(anchorX); break;
+            case NuvioPlayerPopover.PopoverMode.Sources: _popover.OpenSources(anchorX); break;
+            case NuvioPlayerPopover.PopoverMode.VideoOptions: _popover.OpenVideoOptions(anchorX); break;
         }
+        SyncSkipButtonPosition(animate: true);
         TouchInteraction();
     }
 
     private void OpenTray(TrayTab tab, bool focusTrayContent = false)
     {
-        _popover.Close(notifyCaller: false);
+        _popover.Close(notifyCaller: false, immediate: true);
+        bool wasClosed = _trayTab == TrayTab.None;
+        bool tabChanged = _trayTab != tab;
         _trayTab = tab;
-        _mainBarGroup.Hide();
 
-        float trayH = tab == TrayTab.Info ? 220f : 256f;
-        float trayY = 1024f - trayH;
-        _trayCard.PositionY = trayY;
+        bool isBorderlessCardRow = tab is TrayTab.ContinueWatching or TrayTab.Episodes;
+        float trayH = tab == TrayTab.Info ? 220f : (isBorderlessCardRow ? 248f : 256f);
+        float trayY = 1028f - trayH;
+        float targetPillsY = trayY - 68f;
+
+        if (isBorderlessCardRow)
+        {
+            // Render ONLY the cards directly over the subtle player gradient (zero background box!)
+            _trayCard.PositionX = 0f;
+            _trayCard.SizeWidth = NuvioThemeTokens.ViewportWidth;
+            _trayContentHost.SizeWidth = NuvioThemeTokens.ViewportWidth;
+            _trayInfoBoxBg.Hide();
+        }
+        else
+        {
+            _trayCard.PositionX = 76f;
+            _trayCard.SizeWidth = 1768f;
+            _trayContentHost.SizeWidth = 1768f;
+            _trayInfoBoxBg.SizeWidth = 1768f;
+            _trayInfoBoxBg.SizeHeight = trayH;
+            _trayInfoBoxBg.Show();
+        }
+
         _trayCard.SizeHeight = trayH;
         _trayContentHost.SizeHeight = trayH;
-        _pillsRow.PositionY = trayY - 74f;
 
-        _trayCard.Show();
+        if (tabChanged || _trayContentHost.ChildCount == 0)
+        {
+            ClearTrayContent();
+            switch (tab)
+            {
+                case TrayTab.Info:
+                    BuildInfoTrayContent();
+                    break;
+                case TrayTab.Cast:
+                    BuildCastTrayContent();
+                    break;
+                case TrayTab.ContinueWatching:
+                    BuildContinueWatchingTrayContent();
+                    break;
+                case TrayTab.Episodes:
+                    BuildEpisodesTrayContent();
+                    break;
+            }
+        }
+
         RepositionSubtitleBox();
         HighlightActivePill(tab);
+        SyncSkipButtonPosition(animate: true);
 
-        ClearTrayContent();
-        switch (tab)
+        StopTrayAnims();
+        _trayCard.Show();
+
+        if (wasClosed)
         {
-            case TrayTab.Info:
-                BuildInfoTrayContent();
-                break;
-            case TrayTab.Cast:
-                BuildCastTrayContent();
-                break;
-            case TrayTab.ContinueWatching:
-                BuildContinueWatchingTrayContent();
-                break;
-            case TrayTab.Episodes:
-                BuildEpisodesTrayContent();
-                break;
+            // Synchronized 280ms Timeline -> Tray expansion (cubic-bezier(0.22, 1, 0.36, 1), GPU transform + opacity only)
+            try
+            {
+                _trayCard.PositionY = trayY + 52f;
+                _trayCard.Opacity = 0.02f;
+                _trayContentHost.Opacity = 1f;
+                _mainBarGroup.Show();
+
+                var anim = new Animation(280)
+                {
+                    DefaultAlphaFunction = UiAnimationHelper.SmoothDecelCurve()
+                };
+                // 1. Timeline block slides UP (-44px) + fades OUT (0..210ms)
+                anim.AnimateTo(_mainBarGroup, "PositionY", -44f, 0, 240);
+                anim.AnimateTo(_mainBarGroup, "Opacity", 0f, 0, 210);
+                // 2. Pills row slides UP to top of drawer (0..280ms)
+                anim.AnimateTo(_pillsRow, "PositionY", targetPillsY, 0, 280);
+                // 3. Active tab content slides UP from bottom + fades IN (40..280ms)
+                anim.AnimateTo(_trayCard, "PositionY", trayY, 0, 280);
+                anim.AnimateTo(_trayCard, "Opacity", 1f, 40, 280);
+                _trayAnim = anim;
+                anim.Finished += (_, _) =>
+                {
+                    if (ReferenceEquals(_trayAnim, anim)) _trayAnim = null;
+                    try { anim.Dispose(); } catch { }
+                    if (_trayTab != TrayTab.None)
+                    {
+                        _mainBarGroup.Hide();
+                    }
+                };
+                anim.Play();
+            }
+            catch
+            {
+                _mainBarGroup.Hide();
+                _mainBarGroup.PositionY = 0f;
+                _mainBarGroup.Opacity = 1f;
+                _pillsRow.PositionY = targetPillsY;
+                _trayCard.PositionY = trayY;
+                _trayCard.Opacity = 1f;
+            }
+        }
+        else
+        {
+            // Horizontal tab switch: smooth pill/height settle + crisp 190ms content crossfade
+            try
+            {
+                var anim = new Animation(200)
+                {
+                    DefaultAlphaFunction = UiAnimationHelper.SmoothDecelCurve()
+                };
+                anim.AnimateTo(_pillsRow, "PositionY", targetPillsY);
+                anim.AnimateTo(_trayCard, "PositionY", trayY);
+                anim.AnimateTo(_trayCard, "Opacity", 1f);
+                _trayAnim = anim;
+                anim.Finished += (_, _) =>
+                {
+                    if (ReferenceEquals(_trayAnim, anim)) _trayAnim = null;
+                    try { anim.Dispose(); } catch { }
+                };
+                anim.Play();
+
+                if (tabChanged)
+                {
+                    _trayContentHost.Opacity = 0.04f;
+                    var fade = new Animation(190)
+                    {
+                        DefaultAlphaFunction = new AlphaFunction(AlphaFunction.BuiltinFunctions.EaseOutSine)
+                    };
+                    fade.AnimateTo(_trayContentHost, "Opacity", 1f);
+                    _trayContentFadeAnim = fade;
+                    fade.Finished += (_, _) =>
+                    {
+                        if (ReferenceEquals(_trayContentFadeAnim, fade)) _trayContentFadeAnim = null;
+                        try { fade.Dispose(); } catch { }
+                    };
+                    fade.Play();
+                }
+            }
+            catch
+            {
+                _pillsRow.PositionY = targetPillsY;
+                _trayCard.PositionY = trayY;
+                _trayCard.Opacity = 1f;
+                _trayContentHost.Opacity = 1f;
+            }
         }
 
         // Bind pill Down -> preferred item (e.g. current episode) or first tray focusable item
@@ -1452,23 +2054,85 @@ public sealed class PlayerOverlayView : View
         }
     }
 
-    private void CloseTray(bool restoreScrubberFocus)
+    private void CloseTray(bool restoreScrubberFocus, bool immediate = false)
     {
+        bool wasOpen = _trayTab != TrayTab.None || _trayCard.Visibility;
         _trayTab = TrayTab.None;
-        _trayCard.Hide();
-        ClearTrayContent();
-        _pillsRow.PositionY = 976f;
-        _mainBarGroup.Show();
         HighlightActivePill(TrayTab.None);
+        SyncSkipButtonPosition(animate: !immediate);
+        StopThumbSpinner();
         RepositionSubtitleBox();
 
         _infoPillBtn.DownFocusableView = null;
         _cwPillBtn.DownFocusableView = null;
         _episodesPillBtn.DownFocusableView = null;
 
+        StopTrayAnims();
+
+        if (immediate || !wasOpen)
+        {
+            _trayCard.Hide();
+            _trayCard.Opacity = 1f;
+            ClearTrayContent();
+            _pillsRow.PositionY = 976f;
+            _mainBarGroup.PositionY = 0f;
+            _mainBarGroup.Opacity = 1f;
+            _mainBarGroup.Show();
+            if (restoreScrubberFocus && _hudVisible)
+            {
+                FocusManager.Instance.SetCurrentFocusView(_scrubberFocusView);
+            }
+            return;
+        }
+
+        // Exact symmetric reverse collapse (280ms cubic-bezier(0.22, 1, 0.36, 1))
+        foreach (var v in _trayFocusableItems) v.Focusable = false;
+        _mainBarGroup.PositionY = -44f;
+        _mainBarGroup.Opacity = 0.02f;
+        _mainBarGroup.Show();
+
         if (restoreScrubberFocus && _hudVisible)
         {
             FocusManager.Instance.SetCurrentFocusView(_scrubberFocusView);
+        }
+
+        try
+        {
+            float collapseY = _trayCard.PositionY + 52f;
+            var anim = new Animation(280)
+            {
+                DefaultAlphaFunction = UiAnimationHelper.SmoothDecelCurve()
+            };
+            // 1. Tab content slides DOWN + fades OUT (0..220ms)
+            anim.AnimateTo(_trayCard, "PositionY", collapseY, 0, 240);
+            anim.AnimateTo(_trayCard, "Opacity", 0f, 0, 210);
+            // 2. Pills row slides smoothly back to base (0..280ms)
+            anim.AnimateTo(_pillsRow, "PositionY", 976f, 0, 280);
+            // 3. Timeline block slides DOWN (-44 -> 0) + fades IN (40..280ms)
+            anim.AnimateTo(_mainBarGroup, "PositionY", 0f, 0, 280);
+            anim.AnimateTo(_mainBarGroup, "Opacity", 1f, 40, 280);
+            _trayAnim = anim;
+            anim.Finished += (_, _) =>
+            {
+                if (ReferenceEquals(_trayAnim, anim)) _trayAnim = null;
+                try { anim.Dispose(); } catch { }
+                if (_trayTab == TrayTab.None)
+                {
+                    _trayCard.Hide();
+                    _trayCard.Opacity = 1f;
+                    ClearTrayContent();
+                }
+            };
+            anim.Play();
+        }
+        catch
+        {
+            _trayCard.Hide();
+            _trayCard.Opacity = 1f;
+            ClearTrayContent();
+            _pillsRow.PositionY = 976f;
+            _mainBarGroup.PositionY = 0f;
+            _mainBarGroup.Opacity = 1f;
         }
     }
 
@@ -1712,7 +2376,7 @@ public sealed class PlayerOverlayView : View
         }
     }
 
-    // ── Tray Tab 2: Continue Assistindo (All user's Continue Watching shows/movies!) ──
+    // ── Tray Tab 2: Continue Assistindo (Borderless cards directly over player gradient + lazy thumbnail hydration!) ──
     private void BuildContinueWatchingTrayContent()
     {
         var items = WatchProgressEntry.DeduplicateForContinueWatching(_continueWatching, maxCount: 20, watchedItems: _watchedItems);
@@ -1721,33 +2385,50 @@ public sealed class PlayerOverlayView : View
         {
             _trayContentHost.Add(new TextLabel
             {
-                Position = new Position(36, 110),
-                Size = new Size(1696, 48),
+                Position = new Position(76, 98),
+                Size = new Size(1768, 48),
                 Text = "Nenhuma outra série ou filme em Continue Assistindo.",
                 FontFamily = NuvioThemeTokens.PrimaryFontFamily,
                 PixelSize = 23f,
-                TextColor = new Color(1f, 1f, 1f, 0.72f),
-                HorizontalAlignment = HorizontalAlignment.Center,
+                TextColor = new Color(1f, 1f, 1f, 0.76f),
+                HorizontalAlignment = HorizontalAlignment.Begin,
                 VerticalAlignment = VerticalAlignment.Center
             });
             return;
         }
 
-        var row = new NuvioScrollRow(1768f, 232f, itemWidth: 344f, gap: 22f, paddingLeft: 28f, paddingTop: 14f, clipToBounds: true)
+        var row = new NuvioScrollRow(NuvioThemeTokens.ViewportWidth, 236f, itemWidth: 344f, gap: 22f, paddingLeft: 76f, paddingTop: 18f, clipToBounds: false)
         {
-            Position = new Position(0, 12)
+            Position = new Position(0, 6)
         };
         _trayContentHost.Add(row);
 
-        foreach (var wp in items)
+        var thumbViews = new ImageView[items.Count];
+        var thumbUrls = new string?[items.Count];
+        var thumbLoaded = new bool[items.Count];
+
+        void HydrateAround(int centerIdx)
         {
-            var captured = wp;
+            int start = Math.Max(0, centerIdx - 2);
+            int end = Math.Min(items.Count - 1, centerIdx + 6);
+            for (int i = start; i <= end; i++)
+            {
+                if (thumbLoaded[i] || string.IsNullOrWhiteSpace(thumbUrls[i])) continue;
+                thumbLoaded[i] = true;
+                _imageCache.LoadInto(thumbViews[i], thumbUrls[i]!, isBackdrop: true, desiredWidth: 344, desiredHeight: 194, fadeInOnLoad: true);
+            }
+        }
+
+        for (int idx = 0; idx < items.Count; idx++)
+        {
+            int localIdx = idx;
+            var captured = items[idx];
             var card = new NuvioFocusableCard(
                 width: 344f, height: 194f,
-                normalBackground: Color.Black,
-                focusedBackground: Color.Black,
+                normalBackground: NuvioThemeTokens.Surface,
+                focusedBackground: NuvioThemeTokens.Surface,
                 focusRingColor: Color.Transparent,
-                cornerRadius: 20f, focusedScale: 1.07f, borderless: true, enableDepthShadow: true);
+                cornerRadius: 20f, focusedScale: 1.07f, borderless: true, enableDepthShadow: true, focusAnimDurationMs: 200);
             NuvioUiComponents.ApplyRoundedCorners(card, 20f);
 
             var img = new ImageView
@@ -1756,11 +2437,8 @@ public sealed class PlayerOverlayView : View
                 FittingMode = FittingModeType.ScaleToFill
             };
             NuvioUiComponents.ApplyRoundedCorners(img, 20f);
-            var art = wp.Backdrop ?? wp.Poster;
-            if (!string.IsNullOrWhiteSpace(art))
-            {
-                _imageCache.LoadInto(img, art, isBackdrop: true, desiredWidth: 344, desiredHeight: 194);
-            }
+            thumbViews[idx] = img;
+            thumbUrls[idx] = captured.Backdrop ?? captured.Poster;
             card.Add(img);
 
             card.Add(PlayerVisualHelper.CreateVerticalGradient(
@@ -1773,7 +2451,7 @@ public sealed class PlayerOverlayView : View
             {
                 Position = new Position(16, 126),
                 Size = new Size(312, 30),
-                Text = wp.Name,
+                Text = captured.Name,
                 FontFamily = NuvioThemeTokens.PrimaryFontFamily,
                 PixelSize = 21f,
                 TextColor = Color.White,
@@ -1782,9 +2460,9 @@ public sealed class PlayerOverlayView : View
             NuvioUiComponents.ApplyFontWeight(nameLbl, "bold");
             card.Add(nameLbl);
 
-            long remMin = wp.DurationMs > wp.PositionMs ? Math.Max(1, (wp.DurationMs - wp.PositionMs) / 60_000) : 0;
-            var subText = wp.Season is > 0 && wp.Episode is > 0
-                ? (remMin > 0 ? $"▶  T{wp.Season}, E{wp.Episode} · {remMin} min" : $"▶  T{wp.Season}, E{wp.Episode}")
+            long remMin = captured.DurationMs > captured.PositionMs ? Math.Max(1, (captured.DurationMs - captured.PositionMs) / 60_000) : 0;
+            var subText = captured.Season is > 0 && captured.Episode is > 0
+                ? (remMin > 0 ? $"▶  T{captured.Season}, E{captured.Episode} · {remMin} min" : $"▶  T{captured.Season}, E{captured.Episode}")
                 : (remMin > 0 ? $"▶  {remMin} min restantes" : "▶  Continuar");
             card.Add(new TextLabel
             {
@@ -1798,35 +2476,55 @@ public sealed class PlayerOverlayView : View
             });
 
             card.UpFocusableView = _cwPillBtn;
-            card.FocusGained += (_, _) => TouchInteraction();
+            card.FocusGained += (_, _) => { TouchInteraction(); HydrateAround(localIdx); };
             card.Activated += (_, _) =>
             {
-                HideHud();
+                HideHud(immediate: true);
                 SwitchContinueWatchingRequested?.Invoke(captured);
             };
             row.AddItem(card);
             _trayFocusableItems.Add(card);
         }
+
+        row.Scrolled += (i, _) => HydrateAround(i);
+        HydrateAround(0);
     }
 
-    // ── Tray Tab 3: Episódios (Current Season horizontal cards for Series) ──
+    // ── Tray Tab 3: Episódios (Borderless cards directly over player gradient + lazy thumbnail hydration!) ──
     private void BuildEpisodesTrayContent()
     {
         if (_currentMeta is null || _currentMeta.Videos.Count == 0) return;
         int season = _currentEpisode?.Season ?? _currentMeta.Videos.Select(v => v.Season).DefaultIfEmpty(1).Min();
         var eps = _currentMeta.Videos.Where(v => v.Season == season).OrderBy(v => v.Episode).ToList();
 
-        var row = new NuvioScrollRow(1768f, 232f, itemWidth: 344f, gap: 22f, paddingLeft: 28f, paddingTop: 14f, clipToBounds: true)
+        var row = new NuvioScrollRow(NuvioThemeTokens.ViewportWidth, 236f, itemWidth: 344f, gap: 22f, paddingLeft: 76f, paddingTop: 18f, clipToBounds: false)
         {
-            Position = new Position(0, 12)
+            Position = new Position(0, 6)
         };
         _trayContentHost.Add(row);
+
+        var thumbViews = new ImageView[eps.Count];
+        var thumbUrls = new string?[eps.Count];
+        var thumbLoaded = new bool[eps.Count];
+
+        void HydrateAround(int centerIdx)
+        {
+            int start = Math.Max(0, centerIdx - 2);
+            int end = Math.Min(eps.Count - 1, centerIdx + 6);
+            for (int idx = start; idx <= end; idx++)
+            {
+                if (thumbLoaded[idx] || string.IsNullOrWhiteSpace(thumbUrls[idx])) continue;
+                thumbLoaded[idx] = true;
+                _imageCache.LoadInto(thumbViews[idx], thumbUrls[idx]!, isBackdrop: true, desiredWidth: 344, desiredHeight: 194, fadeInOnLoad: true);
+            }
+        }
 
         int currentIndex = -1;
         View? currentCard = null;
 
         for (int i = 0; i < eps.Count; i++)
         {
+            int localIdx = i;
             var ep = eps[i];
             var captured = ep;
             bool isCurrent = _currentEpisode is not null && ep.Season == _currentEpisode.Season && ep.Episode == _currentEpisode.Episode;
@@ -1834,10 +2532,10 @@ public sealed class PlayerOverlayView : View
 
             var card = new NuvioFocusableCard(
                 width: 344f, height: 194f,
-                normalBackground: Color.Black,
-                focusedBackground: Color.Black,
+                normalBackground: NuvioThemeTokens.Surface,
+                focusedBackground: NuvioThemeTokens.Surface,
                 focusRingColor: Color.Transparent,
-                cornerRadius: 20f, focusedScale: 1.07f, borderless: true, enableDepthShadow: true);
+                cornerRadius: 20f, focusedScale: 1.07f, borderless: true, enableDepthShadow: true, focusAnimDurationMs: 200);
             NuvioUiComponents.ApplyRoundedCorners(card, 20f);
 
             var img = new ImageView
@@ -1846,11 +2544,8 @@ public sealed class PlayerOverlayView : View
                 FittingMode = FittingModeType.ScaleToFill
             };
             NuvioUiComponents.ApplyRoundedCorners(img, 20f);
-            var thumb = ep.Thumbnail ?? _currentMeta.Background ?? _currentMeta.Poster;
-            if (!string.IsNullOrWhiteSpace(thumb))
-            {
-                _imageCache.LoadInto(img, thumb, isBackdrop: true, desiredWidth: 344, desiredHeight: 194);
-            }
+            thumbViews[i] = img;
+            thumbUrls[i] = ep.Thumbnail ?? _currentMeta.Background ?? _currentMeta.Poster;
             card.Add(img);
 
             card.Add(PlayerVisualHelper.CreateVerticalGradient(
@@ -1885,10 +2580,10 @@ public sealed class PlayerOverlayView : View
             });
 
             card.UpFocusableView = _episodesPillBtn;
-            card.FocusGained += (_, _) => TouchInteraction();
+            card.FocusGained += (_, _) => { TouchInteraction(); HydrateAround(localIdx); };
             card.Activated += (_, _) =>
             {
-                HideHud();
+                HideHud(immediate: true);
                 PlayEpisodeRequested?.Invoke(captured);
             };
             row.AddItem(card);
@@ -1901,10 +2596,16 @@ public sealed class PlayerOverlayView : View
             }
         }
 
+        row.Scrolled += (idx, _) => HydrateAround(idx);
         if (currentIndex >= 0 && currentCard is not null)
         {
             row.ScrollToIndex(currentIndex, animate: false);
+            HydrateAround(currentIndex);
             _preferredTrayFocusItem = currentCard;
+        }
+        else
+        {
+            HydrateAround(0);
         }
     }
 
@@ -1981,6 +2682,12 @@ public sealed class PlayerOverlayView : View
             return true;
         }
 
+        // Guarantee video stays paused/frozen while shuttle 1x..5x is active
+        if (_player.IsPlaying)
+        {
+            _player.SetShuttlePauseHold(true);
+        }
+
         if (now - _lastScrubTouchTicks >= 500)
         {
             _lastScrubTouchTicks = now;
@@ -1998,81 +2705,282 @@ public sealed class PlayerOverlayView : View
         return true;
     }
 
+    private void StartThumbSpinner()
+    {
+        if (!_thumbSpinner.Visibility)
+        {
+            _thumbSpinner.Show();
+        }
+        if (_thumbSpinnerAnim is null)
+        {
+            _thumbSpinnerAnim = PlayerLoadingOverlay.StartSpinnerRotation(_thumbSpinner);
+        }
+    }
+
+    private void StopThumbSpinner()
+    {
+        var a = _thumbSpinnerAnim;
+        _thumbSpinnerAnim = null;
+        if (a is not null)
+        {
+            try { a.Stop(); a.Dispose(); } catch { }
+        }
+        _thumbSpinner.Hide();
+    }
+
+    private void OnSeekLoadingStateChanged(bool isSeeking)
+    {
+        if (!_player.IsInPlaybackMode || _shuttle.IsActive) return;
+
+        long pos = Math.Max(0, _player.LastPositionMs);
+        long dur = Math.Max(0, _player.DurationMs);
+        long buf = _lastSnap?.BufferedPositionMs ?? 0L;
+
+        if (isSeeking)
+        {
+            // Keep timeline bar visible with the rotating spinner right beside the timestamp until seek/buffer finishes!
+            _seekOnlyAutoHideTimer.Stop();
+            if (_hudVisible)
+            {
+                RenderScrubberVisual(pos, dur, buf, scrubDeltaMs: null, scrubDir: 0, speedLevel: 0, showLoadingSpinner: true);
+            }
+        }
+        else
+        {
+            StopThumbSpinner();
+            if (_hudVisible)
+            {
+                RenderScrubberVisual(pos, dur, buf, scrubDeltaMs: null, scrubDir: 0, speedLevel: 0, showLoadingSpinner: false);
+                if (_seekOnlyHudActive && !_player.IsPaused)
+                {
+                    _seekOnlyAutoHideTimer.Stop();
+                    _seekOnlyAutoHideTimer.Start();
+                }
+            }
+        }
+    }
+
     private void RenderCurrentScrubFeedback()
     {
         long targetPos = (long)Math.Round(_shuttle.TargetMs);
         long dur = Math.Max(0L, _player.DurationMs);
         long deltaMs = targetPos - _shuttle.OriginMs;
+        int dir = _shuttle.Direction != 0 ? _shuttle.Direction : (deltaMs >= 0 ? 1 : -1);
+        int speedLevel = _shuttle.IsShuttleActive ? _shuttle.SpeedLevel : 0;
 
-        if (_hudVisible || _shuttle.IsShuttleActive)
-        {
-            RenderScrubberVisual(targetPos, dur, _lastSnap?.BufferedPositionMs ?? 0L, deltaMs, _shuttle.Direction, _shuttle.SpeedLabel);
-            return;
-        }
-
-        // Toque rápido com HUD oculto: atualiza a pílula discreta de salto (±10s, ±20s...)
-        int deltaSec = (int)Math.Round(deltaMs / 1000.0);
-        string deltaStr = deltaSec >= 0 ? $"+{deltaSec}s" : $"{deltaSec}s";
-        string timeStr = $"{FormatTime(targetPos)} / {FormatTime(dur)}";
-        if (!string.Equals(_lastMiniDeltaRendered, deltaStr, StringComparison.Ordinal))
-        {
-            _lastMiniDeltaRendered = deltaStr;
-            _seekDeltaLabel.Text = deltaStr;
-        }
-        if (!string.Equals(_lastMiniTimeRendered, timeStr, StringComparison.Ordinal))
-        {
-            _lastMiniTimeRendered = timeStr;
-            _seekMiniTimeLabel.Text = timeStr;
-        }
-        if (dur > 0)
-        {
-            _seekMiniPlayed.SizeWidth = (float)(648.0 * Math.Clamp((double)targetPos / dur, 0.0, 1.0));
-        }
-        if (!_seekOverlay.Visibility) _seekOverlay.Show();
-        _seekOverlayTimer.Stop();
-        _seekOverlayTimer.Start();
+        RenderScrubberVisual(targetPos, dur, _lastSnap?.BufferedPositionMs ?? 0L, deltaMs, dir, speedLevel, showLoadingSpinner: false);
     }
 
-    private void RenderScrubberVisual(long pos, long dur, long bufferedPos, long? scrubDeltaMs, int scrubDir, string? speedLabel)
+    private void RenderScrubberVisual(long pos, long dur, long bufferedPos, long? scrubDeltaMs, int scrubDir, int speedLevel, bool? showLoadingSpinner = null)
     {
         long rem = Math.Max(0L, dur - pos);
-
-        string elapsedText;
-        if (scrubDeltaMs is { } delta)
-        {
-            string arrow = (scrubDir != 0 ? scrubDir : (delta >= 0 ? 1 : -1)) >= 0 ? "⏩" : "⏪";
-            string sign = delta >= 0 ? "+" : "-";
-            string deltaFmt = FormatTime(Math.Abs(delta));
-            elapsedText = string.IsNullOrEmpty(speedLabel)
-                ? $"{FormatTime(pos)}  {arrow} {sign}{deltaFmt}"
-                : $"{FormatTime(pos)}  {arrow} {speedLabel}  {sign}{deltaFmt}";
-        }
-        else
-        {
-            string glyph = _player.IsPaused ? "❚❚" : "▶";
-            elapsedText = $"{FormatTime(pos)}  {glyph}";
-        }
-        if (!string.Equals(_lastElapsedRendered, elapsedText, StringComparison.Ordinal))
-        {
-            _lastElapsedRendered = elapsedText;
-            _elapsedTimeLabel.Text = elapsedText;
-        }
-
-        string remainingText = dur > 0 ? $"-{FormatTime(rem)}" : "--:--";
-        if (!string.Equals(_lastRemainingRendered, remainingText, StringComparison.Ordinal))
-        {
-            _lastRemainingRendered = remainingText;
-            _remainingTimeLabel.Text = remainingText;
-        }
-
+        float playedW = 0f;
         if (dur > 0)
         {
             double frac = Math.Clamp((double)pos / dur, 0.0, 1.0);
             double bufFrac = Math.Clamp((double)bufferedPos / dur, 0.0, 1.0);
-            float playedW = (float)(1770.0 * frac);
+            playedW = (float)(1770.0 * frac);
             _scrubberPlayed.SizeWidth = playedW;
             _scrubberBuffered.SizeWidth = (float)(1770.0 * bufFrac);
             _scrubberThumb.PositionX = Math.Clamp(playedW - (_scrubberThumb.SizeWidth / 2f), 0f, 1770f - _scrubberThumb.SizeWidth);
+        }
+
+        // Measure real tight rendered text width via NaturalSize so left and right icon spacing are 100% symmetric!
+        string timeText = FormatTime(pos);
+        if (!string.Equals(_lastElapsedRendered, timeText, StringComparison.Ordinal))
+        {
+            _lastElapsedRendered = timeText;
+            _thumbTimeLbl.Text = timeText;
+        }
+        float measuredTimeW = 0f;
+        try { measuredTimeW = _thumbTimeLbl.NaturalSize.Width; } catch { }
+        float timeW = measuredTimeW > 20f
+            ? MathF.Ceiling(measuredTimeW) + 2f
+            : (timeText.Length <= 5 ? 70f : 98f);
+        _thumbTimeLbl.SizeWidth = timeW;
+
+        bool isShuttle = speedLevel > 0 && scrubDir != 0;
+        bool isLoading = !isShuttle && (showLoadingSpinner ?? _player.IsSeekingOrBuffering);
+        bool isTapSkip = !isShuttle && !isLoading && scrubDeltaMs.HasValue && scrubDir != 0;
+        bool isPausedIdle = !isShuttle && !isLoading && !isTapSkip && _player.IsPaused;
+
+        const float iconSize = 28f;
+        const float spinnerSize = 28f;
+        const float gap = 8f;
+        float x = 0f;
+        float timeOffsetInsideRow = 0f;
+
+        if (isShuttle && scrubDir < 0)
+        {
+            // Rewind shuttle: [2] [⏪] [1:00:47]
+            StopThumbSpinner();
+            _thumbLeftSpeedLbl.Text = speedLevel.ToString();
+            _thumbLeftSpeedLbl.PositionX = x;
+            _thumbLeftSpeedLbl.Show();
+            x += 24f + 4f;
+
+            string rwPath = System.IO.Path.Combine(_iconsDir, "ic_player_rw_circle.svg");
+            if (!string.Equals(_lastThumbLeftIconPath, rwPath, StringComparison.Ordinal))
+            {
+                _lastThumbLeftIconPath = rwPath;
+                _thumbLeftIcon.ResourceUrl = rwPath;
+            }
+            _thumbLeftIcon.PositionX = x;
+            _thumbLeftIcon.Show();
+            x += iconSize + gap;
+
+            timeOffsetInsideRow = x;
+            _thumbTimeLbl.PositionX = x;
+            x += timeW;
+
+            _thumbRightIcon.Hide();
+            _thumbRightSpeedLbl.Hide();
+        }
+        else if (isShuttle && scrubDir > 0)
+        {
+            // Forward shuttle: [03:23] [⏩] [4]
+            StopThumbSpinner();
+            _thumbLeftSpeedLbl.Hide();
+            _thumbLeftIcon.Hide();
+
+            timeOffsetInsideRow = x;
+            _thumbTimeLbl.PositionX = x;
+            x += timeW + gap;
+
+            string ffPath = System.IO.Path.Combine(_iconsDir, "ic_player_ff_circle.svg");
+            if (!string.Equals(_lastThumbRightIconPath, ffPath, StringComparison.Ordinal))
+            {
+                _lastThumbRightIconPath = ffPath;
+                _thumbRightIcon.ResourceUrl = ffPath;
+            }
+            _thumbRightIcon.PositionX = x;
+            _thumbRightIcon.Show();
+            x += iconSize + 4f;
+
+            _thumbRightSpeedLbl.Text = speedLevel.ToString();
+            _thumbRightSpeedLbl.PositionX = x;
+            _thumbRightSpeedLbl.Show();
+            x += 24f;
+        }
+        else if (isLoading)
+        {
+            // Seek/Buffering active: [05:40] [✳ spinner]
+            _thumbLeftSpeedLbl.Hide();
+            _thumbLeftIcon.Hide();
+            _thumbRightIcon.Hide();
+            _thumbRightSpeedLbl.Hide();
+
+            timeOffsetInsideRow = x;
+            _thumbTimeLbl.PositionX = x;
+            x += timeW + gap;
+
+            _thumbSpinner.PositionX = x;
+            StartThumbSpinner();
+            x += spinnerSize;
+        }
+        else if (isTapSkip && scrubDir < 0)
+        {
+            // Quick skip back 10s: [↺10] [1:01:21]
+            StopThumbSpinner();
+            _thumbLeftSpeedLbl.Hide();
+
+            string backPath = System.IO.Path.Combine(_iconsDir, "ic_player_skip_back_10.svg");
+            if (!string.Equals(_lastThumbLeftIconPath, backPath, StringComparison.Ordinal))
+            {
+                _lastThumbLeftIconPath = backPath;
+                _thumbLeftIcon.ResourceUrl = backPath;
+            }
+            _thumbLeftIcon.PositionX = x;
+            _thumbLeftIcon.Show();
+            x += iconSize + gap;
+
+            timeOffsetInsideRow = x;
+            _thumbTimeLbl.PositionX = x;
+            x += timeW;
+
+            _thumbRightIcon.Hide();
+            _thumbRightSpeedLbl.Hide();
+        }
+        else if (isTapSkip && scrubDir > 0)
+        {
+            // Quick skip forward 10s: [1:01:31] [↻10]
+            StopThumbSpinner();
+            _thumbLeftSpeedLbl.Hide();
+            _thumbLeftIcon.Hide();
+
+            timeOffsetInsideRow = x;
+            _thumbTimeLbl.PositionX = x;
+            x += timeW + gap;
+
+            string fwdPath = System.IO.Path.Combine(_iconsDir, "ic_player_skip_fwd_10.svg");
+            if (!string.Equals(_lastThumbRightIconPath, fwdPath, StringComparison.Ordinal))
+            {
+                _lastThumbRightIconPath = fwdPath;
+                _thumbRightIcon.ResourceUrl = fwdPath;
+            }
+            _thumbRightIcon.PositionX = x;
+            _thumbRightIcon.Show();
+            x += iconSize;
+
+            _thumbRightSpeedLbl.Hide();
+        }
+        else if (isPausedIdle)
+        {
+            // Paused state: [00:00] [⏸] (flush left at start, tracks thumb smoothly when further in)
+            StopThumbSpinner();
+            _thumbLeftSpeedLbl.Hide();
+            _thumbLeftIcon.Hide();
+            _thumbRightSpeedLbl.Hide();
+
+            timeOffsetInsideRow = x;
+            _thumbTimeLbl.PositionX = x;
+            x += timeW + gap;
+
+            string pausePath = System.IO.Path.Combine(_iconsDir, "ic_player_pause_circle.svg");
+            if (!string.Equals(_lastThumbRightIconPath, pausePath, StringComparison.Ordinal))
+            {
+                _lastThumbRightIconPath = pausePath;
+                _thumbRightIcon.ResourceUrl = pausePath;
+            }
+            _thumbRightIcon.PositionX = x;
+            _thumbRightIcon.Show();
+            x += iconSize;
+        }
+        else
+        {
+            // Normal playing HUD: clean timestamp directly below the moving thumb (e.g. "1:01:19")
+            StopThumbSpinner();
+            _thumbLeftSpeedLbl.Hide();
+            _thumbLeftIcon.Hide();
+            _thumbRightIcon.Hide();
+            _thumbRightSpeedLbl.Hide();
+            timeOffsetInsideRow = 0f;
+            _thumbTimeLbl.PositionX = 0f;
+            x = timeW;
+        }
+
+        _thumbTimeRow.SizeWidth = x + 6f;
+        // Anchor horizontally so the timestamp itself centers cleanly under the scrubber thumb,
+        // naturally clamping flush-left at 76f near 00:00 (Photo 4) and flush-right at the end (Photo 1)!
+        float thumbCenterX = 76f + playedW;
+        float desiredRowX = thumbCenterX - (timeOffsetInsideRow + timeW * 0.5f);
+        float clampedRowX = Math.Clamp(desiredRowX, 76f, 76f + 1770f - x);
+        _thumbTimeRow.PositionX = clampedRowX;
+
+        // Bold white remaining time (-1:04:49) on far right — hidden in seek-only mode or whenever the thumb timestamp nears it
+        if (_seekOnlyHudActive || dur <= 0 || clampedRowX + x + 28f >= 1646f)
+        {
+            _remainingTimeLabel.Hide();
+        }
+        else
+        {
+            string remainingText = $"-{FormatTime(rem)}";
+            if (!string.Equals(_lastRemainingRendered, remainingText, StringComparison.Ordinal))
+            {
+                _lastRemainingRendered = remainingText;
+                _remainingTimeLabel.Text = remainingText;
+            }
+            _remainingTimeLabel.Show();
         }
     }
 
@@ -2085,11 +2993,40 @@ public sealed class PlayerOverlayView : View
         // Só solicita retomada automática se estava no modo shuttle (pausado durante corrida)
         _player.SeekToMs(targetPos, resumeAfterSeek: wasShuttle && resumePlayback);
         long dur = Math.Max(0L, _player.DurationMs);
-        if (_hudVisible)
+        bool seekingNow = _player.IsSeekingOrBuffering;
+
+        if (wasShuttle)
         {
-            RenderScrubberVisual(targetPos, dur, _lastSnap?.BufferedPositionMs ?? 0L, null, 0, null);
+            _lastTapSkipDir = 0;
+            _lastTapSkipUntilTicks = 0;
+            if (!resumePlayback)
+            {
+                // User pressed Pause during shuttle -> stay paused and expand to full HUD
+                ShowHud();
+                RenderScrubberVisual(targetPos, dur, _lastSnap?.BufferedPositionMs ?? 0L, null, 0, 0, showLoadingSpinner: seekingNow);
+            }
+            else
+            {
+                // User pressed OK/Play -> show loading spinner beside timestamp until seek finishes, then fade out!
+                RenderScrubberVisual(targetPos, dur, _lastSnap?.BufferedPositionMs ?? 0L, null, 0, 0, showLoadingSpinner: seekingNow);
+                _seekOnlyAutoHideTimer.Stop();
+                if (!seekingNow) _seekOnlyAutoHideTimer.Start();
+            }
         }
-        TouchInteraction();
+        else if (_seekOnlyHudActive)
+        {
+            // Quick skip committed -> switch from ±10s icon to loading spinner until seek finishes!
+            _lastTapSkipDir = 0;
+            _lastTapSkipUntilTicks = 0;
+            RenderScrubberVisual(targetPos, dur, _lastSnap?.BufferedPositionMs ?? 0L, null, 0, 0, showLoadingSpinner: seekingNow);
+            _seekOnlyAutoHideTimer.Stop();
+            if (!seekingNow) _seekOnlyAutoHideTimer.Start();
+        }
+        else if (_hudVisible)
+        {
+            RenderScrubberVisual(targetPos, dur, _lastSnap?.BufferedPositionMs ?? 0L, null, 0, 0, showLoadingSpinner: seekingNow);
+            TouchInteraction();
+        }
     }
 
     private void CancelScrub()
@@ -2099,16 +3036,21 @@ public sealed class PlayerOverlayView : View
         bool shouldResume = _shuttle.IsShuttleActive && _shuttle.WasPlayingBeforeScrub;
         long dur = Math.Max(0L, _player.DurationMs);
         ResetScrubState();
-        _seekOverlay.Hide();
-        if (_hudVisible)
-        {
-            RenderScrubberVisual(originPos, dur, _lastSnap?.BufferedPositionMs ?? 0L, null, 0, null);
-        }
+        _lastTapSkipDir = 0;
+        _lastTapSkipUntilTicks = 0;
         if (shouldResume)
         {
             _player.Resume();
         }
-        TouchInteraction();
+        if (_seekOnlyHudActive)
+        {
+            HideHud();
+        }
+        else if (_hudVisible)
+        {
+            RenderScrubberVisual(originPos, dur, _lastSnap?.BufferedPositionMs ?? 0L, null, 0, 0);
+            TouchInteraction();
+        }
     }
 
     private void ResetScrubState()
@@ -2116,6 +3058,7 @@ public sealed class PlayerOverlayView : View
         _scrubTickTimer.Stop();
         _scrubCommitTimer.Stop();
         _shuttle.Reset();
+        _player.SetShuttlePauseHold(false);
     }
 
     private bool OnScrubberKeyEvent(object source, KeyEventArgs e)
@@ -2139,6 +3082,17 @@ public sealed class PlayerOverlayView : View
 
         if (e.Key.State != Key.StateType.Down) return false;
         TouchInteraction();
+
+        // Pressing Up or Down while in seek-only minimal mode upgrades cleanly to the full HUD!
+        if (_seekOnlyHudActive && k is "Up" or "Down")
+        {
+            if (_shuttle.IsActive)
+            {
+                CommitScrubIfActive(resumePlayback: _shuttle.WasPlayingBeforeScrub);
+            }
+            ShowHud();
+            return true;
+        }
 
         if (k is "Return" or "KP_Enter" or "Enter" or "Select")
         {
@@ -2194,7 +3148,7 @@ public sealed class PlayerOverlayView : View
     private void OnLibassFrameRendered(LibassFrameResult frame)
     {
         if (!frame.Changed) return;
-        if (!frame.HasImage || (frame.Band0 is null && frame.Band1 is null))
+        if (_postPlayCard.Visibility || !frame.HasImage || (frame.Band0 is null && frame.Band1 is null))
         {
             _libassBand0.HideTransient();
             _libassBand1.HideTransient();
@@ -2285,6 +3239,11 @@ public sealed class PlayerOverlayView : View
         private readonly PixelData?[] _datas = new PixelData?[2];
         private readonly int[] _slotBytes = new int[2];
         private readonly Queue<(ImageUrl Url, PixelData Data, int Bytes)> _retireQueue = new();
+        private readonly PropertyValue _pvType = new((int)Visual.Type.Image);
+        private readonly PropertyValue _pvFit = new((int)FittingModeType.ScaleToFill);
+        private readonly PropertyValue _pvSample = new((int)SamplingModeType.Linear);
+        private readonly PropertyValue _pvSync = new(true);
+        private readonly PropertyValue _pvPremul = new(true);
         private long _retireBytes;
 
         private int _activeIndex = -1;
@@ -2384,20 +3343,15 @@ public sealed class PlayerOverlayView : View
             _pendingIndex = stagingIdx;
 
             // ImageMap explícito garante PremultipliedAlpha=true em CADA troca de visual no DALi
-            // (evita double-premultiplication de alpha em bordas/máscaras semi-transparentes e fontes finas!)
+            // Reutiliza os 5 PropertyValue constantes para evitar 5 alocações SWIG/C++ por quadro
             using var visualMap = new PropertyMap();
-            using var pvType = new PropertyValue((int)Visual.Type.Image);
             using var pvUrl = new PropertyValue(nextImageUrl.ToString());
-            using var pvFit = new PropertyValue((int)FittingModeType.ScaleToFill);
-            using var pvSample = new PropertyValue((int)SamplingModeType.Linear);
-            using var pvSync = new PropertyValue(true);
-            using var pvPremul = new PropertyValue(true);
-            visualMap.Add(Visual.Property.Type, pvType);
+            visualMap.Add(Visual.Property.Type, _pvType);
             visualMap.Add(ImageVisualProperty.URL, pvUrl);
-            visualMap.Add(ImageVisualProperty.FittingMode, pvFit);
-            visualMap.Add(ImageVisualProperty.SamplingMode, pvSample);
-            visualMap.Add(ImageVisualProperty.SynchronousLoading, pvSync);
-            visualMap.Add(Visual.Property.PremultipliedAlpha, pvPremul);
+            visualMap.Add(ImageVisualProperty.FittingMode, _pvFit);
+            visualMap.Add(ImageVisualProperty.SamplingMode, _pvSample);
+            visualMap.Add(ImageVisualProperty.SynchronousLoading, _pvSync);
+            visualMap.Add(Visual.Property.PremultipliedAlpha, _pvPremul);
             stagingView.Image = visualMap;
             stagingView.PreMultipliedAlpha = true;
 
@@ -2645,9 +3599,14 @@ public sealed class PlayerOverlayView : View
 
     private void UpdateSkipIntervalVisibility(PlayerTelemetrySnapshot snap)
     {
-        if (_skipIntervals.Count == 0 || !snap.HasVideoStarted || _popover.IsOpen || _trayTab != TrayTab.None)
+        if (_skipIntervals.Count == 0 || !snap.HasVideoStarted || _popover.IsOpen || _trayTab != TrayTab.None ||
+            _postPlayCard.Visibility || _postPlayRecsOverlay.Visibility || _stillWatchingOverlay.IsOpen || _loadingOverlay.Visibility)
         {
-            _skipBtn.Hide();
+            if (_skipBtn.Visibility)
+            {
+                StopSkipBtnAnim();
+                UiAnimationHelper.FadeOutAndHide(_skipBtn, 150);
+            }
             return;
         }
 
@@ -2660,7 +3619,11 @@ public sealed class PlayerOverlayView : View
         {
             _activeSkipInterval = null;
             _skipAutoHidden = false;
-            _skipBtn.Hide();
+            if (_skipBtn.Visibility)
+            {
+                StopSkipBtnAnim();
+                UiAnimationHelper.FadeOutAndHide(_skipBtn, 160);
+            }
             return;
         }
 
@@ -2678,17 +3641,32 @@ public sealed class PlayerOverlayView : View
             {
                 _dismissedSkipKeys.Add($"{match.Type}:{match.StartMs}");
                 _activeSkipInterval = null;
+                StopSkipBtnAnim();
                 _skipBtn.Hide();
                 _player.SeekToMs(match.EndMs);
                 return;
             }
         }
 
-        _skipBtn.PositionY = _hudVisible ? 756f : 946f;
         if (!_skipBtn.Visibility)
         {
-            _skipBtn.Show();
+            float targetY = ComputeDesiredSkipButtonY();
+            _skipBtnTargetY = targetY;
+            _skipBtn.PositionY = targetY;
             _skipBtn.RaiseToTop();
+            UiAnimationHelper.FadeIn(_skipBtn, 200);
+            if (!_hudVisible)
+            {
+                FocusManager.Instance.SetCurrentFocusView(_skipBtn);
+            }
+        }
+        else
+        {
+            SyncSkipButtonPosition(animate: true);
+            if (!_hudVisible && !ReferenceEquals(FocusManager.Instance.GetCurrentFocusView(), _skipBtn))
+            {
+                FocusManager.Instance.SetCurrentFocusView(_skipBtn);
+            }
         }
     }
 
@@ -2731,8 +3709,259 @@ public sealed class PlayerOverlayView : View
         }
     }
 
+    private void StopAllPostPlayTimers()
+    {
+        _postPlayTransitioning = false;
+        _postPlayExpanding = false;
+        _postPlayPipFocused = false;
+        DisposeTimerSafe(ref _postPlayPipAnimTimer);
+        DisposeTimerSafe(ref _postPlayPipFocusTimer);
+        DisposeTimerSafe(ref _postPlayPipSettleTimer);
+    }
+
+    private static void DisposeTimerSafe(ref global::Tizen.NUI.Timer? slot)
+    {
+        var t = slot;
+        slot = null;
+        if (t is not null)
+        {
+            try { t.Stop(); } catch { }
+            UiThreadDispatcher.Post(() => { try { t.Dispose(); } catch { } });
+        }
+    }
+
+    private static (string[] BlackCorners, string[] AlphaCorners) EnsurePostPlayCornerSvgPaths()
+    {
+        var black = new string[4];
+        var alpha = new string[4];
+        // 4 outer corner triangles outside a radius-20 quarter circle (viewBox 0..20, sweep=0 CCW)
+        string[] paths =
+        {
+            "M0 0 L20 0 A20 20 0 0 0 0 20 Z",      // Top-Left
+            "M0 0 L20 0 L20 20 A20 20 0 0 0 0 0 Z", // Top-Right
+            "M0 0 A20 20 0 0 0 20 20 L0 20 Z",      // Bottom-Left
+            "M20 0 L20 20 L0 20 A20 20 0 0 0 20 0 Z" // Bottom-Right
+        };
+        var dir = System.IO.Path.GetTempPath();
+        for (int i = 0; i < 4; i++)
+        {
+            string bPath = System.IO.Path.Combine(dir, $"nuvio_pip_corner_b_{i}.svg");
+            string aPath = System.IO.Path.Combine(dir, $"nuvio_pip_corner_a_{i}.svg");
+            try
+            {
+                if (!System.IO.File.Exists(bPath))
+                {
+                    System.IO.File.WriteAllText(bPath, $"<svg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 20 20'><path d='{paths[i]}' fill='#000000'/></svg>");
+                }
+                if (!System.IO.File.Exists(aPath))
+                {
+                    System.IO.File.WriteAllText(aPath, $"<svg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 20 20'><path d='{paths[i]}' fill='#FFFFFF'/></svg>");
+                }
+            }
+            catch { /* ignore temp write failure */ }
+            black[i] = bPath;
+            alpha[i] = aPath;
+        }
+        return (black, alpha);
+    }
+
+    private void SyncPostPlayArtCornerResources()
+    {
+        var url = _postPlayThumbSlices[0].ResourceUrl;
+        if (string.IsNullOrWhiteSpace(url)) return;
+        for (int c = 0; c < 4; c++)
+        {
+            if (!string.Equals(_postPlayArtCorners[c].ResourceUrl, url, StringComparison.Ordinal))
+            {
+                _postPlayArtCorners[c].ResourceUrl = url;
+            }
+        }
+        UpdatePostPlayCornerPixelAreas(_curPipX, _curPipY, _curPipW, _curPipH, _postPlayPipFrame.CornerRadius.X);
+    }
+
+    private void UpdatePostPlayCornerPixelAreas(float pipX, float pipY, float pipW, float pipH, float cornerRadius)
+    {
+        const float screenW = NuvioThemeTokens.ViewportWidth;
+        const float screenH = NuvioThemeTokens.ViewportHeight;
+        bool showCorners = cornerRadius >= 2f && pipW > 40f && pipH > 40f;
+        if (!showCorners)
+        {
+            for (int c = 0; c < 4; c++)
+            {
+                _postPlayBlackCorners[c].Hide();
+                _postPlayArtCorners[c].Hide();
+            }
+            return;
+        }
+
+        float r = MathF.Ceiling(cornerRadius) + 1f;
+        var baseArea = _postPlayThumbSlices[0].PixelArea;
+        float bu = baseArea.X;
+        float bv = baseArea.Y;
+        float bw = baseArea.Z > 0.001f ? baseArea.Z : 1f;
+        float bh = baseArea.W > 0.001f ? baseArea.W : 1f;
+        bool hasArt = !string.IsNullOrWhiteSpace(_postPlayArtCorners[0].ResourceUrl);
+
+        var coords = new (float X, float Y)[]
+        {
+            (pipX, pipY),
+            (pipX + pipW - r, pipY),
+            (pipX, pipY + pipH - r),
+            (pipX + pipW - r, pipY + pipH - r)
+        };
+
+        for (int c = 0; c < 4; c++)
+        {
+            var (cx, cy) = coords[c];
+            _postPlayBlackCorners[c].Position = new Position(cx, cy);
+            _postPlayBlackCorners[c].Size = new Size(r, r);
+            _postPlayBlackCorners[c].Show();
+
+            _postPlayArtCorners[c].Position = new Position(cx, cy);
+            _postPlayArtCorners[c].Size = new Size(r, r);
+            if (hasArt)
+            {
+                float u = bu + (cx / screenW) * bw;
+                float v = bv + (cy / screenH) * bh;
+                float uw = (r / screenW) * bw;
+                float vh = (r / screenH) * bh;
+                _postPlayArtCorners[c].PixelArea = new RelativeVector4(u, v, uw, vh);
+                _postPlayArtCorners[c].Show();
+            }
+            else
+            {
+                _postPlayArtCorners[c].Hide();
+            }
+        }
+    }
+
+    private void ApplyPostPlayCutoutGeometry(float pipX, float pipY, float pipW, float pipH, float cornerRadius)
+    {
+        _curPipX = pipX;
+        _curPipY = pipY;
+        _curPipW = pipW;
+        _curPipH = pipH;
+
+        const float screenW = NuvioThemeTokens.ViewportWidth;
+        const float screenH = NuvioThemeTokens.ViewportHeight;
+
+        // 2px inward overlap on the 4 ALWAYS-OPAQUE BLACK backing slices guarantees ZERO subpixel gap
+        // where the transparent NUI window could ever expose the Samsung TV launcher!
+        float holeX = Math.Clamp(pipX + 2f, 0f, screenW);
+        float holeY = Math.Clamp(pipY + 2f, 0f, screenH);
+        float holeR = Math.Clamp(pipX + pipW - 2f, holeX, screenW);
+        float holeB = Math.Clamp(pipY + pipH - 2f, holeY, screenH);
+        float holeH = Math.Max(0f, holeB - holeY);
+
+        var blackRects = new (float X, float Y, float W, float H)[]
+        {
+            (0f, 0f, screenW, holeY),
+            (0f, holeY, holeX, holeH),
+            (holeR, holeY, Math.Max(0f, screenW - holeR), holeH),
+            (0f, holeB, screenW, Math.Max(0f, screenH - holeB))
+        };
+
+        float artR = Math.Clamp(pipX + pipW, pipX, screenW);
+        float artB = Math.Clamp(pipY + pipH, pipY, screenH);
+        var artRects = new (float X, float Y, float W, float H)[]
+        {
+            (0f, 0f, screenW, Math.Max(0f, pipY)),
+            (0f, Math.Max(0f, pipY), Math.Max(0f, pipX), Math.Max(0f, artB - pipY)),
+            (artR, Math.Max(0f, pipY), Math.Max(0f, screenW - artR), Math.Max(0f, artB - pipY)),
+            (0f, artB, screenW, Math.Max(0f, screenH - artB))
+        };
+
+        for (int s = 0; s < 4; s++)
+        {
+            var br = blackRects[s];
+            _postPlayBlackSlices[s].Position = new Position(br.X, br.Y);
+            _postPlayBlackSlices[s].Size = new Size(br.W, br.H);
+
+            var ar = artRects[s];
+            _postPlayArtClips[s].Position = new Position(ar.X, ar.Y);
+            _postPlayArtClips[s].Size = new Size(ar.W, ar.H);
+            _postPlayArtOffsets[s].Position = new Position(-ar.X, -ar.Y);
+        }
+
+        _postPlayPipFrame.Position = new Position(pipX, pipY);
+        _postPlayPipFrame.Size = new Size(pipW, pipH);
+        _postPlayPipFrame.CornerRadius = NuvioThemeTokens.UniformRadius(Math.Max(0f, cornerRadius));
+        _postPlayPipBackdrop.Size = new Size(pipW, pipH);
+        UpdatePostPlayCornerPixelAreas(pipX, pipY, pipW, pipH, cornerRadius);
+    }
+
+    private void OnPostPlayPipFocusChanged(bool focused)
+    {
+        if (!_postPlayCard.Visibility || _postPlayTransitioning) return;
+        if (_postPlayPipFocused == focused) return;
+        _postPlayPipFocused = focused;
+
+        _postPlayPipFrame.BorderlineColor = focused
+            ? new Color(1f, 1f, 1f, 0.68f)
+            : new Color(1f, 1f, 1f, 0.24f);
+        _postPlayPipFrame.BorderlineWidth = focused ? 2.5f : 2f;
+        try
+        {
+            _postPlayPipFrame.BoxShadow = focused ? _postPlayPipFocusedShadow : _postPlayPipRestingShadow;
+        }
+        catch { }
+
+        float startX = _curPipX;
+        float startY = _curPipY;
+        float startW = _curPipW;
+        float startH = _curPipH;
+
+        float targetX = focused ? PostPlayPipX - PostPlayPipFocusPadX : PostPlayPipX;
+        float targetY = focused ? PostPlayPipY - PostPlayPipFocusPadY : PostPlayPipY;
+        float targetW = focused ? PostPlayPipW + PostPlayPipFocusPadX * 2f : PostPlayPipW;
+        float targetH = focused ? PostPlayPipH + PostPlayPipFocusPadY * 2f : PostPlayPipH;
+
+        DisposeTimerSafe(ref _postPlayPipFocusTimer);
+        long startTicks = Environment.TickCount64;
+        const float durationMs = 160f;
+        var timer = new global::Tizen.NUI.Timer(16u);
+        _postPlayPipFocusTimer = timer;
+        timer.Tick += (_, _) =>
+        {
+            if (!_postPlayCard.Visibility || _postPlayTransitioning)
+            {
+                DisposeTimerSafe(ref _postPlayPipFocusTimer);
+                return false;
+            }
+            float rawT = Math.Clamp((Environment.TickCount64 - startTicks) / durationMs, 0f, 1f);
+            float p = UiAnimationHelper.EvalSmoothDecel(rawT);
+            float x = startX + (targetX - startX) * p;
+            float y = startY + (targetY - startY) * p;
+            float w = startW + (targetW - startW) * p;
+            float h = startH + (targetH - startH) * p;
+
+            if (focused)
+            {
+                // Expanding slightly -> grow HW video ROI first so opaque slices never uncover empty background
+                _player.SetPostPlayPipRect(x, y, w, h, logApplied: false);
+                ApplyPostPlayCutoutGeometry(x, y, w, h, PostPlayPipCornerRadius);
+            }
+            else
+            {
+                // Shrinking back -> tighten opaque slices first, then shrink HW video ROI
+                ApplyPostPlayCutoutGeometry(x, y, w, h, PostPlayPipCornerRadius);
+                _player.SetPostPlayPipRect(x, y, w, h, logApplied: false);
+            }
+            UpdatePostPlayPipLetterboxMasks(_lastSnap?.Resolution, w, h);
+
+            if (rawT >= 1f)
+            {
+                DisposeTimerSafe(ref _postPlayPipFocusTimer);
+                return false;
+            }
+            return true;
+        };
+        timer.Start();
+    }
+
     private void ShowPostPlayCard(EpisodeItem nextEp, int countdownSec)
     {
+        StopAllPostPlayTimers();
         _postPlayTotalSeconds = Math.Max(1, countdownSec);
         _postPlaySecondsLeft = _postPlayTotalSeconds;
         _postPlayEpLabel.Text = $"T{nextEp.Season}, E{nextEp.Episode} · {(string.IsNullOrWhiteSpace(nextEp.Title) ? $"Episódio {nextEp.Episode}" : nextEp.Title)}";
@@ -2758,8 +3987,8 @@ public sealed class PlayerOverlayView : View
                     isBackdrop: true,
                     desiredWidth: 1920,
                     desiredHeight: 1080,
-                    clearBeforeLoad: true,
-                    fadeInOnLoad: true,
+                    clearBeforeLoad: false,
+                    fadeInOnLoad: false,
                     upgradeSmallTmdb: true,
                     lowResFallbackUrl: lowResFallback,
                     minNativeWidth: 720);
@@ -2780,11 +4009,129 @@ public sealed class PlayerOverlayView : View
             _postPlaySeriesFallback.Show();
         }
 
-        HideHud();
+        // 1. Immediate HUD fade-out (~180ms) + hide skip pill & subtitles
+        HideHud(immediate: false);
+        if (_skipBtn.Visibility)
+        {
+            StopSkipBtnAnim();
+            _skipBtn.Hide();
+        }
+        _libassBand0.HideTransient();
+        _libassBand1.HideTransient();
+        _topSubtitleBox.Hide();
+        _midSubtitleBox.Hide();
+        _subtitleBox.Hide();
+
+        // 2. Show _postPlayCard FIRST at fullscreen cutout (0,0,1920,1080) BEFORE shrinking HW video ROI
+        //    so the 4 opaque black backing slices ALWAYS stay ahead of the shrinking video (ZERO TV interface flash!)
+        _postPlayPipFrame.BorderlineWidth = 1.5f;
+        _postPlayPipFrame.BorderlineColor = new Color(1f, 1f, 1f, 0.20f);
+        try { _postPlayPipFrame.BoxShadow = _postPlayPipRestingShadow; } catch { }
+        ApplyPostPlayCutoutGeometry(0f, 0f, NuvioThemeTokens.ViewportWidth, NuvioThemeTokens.ViewportHeight, 0f);
+        SyncPostPlayArtCornerResources();
+        _postPlayArtHost.Opacity = 0f;
+        _postPlayUiGroup.Opacity = 0f;
+        _postPlayUiGroup.PositionY = 12f;
+
+        _postPlayPlayFocused = true;
+        _postPlayPipFocused = false;
+        _postPlayPlayLabel.TextColor = NuvioThemeTokens.FromHex("#1C1C1E");
+        UpdatePostPlayRingIcon(_postPlaySecondsLeft, _postPlayTotalSeconds);
+
         _postPlayCard.Show();
         _postPlayCard.RaiseToTop();
-        FocusManager.Instance.SetCurrentFocusView(_postPlayPlayBtn);
-        _postPlayTimer.Start();
+        HideLetterboxBars();
+
+        // 3. Synchronized 480ms PiP entry animation (cubic-bezier(0.22, 1, 0.36, 1)):
+        //    - Live HW video shrinks continuously fullscreen -> top-right PiP with smooth border-radius 0 -> 16px
+        //    - Full-bleed next-episode artwork fades in (0 -> 1) over opaque black backing
+        //    - Action UI enters after ~100ms delay with fade-in (0 -> 1) + subtle slide up (+12px -> 0)
+        _postPlayTransitioning = true;
+        long startTicks = Environment.TickCount64;
+        const float totalMs = 480f;
+        var timer = new global::Tizen.NUI.Timer(16u);
+        _postPlayPipAnimTimer = timer;
+        timer.Tick += (_, _) =>
+        {
+            if (!_postPlayCard.Visibility)
+            {
+                StopAllPostPlayTimers();
+                return false;
+            }
+            float elapsed = Environment.TickCount64 - startTicks;
+            float rawT = Math.Clamp(elapsed / totalMs, 0f, 1f);
+            float p = UiAnimationHelper.EvalSmoothDecel(rawT);
+
+            float x = PostPlayPipX * p;
+            float y = PostPlayPipY * p;
+            float w = NuvioThemeTokens.ViewportWidth + (PostPlayPipW - NuvioThemeTokens.ViewportWidth) * p;
+            float h = NuvioThemeTokens.ViewportHeight + (PostPlayPipH - NuvioThemeTokens.ViewportHeight) * p;
+            bool isDone = rawT >= 1f;
+
+            // Update opaque black slices FIRST, then shrink HW video ROI -> zero TV interface leak!
+            ApplyPostPlayCutoutGeometry(x, y, w, h, PostPlayPipCornerRadius * p);
+            _player.SetPostPlayPipRect(x, y, w, h, logApplied: isDone);
+            UpdatePostPlayPipLetterboxMasks(_lastSnap?.Resolution, w, h);
+
+            _postPlayArtHost.Opacity = Math.Clamp(p * 1.12f, 0f, 1f);
+
+            float uiRaw = Math.Clamp((elapsed - 100f) / 360f, 0f, 1f);
+            float uiEased = UiAnimationHelper.EvalSmoothDecel(uiRaw);
+            _postPlayUiGroup.Opacity = uiEased;
+            _postPlayUiGroup.PositionY = 12f * (1f - uiEased);
+
+            if (isDone)
+            {
+                _postPlayTransitioning = false;
+                DisposeTimerSafe(ref _postPlayPipAnimTimer);
+                FocusManager.Instance.SetCurrentFocusView(_postPlayPlayBtn);
+                _postPlayTimer.Start();
+                return false;
+            }
+            return true;
+        };
+        timer.Start();
+    }
+
+    private void UpdatePostPlayPipLetterboxMasks(string? resolution, float boxW = PostPlayPipW, float boxH = PostPlayPipH)
+    {
+        _postPlayPipMaskA.Hide();
+        _postPlayPipMaskB.Hide();
+        if (string.IsNullOrWhiteSpace(resolution)) return;
+        var sep = resolution.IndexOf('x');
+        if (sep <= 0) sep = resolution.IndexOf('X');
+        if (sep <= 0 || sep >= resolution.Length - 1) return;
+        if (!int.TryParse(resolution[..sep], out int vw) || !int.TryParse(resolution[(sep + 1)..], out int vh) || vw <= 0 || vh <= 0)
+        {
+            return;
+        }
+
+        double videoAspect = (double)vw / vh;
+        double boxAspect = (double)boxW / Math.Max(1f, boxH);
+        if (Math.Abs(videoAspect - boxAspect) <= 0.02) return;
+
+        if (videoAspect > boxAspect)
+        {
+            float innerH = (float)(boxW / videoAspect);
+            float barH = MathF.Ceiling((boxH - innerH) * 0.5f) + 1f;
+            _postPlayPipMaskA.Position = new Position(0, 0);
+            _postPlayPipMaskA.Size = new Size(boxW, barH);
+            _postPlayPipMaskB.Position = new Position(0, boxH - barH);
+            _postPlayPipMaskB.Size = new Size(boxW, barH);
+            _postPlayPipMaskA.Show();
+            _postPlayPipMaskB.Show();
+        }
+        else
+        {
+            float innerW = (float)(boxH * videoAspect);
+            float barW = MathF.Ceiling((boxW - innerW) * 0.5f) + 1f;
+            _postPlayPipMaskA.Position = new Position(0, 0);
+            _postPlayPipMaskA.Size = new Size(barW, boxH);
+            _postPlayPipMaskB.Position = new Position(boxW - barW, 0);
+            _postPlayPipMaskB.Size = new Size(barW, boxH);
+            _postPlayPipMaskA.Show();
+            _postPlayPipMaskB.Show();
+        }
     }
 
     private void UpdatePostPlayRingIcon(int secondsLeft, int totalSeconds)
@@ -2793,7 +4140,9 @@ public sealed class PlayerOverlayView : View
         {
             double frac = totalSeconds > 0 ? Math.Clamp((double)secondsLeft / totalSeconds, 0.0, 1.0) : 0.0;
             int step = (int)Math.Round(frac * 24.0);
-            var svgPath = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"nuvio_pp_ring_{step}.svg");
+            bool darkInk = _postPlayPlayFocused;
+            string ink = darkInk ? "#1C1C1E" : "#FFFFFF";
+            string svgPath = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"nuvio_pp_ring_{step}_{(darkInk ? "d" : "l")}.svg");
             if (!System.IO.File.Exists(svgPath))
             {
                 const double r = 16.0;
@@ -2804,11 +4153,11 @@ public sealed class PlayerOverlayView : View
                 string dashStr = dash.ToString("F2", inv);
                 string gapStr = gap.ToString("F2", inv);
                 string svg = $"<svg xmlns='http://www.w3.org/2000/svg' width='40' height='40' viewBox='0 0 40 40'>" +
-                             $"<circle cx='20' cy='20' r='16' fill='none' stroke='#1C1C1E' stroke-opacity='0.18' stroke-width='3.2'/>" +
+                             $"<circle cx='20' cy='20' r='16' fill='none' stroke='{ink}' stroke-opacity='0.22' stroke-width='3.2'/>" +
                              (step > 0
-                                 ? $"<circle cx='20' cy='20' r='16' fill='none' stroke='#1C1C1E' stroke-width='3.2' stroke-linecap='round' stroke-dasharray='{dashStr} {gapStr}' transform='rotate(-90 20 20)'/>"
+                                 ? $"<circle cx='20' cy='20' r='16' fill='none' stroke='{ink}' stroke-width='3.2' stroke-linecap='round' stroke-dasharray='{dashStr} {gapStr}' transform='rotate(-90 20 20)'/>"
                                  : string.Empty) +
-                             "<path d='M16.5 13.5 L26.5 20 L16.5 26.5 Z' fill='#1C1C1E'/>" +
+                             $"<path d='M16.5 13.5 L26.5 20 L16.5 26.5 Z' fill='{ink}'/>" +
                              "</svg>";
                 System.IO.File.WriteAllText(svgPath, svg);
             }
@@ -2819,15 +4168,93 @@ public sealed class PlayerOverlayView : View
 
     private void DismissPostPlay()
     {
+        if (!_postPlayCard.Visibility || _postPlayExpanding) return;
         _postPlayDismissedForEpisode = true;
         _postPlayTimer.Stop();
-        _postPlayCard.Hide();
+        StopAllPostPlayTimers();
+        _postPlayTransitioning = true;
+        _postPlayExpanding = true;
+        FocusManager.Instance.ClearFocus();
+        try { _postPlayPipFrame.BoxShadow = _postPlayPipRestingShadow; } catch { }
+
+        float startX = _curPipX;
+        float startY = _curPipY;
+        float startW = _curPipW;
+        float startH = _curPipH;
+        long startTicks = Environment.TickCount64;
+        const float totalMs = 440f;
+
+        var timer = new global::Tizen.NUI.Timer(16u);
+        _postPlayPipAnimTimer = timer;
+        timer.Tick += (_, _) =>
+        {
+            if (!_postPlayCard.Visibility)
+            {
+                StopAllPostPlayTimers();
+                return false;
+            }
+            float rawT = Math.Clamp((Environment.TickCount64 - startTicks) / totalMs, 0f, 1f);
+            float p = UiAnimationHelper.EvalSmoothDecel(rawT);
+
+            float x = startX * (1f - p);
+            float y = startY * (1f - p);
+            float w = startW + (NuvioThemeTokens.ViewportWidth - startW) * p;
+            float h = startH + (NuvioThemeTokens.ViewportHeight - startH) * p;
+
+            // Expand HW video ROI FIRST, then retract opaque black slices -> zero TV interface flash!
+            _player.SetPostPlayPipRect(x, y, w, h, logApplied: false);
+            ApplyPostPlayCutoutGeometry(x, y, w, h, PostPlayPipCornerRadius * (1f - p));
+            UpdatePostPlayPipLetterboxMasks(_lastSnap?.Resolution, w, h);
+
+            float uiFade = Math.Clamp(1f - p * 1.45f, 0f, 1f);
+            _postPlayUiGroup.Opacity = uiFade;
+            _postPlayUiGroup.PositionY = 12f * p;
+            _postPlayArtHost.Opacity = Math.Clamp(1f - p, 0f, 1f);
+
+            if (rawT >= 1f)
+            {
+                DisposeTimerSafe(ref _postPlayPipAnimTimer);
+                _player.ClearPostPlayPipRect();
+                _lastLetterboxKey = string.Empty;
+                if (_lastSnap is not null) UpdateLetterboxBars(_lastSnap);
+
+                // Brief 32ms settle so HW fullscreen mode commits before hiding the overlay (zero TV flash)
+                var settle = new global::Tizen.NUI.Timer(32u);
+                _postPlayPipSettleTimer = settle;
+                settle.Tick += (_, _) =>
+                {
+                    DisposeTimerSafe(ref _postPlayPipSettleTimer);
+                    _postPlayTransitioning = false;
+                    _postPlayExpanding = false;
+                    _postPlayCard.Hide();
+                    RepositionSubtitleBox();
+                    // Se houver botão "Pular encerramento" ativo ao voltar do Post-Play, foca-o imediatamente para clicar com OK!
+                    _skipAutoHidden = false;
+                    if (_lastSnap is not null)
+                    {
+                        UpdateSkipIntervalVisibility(_lastSnap);
+                    }
+                    if (_skipBtn.Visibility && !_hudVisible && !_popover.IsOpen && _trayTab == TrayTab.None)
+                    {
+                        _skipBtn.RaiseToTop();
+                        FocusManager.Instance.SetCurrentFocusView(_skipBtn);
+                    }
+                    return false;
+                };
+                settle.Start();
+                return false;
+            }
+            return true;
+        };
+        timer.Start();
     }
 
     private void TriggerPlayNextEpisode(bool fromAutoPlay = false)
     {
+        StopAllPostPlayTimers();
         _postPlayTimer.Stop();
         _postPlayCard.Hide();
+        _player.ClearPostPlayPipRect();
         if (_nextEpisode is null) return;
 
         if (fromAutoPlay)
@@ -2885,14 +4312,14 @@ public sealed class PlayerOverlayView : View
     {
         var card = new NuvioFocusableCard(
             width: 52f, height: 52f,
-            normalBackground: NuvioThemeTokens.FromHex("#1C1C1E", 0.78f),
+            normalBackground: NuvioThemeTokens.FromHex("#1C1C1E", 0.80f),
             focusedBackground: Color.White,
             focusRingColor: Color.Transparent,
-            cornerRadius: 26f, focusedScale: 1.12f, borderless: true, enableDepthShadow: true)
+            cornerRadius: 26f, focusedScale: 1.08f, borderless: true, enableDepthShadow: true,
+            animateBackgroundFill: true, focusAnimDurationMs: 180)
         {
             Position = new Position(x, y)
         };
-        UiAnimationHelper.TryApplyBackgroundBlur(card, 38f);
 
         var icon = new ImageView
         {
@@ -2912,14 +4339,14 @@ public sealed class PlayerOverlayView : View
     {
         var card = new NuvioFocusableCard(
             width: w, height: 50f,
-            normalBackground: NuvioThemeTokens.FromHex("#1C1C1E", 0.78f),
+            normalBackground: NuvioThemeTokens.FromHex("#1C1C1E", 0.80f),
             focusedBackground: Color.White,
             focusRingColor: Color.Transparent,
-            cornerRadius: 25f, focusedScale: 1.05f, borderless: true, enableDepthShadow: true)
+            cornerRadius: 25f, focusedScale: 1.05f, borderless: true, enableDepthShadow: true,
+            animateBackgroundFill: true, focusAnimDurationMs: 170)
         {
             Position = new Position(x, 0)
         };
-        UiAnimationHelper.TryApplyBackgroundBlur(card, 38f);
 
         var lbl = new TextLabel
         {
@@ -2942,14 +4369,14 @@ public sealed class PlayerOverlayView : View
     {
         var card = new NuvioFocusableCard(
             width: w, height: h,
-            normalBackground: NuvioThemeTokens.FromHex("#1C1C1E", 0.78f),
+            normalBackground: NuvioThemeTokens.FromHex("#2C2C2E", 0.84f),
             focusedBackground: Color.White,
             focusRingColor: Color.Transparent,
-            cornerRadius: h / 2f, focusedScale: 1.04f, borderless: true)
+            cornerRadius: h / 2f, focusedScale: 1.04f, borderless: true,
+            animateBackgroundFill: true, focusAnimDurationMs: 170)
         {
             Position = new Position(x, y)
         };
-        UiAnimationHelper.TryApplyBackgroundBlur(card, 38f);
 
         const float iconSize = 22f;
         const float gap = 10f;
@@ -3105,7 +4532,7 @@ public sealed class PlayerOverlayView : View
     private void UpdateLetterboxBars(PlayerTelemetrySnapshot snap)
     {
         // Prepara as barras assim que a resolução chegar (_loadingOverlay fica acima durante o carregamento)
-        if (_player.IsEmulatorPreview || _emulatorBackdrop.Visibility)
+        if (_player.IsEmulatorPreview || _emulatorBackdrop.Visibility || _postPlayCard.Visibility)
         {
             if (_lastLetterboxKey.Length != 0) HideLetterboxBars();
             return;

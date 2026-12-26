@@ -414,15 +414,27 @@ public sealed partial class PocMainShell
                 _playTransitionAnim = null;
                 try { oldFade?.Stop(); oldFade?.Dispose(); } catch { }
 
-                _playTransitionAnim = new Animation(360)
+                _playTransitionFadingIn = true;
+                var anim = new Animation(280)
                 {
-                    DefaultAlphaFunction = new AlphaFunction(AlphaFunction.BuiltinFunctions.EaseInOutSine)
+                    DefaultAlphaFunction = UiAnimationHelper.SmoothDecelCurve()
                 };
-                _playTransitionAnim.AnimateTo(_playTransitionCurtain, "Opacity", 1.0f);
-                _playTransitionAnim.Play();
+                anim.AnimateTo(_playTransitionCurtain, "Opacity", 1.0f);
+                anim.Finished += (_, _) =>
+                {
+                    if (ReferenceEquals(_playTransitionAnim, anim))
+                    {
+                        _playTransitionAnim = null;
+                        _playTransitionFadingIn = false;
+                    }
+                    try { anim.Dispose(); } catch { }
+                };
+                _playTransitionAnim = anim;
+                anim.Play();
             }
             catch
             {
+                _playTransitionFadingIn = false;
                 _playTransitionCurtain.Opacity = 1.0f;
                 _playTransitionCurtain.Show();
             }
@@ -434,6 +446,7 @@ public sealed partial class PocMainShell
 
     private void HidePlayTransitionCurtainImmediate()
     {
+        _playTransitionFadingIn = false;
         var oldFade = _playTransitionAnim;
         _playTransitionAnim = null;
         try { oldFade?.Stop(); oldFade?.Dispose(); } catch { }
@@ -455,6 +468,103 @@ public sealed partial class PocMainShell
         return string.Empty;
     }
 
+    private RememberedStreamSource? LookupRememberedSeriesSource(string? contentId)
+    {
+        var map = _store.Current.RememberedSeriesSources;
+        if (map.Count == 0) return null;
+
+        var norm = WatchProgressEntry.NormalizeContentKey(contentId);
+        if (!string.IsNullOrEmpty(norm) && map.TryGetValue(norm, out var hit))
+        {
+            return hit;
+        }
+        if (_currentMeta is not null)
+        {
+            var metaImdb = WatchProgressEntry.NormalizeContentKey(_currentMeta.ImdbId);
+            if (!string.IsNullOrEmpty(metaImdb) && map.TryGetValue(metaImdb, out var hitImdb))
+            {
+                return hitImdb;
+            }
+            var metaId = WatchProgressEntry.NormalizeContentKey(_currentMeta.Id);
+            if (!string.IsNullOrEmpty(metaId) && map.TryGetValue(metaId, out var hitId))
+            {
+                return hitId;
+            }
+        }
+        return null;
+    }
+
+    private void SaveRememberedSeriesSource(string? contentId, AddonStreamItem stream)
+    {
+        var chosenAddon = stream.AddonName?.Trim() ?? string.Empty;
+        var chosenQuality = ExtractQualityHint(stream);
+        var chosenBinge = stream.BingeGroup?.Trim() ?? string.Empty;
+
+        var keys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var normPrimary = WatchProgressEntry.NormalizeContentKey(contentId);
+        if (!string.IsNullOrEmpty(normPrimary)) keys.Add(normPrimary);
+        if (_currentMeta is not null)
+        {
+            var normImdb = WatchProgressEntry.NormalizeContentKey(_currentMeta.ImdbId);
+            var normMeta = WatchProgressEntry.NormalizeContentKey(_currentMeta.Id);
+            if (!string.IsNullOrEmpty(normImdb)) keys.Add(normImdb);
+            if (!string.IsNullOrEmpty(normMeta)) keys.Add(normMeta);
+        }
+
+        if (!string.IsNullOrEmpty(chosenBinge) && !string.IsNullOrEmpty(normPrimary))
+        {
+            _lastBingeContentId = normPrimary;
+        }
+
+        RememberedStreamSource? captured = keys.Count > 0
+            ? Nuvio.Tizen.Core.Streams.StreamRankingEngine.CaptureRememberedSource(keys.First(), stream)
+            : null;
+
+        if (captured is null && string.IsNullOrEmpty(chosenAddon) && string.IsNullOrEmpty(chosenBinge))
+        {
+            return;
+        }
+
+        _store.Update(s =>
+        {
+            var nextSettings = s.Settings with
+            {
+                LastStreamAddonName = !string.IsNullOrEmpty(chosenAddon) ? chosenAddon : s.Settings.LastStreamAddonName,
+                LastStreamQualityHint = !string.IsNullOrEmpty(chosenQuality) ? chosenQuality : s.Settings.LastStreamQualityHint,
+                LastStreamBingeGroup = !string.IsNullOrEmpty(chosenBinge) ? chosenBinge : s.Settings.LastStreamBingeGroup
+            };
+
+            if (captured is null)
+            {
+                return s with { Settings = nextSettings };
+            }
+
+            var nextMap = new Dictionary<string, RememberedStreamSource>(s.RememberedSeriesSources, StringComparer.OrdinalIgnoreCase);
+            foreach (var k in keys)
+            {
+                nextMap[k] = captured with { SeriesKey = k };
+            }
+
+            // Mantém cache LRU enxuto (até 200 séries/títulos persistidos em disco)
+            if (nextMap.Count > 200)
+            {
+                var trimmed = nextMap
+                    .OrderByDescending(kv => kv.Value.UpdatedAtMs)
+                    .Take(200)
+                    .ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.OrdinalIgnoreCase);
+                nextMap = trimmed;
+            }
+
+            return s with { Settings = nextSettings, RememberedSeriesSources = nextMap };
+        });
+
+        if (captured is not null)
+        {
+            NuvioDiagnosticsLog.Write("PLAYER",
+                $"Fonte lembrada salva ({captured.SeriesKey}): addon={captured.AddonName}, grupo={captured.ReleaseGroup}, binge={captured.BingeGroup}, res={captured.Resolution}");
+        }
+    }
+
     private List<AddonStreamItem> OrderStreamsWithRememberedPreference(
         IEnumerable<AddonStreamItem> streams,
         EpisodeItem? episode,
@@ -463,55 +573,50 @@ public sealed partial class PocMainShell
         string? expectedTitle = null,
         string? contentId = null)
     {
-        var list = streams.ToList();
-        if (settings.HideUnsafeTizenStreams)
+        var remembered = LookupRememberedSeriesSource(contentId);
+        if (remembered is null &&
+            !string.IsNullOrWhiteSpace(contentId) &&
+            string.Equals(_lastBingeContentId, WatchProgressEntry.NormalizeContentKey(contentId), StringComparison.OrdinalIgnoreCase) &&
+            !string.IsNullOrWhiteSpace(settings.LastStreamBingeGroup))
         {
-            var safeOnly = list.Where(s => s.Compatibility.IsSafe).ToList();
-            if (safeOnly.Count > 0) list = safeOnly;
+            remembered = new RememberedStreamSource
+            {
+                SeriesKey = WatchProgressEntry.NormalizeContentKey(contentId),
+                BingeGroup = settings.LastStreamBingeGroup.Trim(),
+                AddonName = settings.LastStreamAddonName?.Trim() ?? string.Empty,
+                Resolution = settings.LastStreamQualityHint?.Trim() ?? string.Empty
+            };
         }
 
-        var consensusTokens = Nuvio.Tizen.Core.Streams.StreamEpisodeMatcher.BuildBatchTitleConsensusTokens(list, expectedTitle);
-        bool sameContentForBinge = !string.IsNullOrWhiteSpace(contentId) &&
-            string.Equals(_lastBingeContentId, contentId, StringComparison.OrdinalIgnoreCase);
-        var lastBingeGroup = sameContentForBinge ? (settings.LastStreamBingeGroup?.Trim() ?? string.Empty) : string.Empty;
-        var lastAddon = settings.LastStreamAddonName?.Trim() ?? string.Empty;
-        var lastQuality = settings.LastStreamQualityHint?.Trim() ?? string.Empty;
-        var prefLang = settings.PreferredAudioLanguage;
+        var failedSnapshot = _failedStreamKeys.IsEmpty
+            ? null
+            : new HashSet<string>(_failedStreamKeys.Keys, StringComparer.OrdinalIgnoreCase);
+        var installedAddonOrder = _loadedManifests.Count > 0
+            ? _loadedManifests.Select(m => m.Name).Where(n => !string.IsNullOrWhiteSpace(n)).ToList()
+            : null;
 
-        return list
-            .OrderBy(s => Nuvio.Tizen.Core.Streams.StreamEpisodeMatcher.IsLikelyWrongSeriesOrMovie(s, consensusTokens) ? 1 : 0)
-            .ThenBy(s => episode is not null && Nuvio.Tizen.Core.Streams.StreamEpisodeMatcher.EvaluateStream(s, episode.Season, episode.Episode).Kind == Nuvio.Tizen.Core.Streams.EpisodeMatchKind.Mismatch ? 1 : 0)
-            .ThenByDescending(s => s.Compatibility.IsSafe)
-            .ThenByDescending(s => s.IsDirectHttp || (s.HasTorrentReference && hasDebrid))
-            .ThenBy(s => Nuvio.Tizen.Core.Streams.StreamEpisodeMatcher.EvaluateLanguageTier(s, prefLang))
-            .ThenByDescending(s => !string.IsNullOrEmpty(lastBingeGroup) && string.Equals(s.BingeGroup?.Trim(), lastBingeGroup, StringComparison.OrdinalIgnoreCase))
-            .ThenBy(s =>
-            {
-                if (episode is null) return 0;
-                var eval = Nuvio.Tizen.Core.Streams.StreamEpisodeMatcher.EvaluateStream(s, episode.Season, episode.Episode);
-                return eval.Kind switch
-                {
-                    Nuvio.Tizen.Core.Streams.EpisodeMatchKind.Match => 0,
-                    Nuvio.Tizen.Core.Streams.EpisodeMatchKind.Pack => 1,
-                    Nuvio.Tizen.Core.Streams.EpisodeMatchKind.Unknown => 2,
-                    _ => 3
-                };
-            })
-            .ThenByDescending(s => !string.IsNullOrEmpty(lastAddon) && string.Equals(s.AddonName, lastAddon, StringComparison.OrdinalIgnoreCase))
-            .ThenByDescending(s => !string.IsNullOrEmpty(lastQuality) && string.Equals(ExtractQualityHint(s), lastQuality, StringComparison.OrdinalIgnoreCase))
-            .ThenByDescending(s => s.IsDirectHttp)
-            .ToList();
+        return Nuvio.Tizen.Core.Streams.StreamRankingEngine.RankStreams(
+            streams,
+            episode,
+            hasDebrid,
+            settings,
+            remembered,
+            expectedTitle,
+            failedSnapshot,
+            NuvioStreamPopupOverlay.BuildStreamFailureKey,
+            installedAddonOrder);
     }
 
     /// <summary>
-    /// Filtra candidatos de Auto-Play e Failover para nunca pular para outra série, episódio errado ou dublagem estrangeira (ex.: russo)
+    /// Filtra candidatos de Auto-Play e Failover para nunca pular para outra série, episódio errado ou dublagem estrangeira (ex.: Hindi/Russo)
     /// quando existem fontes válidas no lote.
     /// </summary>
     private static List<AddonStreamItem> BuildSafeFailoverCandidates(
         List<AddonStreamItem> ordered,
         EpisodeItem? episode,
         string? expectedTitle,
-        string? preferredAudioLang)
+        string? preferredAudioLang,
+        string? appLanguage = null)
     {
         if (ordered.Count <= 1) return ordered;
         var consensus = Nuvio.Tizen.Core.Streams.StreamEpisodeMatcher.BuildBatchTitleConsensusTokens(ordered, expectedTitle);
@@ -523,7 +628,7 @@ public sealed partial class PocMainShell
             {
                 return false;
             }
-            if (Nuvio.Tizen.Core.Streams.StreamEpisodeMatcher.EvaluateLanguageTier(s, preferredAudioLang) >= 3) return false;
+            if (Nuvio.Tizen.Core.Streams.StreamEpisodeMatcher.EvaluateLanguageTier(s, preferredAudioLang, appLanguage, expectedTitle) >= 3) return false;
             return true;
         }).ToList();
 
@@ -646,7 +751,7 @@ public sealed partial class PocMainShell
             if (readyStreams is { Count: > 0 })
             {
                 var cachedOrdered = OrderStreamsWithRememberedPreference(readyStreams, episode, hasDebrid, settings, meta.Name, streamBaseId);
-                var cachedSafe = BuildSafeFailoverCandidates(cachedOrdered, episode, meta.Name, settings.PreferredAudioLanguage);
+                var cachedSafe = BuildSafeFailoverCandidates(cachedOrdered, episode, meta.Name, settings.PreferredAudioLanguage, settings.AppLanguage);
                 _currentStreams = cachedOrdered;
                 _failoverCandidates = cachedSafe;
                 _failoverIndex = 0;
@@ -658,10 +763,13 @@ public sealed partial class PocMainShell
                     return;
                 }
                 var failedSnapshot = new HashSet<string>(_failedStreamKeys.Keys, StringComparer.OrdinalIgnoreCase);
+                var rememberedHint = LookupRememberedSeriesSource(streamBaseId);
                 UiThreadDispatcher.Post(() =>
                 {
                     if (!_streamPopup.IsOpen) _streamPopup.OpenLoading(title);
+                    _streamPopup.SetRankingContext(settings.PreferredAudioLanguage, settings.AppLanguage, meta.Name);
                     _streamPopup.SetFailedStreamKeys(failedSnapshot);
+                    _streamPopup.SetRememberedSource(rememberedHint);
                     _streamPopup.BindStreams(cachedOrdered, episode?.Season, episode?.Episode);
                 });
                 return;
@@ -669,30 +777,43 @@ public sealed partial class PocMainShell
 
             if (autoPlay)
             {
-                // Early-Start com deadline curto (700ms): inicia assim que o 1º addon bom responde
-                // (priorizando priorityBingeGroup do mesmo título e último provedor, ignorando dublagens estrangeiras),
-                // enquanto addons lentos terminam em background!
+                // Paridade Nuvio Android: aguarda o grupo/fonte lembrado da série (ex.: WF / bingeGroup)
+                // ou uma fonte limpa no idioma preferido antes de disparar o auto-play, dando tempo para addons mais lentos responderem!
                 var progressiveBag = new System.Collections.Concurrent.ConcurrentBag<AddonStreamItem>();
                 var firstPlayableTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-                bool sameContentBinge = string.Equals(_lastBingeContentId, streamBaseId, StringComparison.OrdinalIgnoreCase);
-                var preferredBinge = sameContentBinge ? (settings.LastStreamBingeGroup?.Trim() ?? string.Empty) : string.Empty;
-                var preferredAddon = settings.LastStreamAddonName?.Trim() ?? string.Empty;
-                var preferredHitTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                var rememberedForSeries = LookupRememberedSeriesSource(streamBaseId);
+                var preferredBinge = rememberedForSeries?.BingeGroup ?? string.Empty;
+                var preferredGroup = rememberedForSeries?.ReleaseGroup ?? string.Empty;
+                var prefCode = Nuvio.Tizen.Core.Streams.StreamEpisodeMatcher.NormalizePreferredLangPrefix(settings.PreferredAudioLanguage, settings.AppLanguage);
+                bool wantsSpecificLang = prefCode is not ("orig" or "en");
+                var rememberedHitTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                var preferredLangHitTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
 
                 var fullFetchTask = _addons.FetchStreamsProgressiveAsync(
                     manifests, meta.Type, videoId, debridKeys,
                     chunk =>
                     {
                         foreach (var s in chunk) progressiveBag.Add(s);
-                        if (chunk.Any(s => (s.IsDirectHttp || (s.HasTorrentReference && hasDebrid)) &&
-                                           Nuvio.Tizen.Core.Streams.StreamEpisodeMatcher.EvaluateLanguageTier(s, settings.PreferredAudioLanguage) < 3))
+                        foreach (var s in chunk)
                         {
-                            firstPlayableTcs.TrySetResult(true);
-                            bool matchedBinge = !string.IsNullOrEmpty(preferredBinge) && chunk.Any(s => string.Equals(s.BingeGroup?.Trim(), preferredBinge, StringComparison.OrdinalIgnoreCase));
-                            bool matchedAddon = !string.IsNullOrEmpty(preferredAddon) && chunk.Any(s => string.Equals(s.AddonName, preferredAddon, StringComparison.OrdinalIgnoreCase));
-                            if (matchedBinge || (string.IsNullOrEmpty(preferredBinge) && matchedAddon))
+                            if (!(s.IsDirectHttp || (s.HasTorrentReference && hasDebrid))) continue;
+                            var langTier = Nuvio.Tizen.Core.Streams.StreamEpisodeMatcher.EvaluateLanguageTier(s, settings.PreferredAudioLanguage, settings.AppLanguage, meta.Name);
+                            if (langTier < 3)
                             {
-                                preferredHitTcs.TrySetResult(true);
+                                firstPlayableTcs.TrySetResult(true);
+                            }
+                            var badges = Nuvio.Tizen.Core.Streams.StreamEpisodeMatcher.EvaluateDisplayBadges(s, false, settings.PreferredAudioLanguage, settings.AppLanguage, meta.Name);
+                            if (!badges.IsExplicitlyUncached && langTier == 0)
+                            {
+                                preferredLangHitTcs.TrySetResult(true);
+                            }
+                            if (rememberedForSeries is not null && !badges.IsExplicitlyUncached &&
+                                Nuvio.Tizen.Core.Streams.StreamRankingEngine.EvaluateRememberedMatch(
+                                    s,
+                                    Nuvio.Tizen.Core.Streams.StreamMetadataParser.Parse(s, false, meta.Name, settings.PreferredAudioLanguage, settings.AppLanguage),
+                                    rememberedForSeries) >= Nuvio.Tizen.Core.Streams.StreamRankingEngine.RememberedMatchTier.ReleaseGroup)
+                            {
+                                rememberedHitTcs.TrySetResult(true);
                             }
                         }
                     }, ct);
@@ -702,14 +823,18 @@ public sealed partial class PocMainShell
 
                 if (winner == firstPlayableTcs.Task && !fullFetchTask.IsCompleted)
                 {
-                    bool hasPref = !string.IsNullOrEmpty(preferredBinge) || !string.IsNullOrEmpty(preferredAddon);
-                    if (hasPref && !preferredHitTcs.Task.IsCompleted)
+                    bool hasRemembered = !string.IsNullOrEmpty(preferredBinge) || !string.IsNullOrEmpty(preferredGroup);
+                    if (hasRemembered && !rememberedHitTcs.Task.IsCompleted)
                     {
-                        await Task.WhenAny(preferredHitTcs.Task, fullFetchTask, Task.Delay(700, ct)).ConfigureAwait(false);
+                        await Task.WhenAny(rememberedHitTcs.Task, fullFetchTask, Task.Delay(1800, ct)).ConfigureAwait(false);
+                    }
+                    else if (wantsSpecificLang && !preferredLangHitTcs.Task.IsCompleted)
+                    {
+                        await Task.WhenAny(preferredLangHitTcs.Task, fullFetchTask, Task.Delay(2200, ct)).ConfigureAwait(false);
                     }
                     else
                     {
-                        await Task.WhenAny(fullFetchTask, Task.Delay(250, ct)).ConfigureAwait(false);
+                        await Task.WhenAny(fullFetchTask, Task.Delay(450, ct)).ConfigureAwait(false);
                     }
                     ct.ThrowIfCancellationRequested();
                 }
@@ -722,7 +847,7 @@ public sealed partial class PocMainShell
                     ct.ThrowIfCancellationRequested();
                     orderedNow = OrderStreamsWithRememberedPreference(allStreams, episode, hasDebrid, settings, meta.Name, streamBaseId);
                 }
-                var safeNow = BuildSafeFailoverCandidates(orderedNow, episode, meta.Name, settings.PreferredAudioLanguage);
+                var safeNow = BuildSafeFailoverCandidates(orderedNow, episode, meta.Name, settings.PreferredAudioLanguage, settings.AppLanguage);
 
                 _currentStreams = orderedNow;
                 _failoverCandidates = safeNow;
@@ -735,11 +860,12 @@ public sealed partial class PocMainShell
                 {
                     if (!t.IsCompletedSuccessfully || ct.IsCancellationRequested) return;
                     if (t.Result.Count > 0) _streamSessionCache.Set(cacheKey, t.Result);
-                    var fullOrdered = OrderStreamsWithRememberedPreference(t.Result, episode, hasDebrid, _store.Current.Settings, meta.Name, streamBaseId);
+                    var curSettings = _store.Current.Settings;
+                    var fullOrdered = OrderStreamsWithRememberedPreference(t.Result, episode, hasDebrid, curSettings, meta.Name, streamBaseId);
                     if (fullOrdered.Count > _currentStreams.Count)
                     {
                         _currentStreams = fullOrdered;
-                        _failoverCandidates = BuildSafeFailoverCandidates(fullOrdered, episode, meta.Name, _store.Current.Settings.PreferredAudioLanguage);
+                        _failoverCandidates = BuildSafeFailoverCandidates(fullOrdered, episode, meta.Name, curSettings.PreferredAudioLanguage, curSettings.AppLanguage);
                         UiThreadDispatcher.Post(() => _playerOverlay.UpdateStreamsInPlace(fullOrdered));
                     }
                 }, TaskScheduler.Default);
@@ -754,6 +880,7 @@ public sealed partial class PocMainShell
                 UiThreadDispatcher.Post(() =>
                 {
                     _streamPopup.OpenLoading(title);
+                    _streamPopup.SetRankingContext(settings.PreferredAudioLanguage, settings.AppLanguage, meta.Name);
                     _streamPopup.BindStreams(orderedNow, episode?.Season, episode?.Episode);
                 });
                 return;
@@ -763,7 +890,13 @@ public sealed partial class PocMainShell
             var manualBag = new System.Collections.Concurrent.ConcurrentBag<AddonStreamItem>();
             var statusBag = new System.Collections.Concurrent.ConcurrentBag<StremioAddonClient.AddonStreamFetchStatus>();
             var failedKeysSnapshot = new HashSet<string>(_failedStreamKeys.Keys, StringComparer.OrdinalIgnoreCase);
-            UiThreadDispatcher.Post(() => _streamPopup.SetFailedStreamKeys(failedKeysSnapshot));
+            var manualRememberedHint = LookupRememberedSeriesSource(streamBaseId);
+            UiThreadDispatcher.Post(() =>
+            {
+                _streamPopup.SetRankingContext(settings.PreferredAudioLanguage, settings.AppLanguage, meta.Name);
+                _streamPopup.SetFailedStreamKeys(failedKeysSnapshot);
+                _streamPopup.SetRememberedSource(manualRememberedHint);
+            });
 
             var streams = await _addons.FetchStreamsProgressiveAsync(
                 manifests, meta.Type, videoId, debridKeys,
@@ -773,7 +906,7 @@ public sealed partial class PocMainShell
                     foreach (var s in chunk) manualBag.Add(s);
                     var partialOrdered = OrderStreamsWithRememberedPreference(manualBag.ToList(), episode, hasDebrid, settings, meta.Name, streamBaseId);
                     _currentStreams = partialOrdered;
-                    _failoverCandidates = BuildSafeFailoverCandidates(partialOrdered, episode, meta.Name, settings.PreferredAudioLanguage);
+                    _failoverCandidates = BuildSafeFailoverCandidates(partialOrdered, episode, meta.Name, settings.PreferredAudioLanguage, settings.AppLanguage);
                     var snapStatuses = statusBag.ToList();
                     UiThreadDispatcher.Post(() =>
                     {
@@ -798,7 +931,7 @@ public sealed partial class PocMainShell
             if (streams.Count > 0) _streamSessionCache.Set(cacheKey, streams);
 
             var ordered = OrderStreamsWithRememberedPreference(streams, episode, hasDebrid, settings, meta.Name, streamBaseId);
-            var safeOrdered = BuildSafeFailoverCandidates(ordered, episode, meta.Name, settings.PreferredAudioLanguage);
+            var safeOrdered = BuildSafeFailoverCandidates(ordered, episode, meta.Name, settings.PreferredAudioLanguage, settings.AppLanguage);
             _currentStreams = ordered;
             _failoverCandidates = safeOrdered;
             _failoverIndex = 0;
@@ -810,6 +943,7 @@ public sealed partial class PocMainShell
             UiThreadDispatcher.Post(() =>
             {
                 if (!_streamPopup.IsOpen) _streamPopup.OpenLoading(title);
+                _streamPopup.SetRankingContext(settings.PreferredAudioLanguage, settings.AppLanguage, meta.Name);
                 _streamPopup.SetFailedStreamKeys(finalFailed);
                 _streamPopup.SetAddonStatuses(finalStatuses);
                 _streamPopup.BindStreams(ordered, episode?.Season, episode?.Episode);
@@ -817,7 +951,7 @@ public sealed partial class PocMainShell
 
             if (settings.DebridEnabled && hasDebrid && ordered.Count > 0)
             {
-                _ = RunDebridCacheCheckAndPreResolveAsync(ordered, episode, settings, ct);
+                _ = RunDebridCacheCheckAndPreResolveAsync(ordered, episode, settings, meta.Name, streamBaseId, ct);
             }
         }
         catch (OperationCanceledException)
@@ -835,11 +969,16 @@ public sealed partial class PocMainShell
         IReadOnlyList<AddonStreamItem> streams,
         EpisodeItem? episode,
         AppUserSettings settings,
+        string? expectedTitle,
+        string? contentId,
         CancellationToken ct)
     {
         try
         {
             var keys = _store.Current.DebridKeys;
+            bool hasDebrid = !string.IsNullOrWhiteSpace(keys.RealDebridApiKey) ||
+                             !string.IsNullOrWhiteSpace(keys.TorboxApiKey) ||
+                             !string.IsNullOrWhiteSpace(keys.PremiumizeApiKey);
             var working = streams.ToList();
 
             // 1. Batch cache check (TorBox / Premiumize) for raw infoHash/magnet streams (Android LocalDebridAvailabilityService parity)
@@ -886,12 +1025,15 @@ public sealed partial class PocMainShell
 
                         if (changed)
                         {
-                            _currentStreams = working;
+                            var reordered = OrderStreamsWithRememberedPreference(working, episode, hasDebrid, settings, expectedTitle, contentId);
+                            working = reordered;
+                            _currentStreams = reordered;
+                            _failoverCandidates = BuildSafeFailoverCandidates(reordered, episode, expectedTitle, settings.PreferredAudioLanguage, settings.AppLanguage);
                             UiThreadDispatcher.Post(() =>
                             {
                                 if (!ct.IsCancellationRequested && _streamPopup.IsOpen)
                                 {
-                                    _streamPopup.BindStreams(working, episode?.Season, episode?.Episode, preserveFocus: true);
+                                    _streamPopup.BindStreams(reordered, episode?.Season, episode?.Episode, preserveFocus: true);
                                 }
                             });
                         }
@@ -936,29 +1078,12 @@ public sealed partial class PocMainShell
                 FadeToBlackForPlayback($"Iniciando {_activeStreamTitle}...");
             }
 
-            // Lembrar última fonte escolhida + bingeGroup (persistido para priorizar mesmo provedor/bingeGroup no próximo episódio)
-            var chosenAddon = stream.AddonName?.Trim() ?? string.Empty;
-            var chosenQuality = ExtractQualityHint(stream);
-            var chosenBinge = stream.BingeGroup?.Trim() ?? string.Empty;
+            // Lembrar última fonte/grupo escolhido (bingeGroup, release group ex.: WF, addon, filename, resolução)
+            // persistido por série em disco para próximo EP e para quando sair e voltar depois!
             var activeContentId = _currentMeta is not null
                 ? (!string.IsNullOrWhiteSpace(_currentMeta.ImdbId) ? _currentMeta.ImdbId! : _currentMeta.Id)
                 : string.Empty;
-            if (!string.IsNullOrEmpty(chosenBinge) && !string.IsNullOrEmpty(activeContentId))
-            {
-                _lastBingeContentId = activeContentId;
-            }
-            if (!string.IsNullOrEmpty(chosenAddon) || !string.IsNullOrEmpty(chosenBinge))
-            {
-                _store.Update(s => s with
-                {
-                    Settings = s.Settings with
-                    {
-                        LastStreamAddonName = chosenAddon,
-                        LastStreamQualityHint = chosenQuality,
-                        LastStreamBingeGroup = chosenBinge
-                    }
-                });
-            }
+            SaveRememberedSeriesSource(activeContentId, stream);
 
             var allSubs = stream.Subtitles.Concat(_cachedSubtitles).Where(s => !string.IsNullOrWhiteSpace(s.Url)).ToList();
             var settings = _store.Current.Settings;
@@ -1284,7 +1409,8 @@ public sealed partial class PocMainShell
             NextAiredSeason = nextEpRes.HasKnownCatalog && nextEpRes.HasNextEpisode ? nextEpRes.NextSeason : null,
             NextAiredEpisode = nextEpRes.HasKnownCatalog && nextEpRes.HasNextEpisode ? nextEpRes.NextEpisode : null,
             NextAiredVideoId = nextEpRes.HasKnownCatalog && nextEpRes.HasNextEpisode ? nextEpRes.NextVideoId : null,
-            NextAiredEpisodeTitle = nextEpRes.HasKnownCatalog && nextEpRes.HasNextEpisode ? nextEpRes.NextEpisodeTitle : null
+            NextAiredEpisodeTitle = nextEpRes.HasKnownCatalog && nextEpRes.HasNextEpisode ? nextEpRes.NextEpisodeTitle : null,
+            NextAiredReleasedMs = nextEpRes.HasKnownCatalog && nextEpRes.HasNextEpisode ? nextEpRes.NextReleasedMs : null
         };
 
         WatchedItemEntry? completedItem = null;
@@ -1307,7 +1433,7 @@ public sealed partial class PocMainShell
             var nextProg = prev.WatchProgress
                 .Where(w => !string.Equals(w.ProgressKey, key, StringComparison.OrdinalIgnoreCase))
                 .Prepend(entry)
-                .Take(100)
+                .Take(1000)
                 .ToList();
 
             var nextWatched = prev.WatchedItems;
@@ -1412,6 +1538,7 @@ public sealed partial class PocMainShell
             NextAiredEpisode = nextEpRes.HasKnownCatalog && nextEpRes.HasNextEpisode ? nextEpRes.NextEpisode : null,
             NextAiredVideoId = nextEpRes.HasKnownCatalog && nextEpRes.HasNextEpisode ? nextEpRes.NextVideoId : null,
             NextAiredEpisodeTitle = nextEpRes.HasKnownCatalog && nextEpRes.HasNextEpisode ? nextEpRes.NextEpisodeTitle : null,
+            NextAiredReleasedMs = nextEpRes.HasKnownCatalog && nextEpRes.HasNextEpisode ? nextEpRes.NextReleasedMs : null,
             PositionMs = durationMs,
             DurationMs = durationMs,
             LastWatchedMs = nowMs
@@ -1434,7 +1561,7 @@ public sealed partial class PocMainShell
                     !string.Equals(w.ProgressKey, key, StringComparison.OrdinalIgnoreCase) &&
                     !string.Equals(w.ProgressKey, altKey, StringComparison.OrdinalIgnoreCase))
                 .Prepend(entry)
-                .Take(100)
+                .Take(1000)
                 .ToList();
 
             var nextWatched = prev.WatchedItems.Any(w =>
@@ -1473,6 +1600,11 @@ public sealed partial class PocMainShell
 
     private void OnPlayerPlaybackFinished(StreamPlaybackRequest req)
     {
+        if (!req.IsTrailer)
+        {
+            CompleteCurrentEpisodeProgress();
+        }
+
         bool isSeries = _currentEpisode is not null ||
                         (_currentMeta?.Type.Equals("series", StringComparison.OrdinalIgnoreCase) == true);
 
@@ -1482,11 +1614,15 @@ public sealed partial class PocMainShell
             {
                 _playerOverlay.ShowNextEpisodePrompt();
             }
+            else if (_currentRecommendations.Count > 0)
+            {
+                // Último episódio lançado da temporada/série: exibe a tela de recomendados pós-reprodução
+                // (com timer de inatividade de 60s retornando limpo para a tela de detalhes, sem reiniciar!)
+                _playerOverlay.ShowPostPlayRecommendations(_currentRecommendations);
+            }
             else
             {
-                // Último episódio lançado da série: retorna automaticamente para a tela de detalhes da série
-                if (_currentMeta is not null) _activeScreen = ActiveScreen.Detail;
-                _ = _player.StopAsync();
+                ExitPlaybackCleanlyToDetails();
             }
             return;
         }
@@ -1498,9 +1634,21 @@ public sealed partial class PocMainShell
         }
         else
         {
-            if (_currentMeta is not null) _activeScreen = ActiveScreen.Detail;
-            _ = _player.StopAsync();
+            ExitPlaybackCleanlyToDetails();
         }
+    }
+
+    private void ExitPlaybackCleanlyToDetails()
+    {
+        _isFailoverBatchActive = false;
+        _streamCts?.Cancel();
+        Interlocked.Increment(ref _playbackGeneration);
+        _suppressDetailImmediateFocus = true;
+        if (_currentMeta is not null)
+        {
+            _activeScreen = ActiveScreen.Detail;
+        }
+        _ = _player.StopAsync();
     }
 
     private async Task OpenRecommendationAfterPlaybackAsync(CatalogItem item, bool playDirectMovie)
@@ -1946,7 +2094,7 @@ public sealed partial class PocMainShell
                              !string.IsNullOrWhiteSpace(dk.TorboxApiKey) ||
                              !string.IsNullOrWhiteSpace(dk.PremiumizeApiKey);
             var ordered = OrderStreamsWithRememberedPreference(streams, nextEp, hasDebrid, settings, meta.Name, contentId);
-            var safeOrdered = BuildSafeFailoverCandidates(ordered, nextEp, meta.Name, settings.PreferredAudioLanguage);
+            var safeOrdered = BuildSafeFailoverCandidates(ordered, nextEp, meta.Name, settings.PreferredAudioLanguage, settings.AppLanguage);
             if (safeOrdered.Count == 0) return;
 
             AddonStreamItem? chosen = null;
@@ -2115,12 +2263,14 @@ public sealed partial class PocMainShell
         if (!_windowTransparent) return;
 
         CancelExitShieldTimer();
-        _exitShield.Opacity = 1f;
-        _exitShield.Show();
-        _exitShield.RaiseToTop();
+        // Reveal already-mounted Detail/Home underneath and restore opaque window BEFORE stopping HW video plane
+        // so there is ZERO TV launcher leak and ZERO intermediate solid-black screen pause.
         _dashboardContainer.Opacity = 1f;
         _dashboardContainer.Show();
         RestoreWindowOpaqueImmediate();
+        _exitShield.Opacity = 0.78f;
+        _exitShield.Show();
+        _exitShield.RaiseToTop();
     }
 
     private void OnPlayerPlaybackStarted()
@@ -2162,10 +2312,12 @@ public sealed partial class PocMainShell
 
             var req = _activePlaybackRequest ?? new StreamPlaybackRequest { Title = title };
             if (_streamPopup.IsOpen) _streamPopup.Close(notifyCaller: false);
-            // Keep window opaque black while preparing/switching episodes so TV launcher NEVER leaks through
-            // AND so OnPlayerPlaybackStarted performs a fresh false->true transparency transition on Samsung TV!
-            _playerOverlay.EnterPlayback(req, _currentStreams, _currentMeta, _currentEpisode, _nextEpisode, epWatched, state.Settings, state.WatchProgress, state.WatchedItems);
-            _dashboardContainer.Hide();
+
+            // Preserve the smooth 280ms fade-to-black over DetailView even on instant 0ms prefetched/cached starts!
+            bool curtainAlreadySolid = _playTransitionCurtain.Visibility && !_playTransitionFadingIn && _playTransitionCurtain.Opacity >= 0.96f;
+            float handoffOpacity = _playTransitionCurtain.Visibility ? Math.Clamp(_playTransitionCurtain.Opacity, 0.01f, 1.0f) : 0.01f;
+            bool shouldAnimateFadeToBlack = !curtainAlreadySolid && _dashboardContainer.Visibility;
+
             HidePlayTransitionCurtainImmediate();
             FocusManager.Instance.ClearFocus();
             if (_windowTransparent)
@@ -2173,8 +2325,37 @@ public sealed partial class PocMainShell
                 _window.SetTransparency(false);
                 _windowTransparent = false;
             }
-            _window.BackgroundColor = Color.Black;
-            _root.BackgroundColor = Color.Black;
+
+            if (shouldAnimateFadeToBlack)
+            {
+                // Keep _dashboardContainer visible behind _loadingOverlay while it smoothly fades 0 -> 1 over 280ms!
+                _playerOverlay.EnterPlayback(
+                    req, _currentStreams, _currentMeta, _currentEpisode, _nextEpisode,
+                    epWatched, state.Settings, state.WatchProgress, state.WatchedItems,
+                    animateFadeIn: true,
+                    initialFadeOpacity: handoffOpacity,
+                    onFadeToBlackCompleted: () =>
+                    {
+                        if (_player.IsInPlaybackMode)
+                        {
+                            _dashboardContainer.Hide();
+                            if (!_windowTransparent)
+                            {
+                                _window.BackgroundColor = Color.Black;
+                                _root.BackgroundColor = Color.Black;
+                            }
+                        }
+                    });
+            }
+            else
+            {
+                _playerOverlay.EnterPlayback(
+                    req, _currentStreams, _currentMeta, _currentEpisode, _nextEpisode,
+                    epWatched, state.Settings, state.WatchProgress, state.WatchedItems);
+                _dashboardContainer.Hide();
+                _window.BackgroundColor = Color.Black;
+                _root.BackgroundColor = Color.Black;
+            }
         }
         else
         {
@@ -2190,12 +2371,12 @@ public sealed partial class PocMainShell
             if (_windowTransparent)
             {
                 CancelExitShieldTimer();
-                _exitShield.Opacity = 1f;
+                _exitShield.Opacity = 0.78f;
                 _exitShield.Show();
                 _exitShield.RaiseToTop();
             }
 
-            // Restore opaque window & dashboard BEFORE hiding player overlay
+            // Restore opaque window & already-mounted dashboard BEFORE hiding player overlay
             _dashboardContainer.Opacity = 1f;
             _dashboardContainer.Show();
             RestoreWindowOpaqueImmediate();
@@ -2205,7 +2386,14 @@ public sealed partial class PocMainShell
             if (_activeScreen == ActiveScreen.Detail)
             {
                 SetOnlyVisible(_detailView);
-                BindDetailToCurrentMeta(preservePosition: true);
+                // Keep mounted DetailView alive in memory (0ms instant reveal, exact scroll & focused episode preserved!)
+                RefreshDetailProgressInPlaceOrRebind();
+                // Se o usuário avançou episódios durante a sessão (ex.: EP 5 -> 6 -> 7) e apertou Voltar,
+                // seleciona automaticamente o último episódio assistido (EP 7) na tela de detalhes!
+                if (_currentEpisode is { Season: > 0, Episode: > 0 })
+                {
+                    _detailView.SyncFocusToEpisode(_currentEpisode.Season, _currentEpisode.Episode);
+                }
             }
             else if (_activeScreen == ActiveScreen.PersonDetail)
             {
@@ -2225,23 +2413,42 @@ public sealed partial class PocMainShell
             }
 
             var target = GetActiveResumeFocusView(_activeScreen) ?? _nuvioTopPill;
-            FocusManager.Instance.SetCurrentFocusView(target);
+            if (_suppressDetailImmediateFocus)
+            {
+                // Adia 1 tick ao sair de um botão ativado por KeyDown (ex.: Fechar dos Recomendados)
+                // para evitar que o mesmo OK/Return acione acidentalmente o botão "Reproduzir" e reinicie o filme!
+                _suppressDetailImmediateFocus = false;
+                FocusManager.Instance.ClearFocus();
+                var deferredTarget = target;
+                UiThreadDispatcher.Post(() =>
+                {
+                    if (!_player.IsInPlaybackMode && deferredTarget is not null)
+                    {
+                        FocusManager.Instance.SetCurrentFocusView(deferredTarget);
+                    }
+                });
+            }
+            else
+            {
+                FocusManager.Instance.SetCurrentFocusView(target);
+            }
             SetStatusMessage("Playback encerrado.");
 
             if (shouldDismissShield)
             {
-                // Keep the solid opaque shield up briefly (~90ms) while Detail/Home renders its first frame
-                // and the Tizen Wayland compositor commits the opaque alpha buffer, then fade out smoothly.
+                // Immediate smooth 200ms crossfade revealing the mounted Detail/Home screen directly underneath
+                // (16ms single-frame settle for Wayland opaque buffer commit, zero black intermediate pause!)
                 CancelExitShieldTimer();
-                var timer = new global::Tizen.NUI.Timer(90u);
+                var timer = new global::Tizen.NUI.Timer(16u);
                 _exitShieldTimer = timer;
                 timer.Tick += (_, _) =>
                 {
                     if (ReferenceEquals(_exitShieldTimer, timer)) _exitShieldTimer = null;
-                    try { timer.Stop(); timer.Dispose(); } catch { }
+                    timer.Stop();
+                    UiThreadDispatcher.Post(() => { try { timer.Dispose(); } catch { } });
                     if (!_player.IsInPlaybackMode && _exitShield.Visibility)
                     {
-                        UiAnimationHelper.FadeOutAndHide(_exitShield, 120);
+                        UiAnimationHelper.FadeOutAndHide(_exitShield, 200);
                     }
                     return false;
                 };

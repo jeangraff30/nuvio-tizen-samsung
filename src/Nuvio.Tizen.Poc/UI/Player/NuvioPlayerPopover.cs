@@ -51,6 +51,8 @@ public sealed class NuvioPlayerPopover : View
     private readonly TextLabel _headerLabel;
     private readonly View _listViewport;
     private readonly View _listTrack;
+    private readonly View _topEdgeFade;
+    private readonly View _bottomEdgeFade;
     private readonly List<NuvioFocusableCard> _itemButtons = new();
     private readonly List<float> _itemTopY = new();
     private readonly List<float> _itemHeight = new();
@@ -63,8 +65,11 @@ public sealed class NuvioPlayerPopover : View
     private string _activeStreamKey = string.Empty;
     private string? _lastAutoSyncFeedback;
     private Animation? _scrollAnim;
+    private Animation? _cardAnim;
+    private float _anchorCenterX = 1686f;
+    private bool _isClosing;
 
-    public bool IsOpen => Visibility && _mode != PopoverMode.None;
+    public bool IsOpen => Visibility && _mode != PopoverMode.None && !_isClosing;
     public PopoverMode CurrentMode => _mode;
 
     public event Action? Closed;
@@ -115,9 +120,37 @@ public sealed class NuvioPlayerPopover : View
             BackgroundColor = Color.Transparent
         };
         _listViewport.Add(_listTrack);
+
+        // Soft top & bottom edge fade masks matching the deep blurred glass surface
+        var fadeSolid = NuvioThemeTokens.FromHex("#0F1013", 0.68f);
+        _topEdgeFade = PlayerVisualHelper.CreateVerticalGradient(
+            12f, 0f, CardWidth - 24f, 28f,
+            (0.0f, fadeSolid),
+            (1.0f, Color.Transparent));
+        _topEdgeFade.Hide();
+        _listViewport.Add(_topEdgeFade);
+
+        _bottomEdgeFade = PlayerVisualHelper.CreateVerticalGradient(
+            12f, 312f, CardWidth - 24f, 28f,
+            (0.0f, Color.Transparent),
+            (1.0f, fadeSolid));
+        _bottomEdgeFade.Hide();
+        _listViewport.Add(_bottomEdgeFade);
+
         _card.Add(_listViewport);
 
         Hide();
+    }
+
+    private void PositionAnchorForButton(float anchorCenterX)
+    {
+        _anchorCenterX = anchorCenterX;
+        // Position card right above the circular trigger button while keeping generous screen margin
+        float cardX = Math.Clamp(anchorCenterX - CardWidth * 0.72f, 48f, NuvioThemeTokens.ViewportWidth - CardWidth - 48f);
+        float pivotX = Math.Clamp((anchorCenterX - cardX) / CardWidth, 0.16f, 0.92f);
+        _card.PositionX = cardX;
+        _card.PivotPoint = new Position(pivotX, 1.0f, 0f);
+        _card.PositionUsesPivotPoint = false;
     }
 
     public void BindContext(
@@ -134,28 +167,32 @@ public sealed class NuvioPlayerPopover : View
         _subStyle = subStyle;
     }
 
-    public void OpenSubtitles()
+    public void OpenSubtitles(float anchorCenterX = 1686f)
     {
+        PositionAnchorForButton(anchorCenterX);
         _mode = PopoverMode.SubtitlesRoot;
-        RebuildCurrentMode();
+        RebuildCurrentMode(animateOpen: true);
     }
 
-    public void OpenAudio()
+    public void OpenAudio(float anchorCenterX = 1752f)
     {
+        PositionAnchorForButton(anchorCenterX);
         _mode = PopoverMode.Audio;
-        RebuildCurrentMode();
+        RebuildCurrentMode(animateOpen: true);
     }
 
-    public void OpenSources()
+    public void OpenSources(float anchorCenterX = 1818f)
     {
+        PositionAnchorForButton(anchorCenterX);
         _mode = PopoverMode.Sources;
-        RebuildCurrentMode();
+        RebuildCurrentMode(animateOpen: true);
     }
 
-    public void OpenVideoOptions()
+    public void OpenVideoOptions(float anchorCenterX = 1620f)
     {
+        PositionAnchorForButton(anchorCenterX);
         _mode = PopoverMode.VideoOptions;
-        RebuildCurrentMode();
+        RebuildCurrentMode(animateOpen: true);
     }
 
     public bool HandleBack()
@@ -164,29 +201,85 @@ public sealed class NuvioPlayerPopover : View
         if (_mode is PopoverMode.SubtitlesLanguage or PopoverMode.SubtitlesStyle)
         {
             _mode = PopoverMode.SubtitlesRoot;
-            RebuildCurrentMode();
+            RebuildCurrentMode(animateOpen: false);
             return true;
         }
         if (_mode is PopoverMode.VideoSpeed or PopoverMode.VideoAspect)
         {
             _mode = PopoverMode.VideoOptions;
-            RebuildCurrentMode();
+            RebuildCurrentMode(animateOpen: false);
             return true;
         }
-        Close(notifyCaller: true);
+        Close(notifyCaller: true, immediate: false);
         return true;
     }
 
-    public void Close(bool notifyCaller = true)
+    public void Close(bool notifyCaller = true, bool immediate = false)
     {
         if (!Visibility && _mode == PopoverMode.None) return;
         foreach (var b in _itemButtons) b.Focusable = false;
         _mode = PopoverMode.None;
-        Hide();
+
+        if (immediate || !Visibility)
+        {
+            StopCardAnim();
+            _isClosing = false;
+            _card.Opacity = 1f;
+            _card.Scale = new Vector3(1f, 1f, 1f);
+            Hide();
+            if (notifyCaller) Closed?.Invoke();
+            return;
+        }
+
+        if (_isClosing) return;
+        _isClosing = true;
+        // Return focus immediately to the trigger button while the card smoothly shrinks & fades down toward it
         if (notifyCaller) Closed?.Invoke();
+
+        try
+        {
+            StopCardAnim();
+            var anim = new Animation(165)
+            {
+                DefaultAlphaFunction = UiAnimationHelper.SmoothDecelCurve()
+            };
+            anim.AnimateTo(_card, "Opacity", 0.0f);
+            anim.AnimateTo(_card, "Scale", new Vector3(0.85f, 0.85f, 1f));
+            _cardAnim = anim;
+            anim.Finished += (_, _) =>
+            {
+                if (ReferenceEquals(_cardAnim, anim)) _cardAnim = null;
+                try { anim.Dispose(); } catch { }
+                if (_isClosing)
+                {
+                    _isClosing = false;
+                    Hide();
+                    _card.Opacity = 1f;
+                    _card.Scale = new Vector3(1f, 1f, 1f);
+                }
+            };
+            anim.Play();
+        }
+        catch
+        {
+            _isClosing = false;
+            Hide();
+            _card.Opacity = 1f;
+            _card.Scale = new Vector3(1f, 1f, 1f);
+        }
     }
 
-    private void RebuildCurrentMode()
+    private void StopCardAnim()
+    {
+        var a = _cardAnim;
+        _cardAnim = null;
+        if (a is not null)
+        {
+            try { a.Stop(); a.Dispose(); } catch { }
+        }
+    }
+
+    private void RebuildCurrentMode(bool animateOpen = false)
     {
         var entries = new List<PopoverEntry>();
         switch (_mode)
@@ -225,7 +318,7 @@ public sealed class NuvioPlayerPopover : View
                 break;
         }
 
-        RenderEntries(entries);
+        RenderEntries(entries, animateOpen);
     }
 
     private void BuildSubtitlesRootEntries(List<PopoverEntry> entries)
@@ -729,8 +822,10 @@ public sealed class NuvioPlayerPopover : View
         }
     }
 
-    private void RenderEntries(List<PopoverEntry> entries)
+    private void RenderEntries(List<PopoverEntry> entries, bool animateOpen)
     {
+        StopCardAnim();
+        _isClosing = false;
         ClearItems();
 
         float y = 10f;
@@ -769,6 +864,9 @@ public sealed class NuvioPlayerPopover : View
         _listTrack.SizeHeight = contentH;
         _listTrack.PositionY = 0f;
         _listViewport.SizeHeight = viewportH;
+        _bottomEdgeFade.PositionY = Math.Max(0f, viewportH - 28f);
+        _topEdgeFade.RaiseToTop();
+        _bottomEdgeFade.RaiseToTop();
         _card.SizeHeight = cardH;
         _card.PositionY = Math.Max(48f, CardBottomY - cardH);
 
@@ -782,20 +880,58 @@ public sealed class NuvioPlayerPopover : View
             b.RightFocusableView = b;
         }
 
+        bool wasHidden = !Visibility;
         Show();
-        UiAnimationHelper.ScaleFadeIn(_card, 160);
+        if (animateOpen || wasHidden)
+        {
+            // Anchored scale-up + fade-in (scale: 0.82 -> 1, opacity: 0 -> 1, 200ms cubic-bezier(0.22, 1, 0.36, 1))
+            try
+            {
+                _card.Opacity = 0.02f;
+                _card.Scale = new Vector3(0.82f, 0.82f, 1f);
+                var anim = new Animation(200)
+                {
+                    DefaultAlphaFunction = UiAnimationHelper.SmoothDecelCurve()
+                };
+                anim.AnimateTo(_card, "Opacity", 1.0f);
+                anim.AnimateTo(_card, "Scale", new Vector3(1f, 1f, 1f));
+                _cardAnim = anim;
+                anim.Finished += (_, _) =>
+                {
+                    if (ReferenceEquals(_cardAnim, anim)) _cardAnim = null;
+                    try { anim.Dispose(); } catch { }
+                };
+                anim.Play();
+            }
+            catch
+            {
+                _card.Opacity = 1f;
+                _card.Scale = new Vector3(1f, 1f, 1f);
+            }
+        }
+        else
+        {
+            _card.Opacity = 1f;
+            _card.Scale = new Vector3(1f, 1f, 1f);
+            UiAnimationHelper.FadeIn(_listTrack, 150);
+        }
+
         if (_itemButtons.Count > 0)
         {
             int focusIdx = Math.Clamp(initialFocusIdx, 0, _itemButtons.Count - 1);
-            EnsureIndexVisible(focusIdx, viewportH);
+            EnsureIndexVisible(focusIdx, viewportH, animate: false);
             FocusManager.Instance.SetCurrentFocusView(_itemButtons[focusIdx]);
+        }
+        else
+        {
+            UpdateScrollEdgeFades(0f, contentH, viewportH);
         }
     }
 
     private NuvioFocusableCard CreateRowButton(PopoverEntry e, float y, float h, int idx, int totalCount)
     {
-        // Concentric inset (14px) matching outer circular glass radius 46px (inner pill radius 29–34px + 14px) without clipping
-        float w = CardWidth - 28f;
+        // Concentric inset (16px) so focusedScale 1.03x NEVER clips the semicircular pill edges!
+        float w = CardWidth - 32f;
         var card = new NuvioFocusableCard(
             width: w,
             height: h,
@@ -803,10 +939,12 @@ public sealed class NuvioPlayerPopover : View
             focusedBackground: Color.White,
             focusRingColor: Color.Transparent,
             cornerRadius: h / 2f,
-            focusedScale: 1.015f,
-            borderless: true)
+            focusedScale: 1.03f,
+            borderless: true,
+            animateBackgroundFill: true,
+            focusAnimDurationMs: 150)
         {
-            Position = new Position(14f, y)
+            Position = new Position(16f, y)
         };
 
         TextLabel? checkLbl = null;
@@ -940,31 +1078,34 @@ public sealed class NuvioPlayerPopover : View
         return card;
     }
 
-    private void EnsureIndexVisible(int idx, float viewportH)
+    private void EnsureIndexVisible(int idx, float viewportH, bool animate = true)
     {
         if (idx < 0 || idx >= _itemTopY.Count) return;
         float contentH = _listTrack.SizeHeight;
         if (contentH <= viewportH + 1f)
         {
             _listTrack.PositionY = 0f;
+            UpdateScrollEdgeFades(0f, contentH, viewportH);
             return;
         }
 
-        float top = _itemTopY[idx];
-        float bottom = top + _itemHeight[idx];
+        float itemCenter = _itemTopY[idx] + _itemHeight[idx] * 0.5f;
+        float maxOffset = Math.Max(0f, contentH - viewportH);
+        float nextOffset = Math.Clamp(itemCenter - viewportH * 0.5f, 0f, maxOffset);
         float curOffset = -_listTrack.PositionY;
-        float nextOffset = curOffset;
+        UpdateScrollEdgeFades(nextOffset, contentH, viewportH);
 
-        if (top < curOffset + 12f) nextOffset = Math.Max(0f, top - 12f);
-        else if (bottom > curOffset + viewportH - 12f) nextOffset = Math.Min(contentH - viewportH, bottom - viewportH + 12f);
-
-        if (Math.Abs(nextOffset - curOffset) < 1f) return;
+        if (!animate || Math.Abs(nextOffset - curOffset) < 1f)
+        {
+            _listTrack.PositionY = -nextOffset;
+            return;
+        }
 
         try
         {
             _scrollAnim?.Stop();
             _scrollAnim?.Dispose();
-            var anim = new Animation(140) { DefaultAlphaFunction = new AlphaFunction(AlphaFunction.BuiltinFunctions.EaseOutSine) };
+            var anim = new Animation(160) { DefaultAlphaFunction = UiAnimationHelper.SmoothDecelCurve() };
             anim.AnimateTo(_listTrack, "PositionY", -nextOffset);
             _scrollAnim = anim;
             anim.Finished += (_, _) =>
@@ -978,6 +1119,21 @@ public sealed class NuvioPlayerPopover : View
         {
             _listTrack.PositionY = -nextOffset;
         }
+    }
+
+    private void UpdateScrollEdgeFades(float offset, float contentH, float viewportH)
+    {
+        if (contentH <= viewportH + 1f)
+        {
+            _topEdgeFade.Hide();
+            _bottomEdgeFade.Hide();
+            return;
+        }
+        if (offset > 6f) _topEdgeFade.Show();
+        else _topEdgeFade.Hide();
+
+        if (offset < contentH - viewportH - 6f) _bottomEdgeFade.Show();
+        else _bottomEdgeFade.Hide();
     }
 
     private void ClearItems()

@@ -27,6 +27,8 @@ public sealed class PlayerPostPlayRecsOverlay : View
 
     private CatalogItem? _focusedItem;
     private string _lastBgUrl = string.Empty;
+    private global::Tizen.NUI.Timer? _idleReturnTimer;
+    private const uint IdleAutoReturnMs = 60_000u;
 
     public event Action<CatalogItem>? PlayRecommendationRequested;
     public event Action<CatalogItem>? OpenDetailRequested;
@@ -117,10 +119,12 @@ public sealed class PlayerPostPlayRecsOverlay : View
             leadingIconFile: "ic_nuvio_play.svg",
             out _,
             out _);
+        _playBtn.FocusGained += (_, _) => ResetIdleTimer();
         _playBtn.Activated += (_, _) =>
         {
             if (_focusedItem is not null)
             {
+                StopIdleTimer();
                 Hide();
                 PlayRecommendationRequested?.Invoke(_focusedItem);
             }
@@ -131,10 +135,12 @@ public sealed class PlayerPostPlayRecsOverlay : View
         {
             if (_focusedItem is not null)
             {
+                StopIdleTimer();
                 Hide();
                 OpenDetailRequested?.Invoke(_focusedItem);
             }
         });
+        _detailBtn.FocusGained += (_, _) => ResetIdleTimer();
         Add(_detailBtn);
 
         _closeBtn = NuvioUiComponents.CreateCircularIconButton(
@@ -143,8 +149,10 @@ public sealed class PlayerPostPlayRecsOverlay : View
             out _,
             diameter: 58f,
             iconSize: 24f);
+        _closeBtn.FocusGained += (_, _) => ResetIdleTimer();
         _closeBtn.Activated += (_, _) =>
         {
+            StopIdleTimer();
             Hide();
             CloseRequested?.Invoke();
         };
@@ -259,9 +267,14 @@ public sealed class PlayerPostPlayRecsOverlay : View
             });
 
             var captured = item;
-            card.FocusGained += (_, _) => HighlightItem(captured, animate: true);
+            card.FocusGained += (_, _) =>
+            {
+                ResetIdleTimer();
+                HighlightItem(captured, animate: true);
+            };
             card.Activated += (_, _) =>
             {
+                StopIdleTimer();
                 Hide();
                 PlayRecommendationRequested?.Invoke(captured);
             };
@@ -288,6 +301,49 @@ public sealed class PlayerPostPlayRecsOverlay : View
         HighlightItem(items[0], animate: false);
         UiAnimationHelper.FadeIn(this, 260);
         FocusManager.Instance.SetCurrentFocusView(_playBtn);
+        StartIdleTimer();
+    }
+
+    public void CloseImmediate()
+    {
+        StopIdleTimer();
+        if (Visibility) Hide();
+    }
+
+    private void StartIdleTimer()
+    {
+        StopIdleTimer();
+        var timer = new global::Tizen.NUI.Timer(IdleAutoReturnMs);
+        _idleReturnTimer = timer;
+        timer.Tick += (_, _) =>
+        {
+            if (!ReferenceEquals(_idleReturnTimer, timer)) return false;
+            StopIdleTimer();
+            if (Visibility)
+            {
+                Hide();
+                CloseRequested?.Invoke();
+            }
+            return false;
+        };
+        timer.Start();
+    }
+
+    private void ResetIdleTimer()
+    {
+        if (!Visibility) return;
+        StartIdleTimer();
+    }
+
+    private void StopIdleTimer()
+    {
+        var t = _idleReturnTimer;
+        _idleReturnTimer = null;
+        if (t is not null)
+        {
+            try { t.Stop(); } catch { }
+            UiThreadDispatcher.Post(() => { try { t.Dispose(); } catch { } });
+        }
     }
 
     private void HighlightItem(CatalogItem item, bool animate)
