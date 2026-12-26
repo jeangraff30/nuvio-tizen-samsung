@@ -31,6 +31,10 @@ public sealed class NuvioStreamPopupOverlay : View
     private IReadOnlyList<AddonStreamItem> _allStreams = Array.Empty<AddonStreamItem>();
     private IReadOnlyList<StremioAddonClient.AddonStreamFetchStatus> _addonStatuses = Array.Empty<StremioAddonClient.AddonStreamFetchStatus>();
     private IReadOnlySet<string> _failedStreamKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    private RememberedStreamSource? _rememberedSource;
+    private string? _preferredAudioLang;
+    private string? _appLanguage;
+    private string? _expectedTitle;
     private int? _targetSeason;
     private int? _targetEpisode;
     private string _activeFilter = "all";
@@ -234,6 +238,18 @@ public sealed class NuvioStreamPopupOverlay : View
         _failedStreamKeys = failedKeys;
     }
 
+    public void SetRememberedSource(RememberedStreamSource? remembered)
+    {
+        _rememberedSource = remembered;
+    }
+
+    public void SetRankingContext(string? preferredAudioLang, string? appLanguage, string? expectedTitle)
+    {
+        _preferredAudioLang = preferredAudioLang;
+        _appLanguage = appLanguage;
+        _expectedTitle = expectedTitle;
+    }
+
     public void SetResolvingStatus(string status)
     {
         _statusFooterLabel.Text = status;
@@ -305,14 +321,18 @@ public sealed class NuvioStreamPopupOverlay : View
         }
 
         int safeCount = _allStreams.Count(s => s.Compatibility.IsSafe);
-        int ptCount = _allStreams.Count(s => StreamEpisodeMatcher.EvaluateDisplayBadges(s, IsStreamMarkedFailed(s)).IsPortugueseOrDub);
-        int cachedCount = _allStreams.Count(s => StreamEpisodeMatcher.EvaluateDisplayBadges(s, IsStreamMarkedFailed(s)).IsCachedOrInstant);
+        var prefCode = StreamEpisodeMatcher.NormalizePreferredLangPrefix(_preferredAudioLang, _appLanguage);
+        bool showPrefLangStat = prefCode is not ("orig" or "en");
+        int prefLangCount = showPrefLangStat
+            ? _allStreams.Count(s => StreamEpisodeMatcher.EvaluateLanguageTier(s, _preferredAudioLang, _appLanguage, _expectedTitle) == 0)
+            : 0;
+        int cachedCount = _allStreams.Count(s => StreamEpisodeMatcher.EvaluateDisplayBadges(s, IsStreamMarkedFailed(s), _preferredAudioLang, _appLanguage, _expectedTitle).IsCachedOrInstant);
 
         var parts = new List<string>
         {
             $"{_allStreams.Count} fontes ({cachedCount} prontas · {safeCount} TV OK)"
         };
-        if (ptCount > 0) parts.Add($"{ptCount} PT/Dub");
+        if (prefLangCount > 0) parts.Add($"{prefLangCount} {prefCode.ToUpperInvariant()}");
         if (_targetEpisode is > 0)
         {
             int exactCount = _allStreams.Count(s => StreamEpisodeMatcher.EvaluateStream(s, _targetSeason, _targetEpisode).Kind == EpisodeMatchKind.Match);
@@ -333,13 +353,18 @@ public sealed class NuvioStreamPopupOverlay : View
             ("all", $"Todas ({_allStreams.Count})")
         };
 
-        int countPt = _allStreams.Count(s => StreamEpisodeMatcher.EvaluateDisplayBadges(s, IsStreamMarkedFailed(s)).IsPortugueseOrDub);
-        if (countPt > 0 && countPt < _allStreams.Count)
+        var prefCode = StreamEpisodeMatcher.NormalizePreferredLangPrefix(_preferredAudioLang, _appLanguage);
+        if (prefCode is not ("orig" or "en"))
         {
-            filters.Add(("pt_dub", $"PT / Dub ({countPt})"));
+            int countPref = _allStreams.Count(s => StreamEpisodeMatcher.EvaluateLanguageTier(s, _preferredAudioLang, _appLanguage, _expectedTitle) == 0);
+            if (countPref > 0 && countPref < _allStreams.Count)
+            {
+                string prefPillLabel = prefCode == "pt" ? $"PT / Dub ({countPref})" : $"{prefCode.ToUpperInvariant()} ({countPref})";
+                filters.Add(("pref_lang", prefPillLabel));
+            }
         }
 
-        int countCached = _allStreams.Count(s => StreamEpisodeMatcher.EvaluateDisplayBadges(s, IsStreamMarkedFailed(s)).IsCachedOrInstant);
+        int countCached = _allStreams.Count(s => StreamEpisodeMatcher.EvaluateDisplayBadges(s, IsStreamMarkedFailed(s), _preferredAudioLang, _appLanguage, _expectedTitle).IsCachedOrInstant);
         if (countCached > 0 && countCached < _allStreams.Count)
         {
             filters.Add(("cached", $"Em Cache ({countCached})"));
@@ -491,8 +516,8 @@ public sealed class NuvioStreamPopupOverlay : View
     private (View Holder, NuvioFocusableCard Card) CreateNuvioStreamRow(AddonStreamItem stream, bool isBestPick, StreamEpisodeEvaluation epEval)
     {
         bool isFailed = IsStreamMarkedFailed(stream);
-        var badges = StreamEpisodeMatcher.EvaluateDisplayBadges(stream, isFailed);
-        var parsed = StreamMetadataParser.Parse(stream, isFailed);
+        var badges = StreamEpisodeMatcher.EvaluateDisplayBadges(stream, isFailed, _preferredAudioLang, _appLanguage, _expectedTitle);
+        var parsed = StreamMetadataParser.Parse(stream, isFailed, _expectedTitle, _preferredAudioLang, _appLanguage);
         bool isMismatch = epEval.Kind == EpisodeMatchKind.Mismatch;
         bool isAlertRow = isMismatch || isFailed;
 
@@ -522,12 +547,15 @@ public sealed class NuvioStreamPopupOverlay : View
 
         var focusInverters = new List<Action<bool>>();
 
-        // ── Linha 1: Nome limpo da mídia / release + selo de melhor escolha / alerta + tamanho & status minimalista ──
+        // ── Linha 1: Nome limpo da mídia / release + selo de melhor escolha / grupo lembrado / alerta + tamanho & status ──
+        var rememberedMatch = StreamRankingEngine.EvaluateRememberedMatch(stream, parsed, _rememberedSource);
         var titlePrefix = isFailed
             ? "FALHOU  ·  "
-            : (isBestPick && !isAlertRow
-                ? "★  "
-                : (isMismatch && _targetEpisode is > 0 ? $"OUTRO EP (pedido E{_targetEpisode.Value:00})  ·  " : string.Empty));
+            : (isMismatch && _targetEpisode is > 0
+                ? $"OUTRO EP (pedido E{_targetEpisode.Value:00})  ·  "
+                : (rememberedMatch >= StreamRankingEngine.RememberedMatchTier.ReleaseGroup && !isAlertRow
+                    ? (!string.IsNullOrWhiteSpace(parsed.ReleaseGroup) ? $"★ {parsed.ReleaseGroup}  ·  " : "★ Última fonte  ·  ")
+                    : (isBestPick && !isAlertRow ? "★  " : string.Empty)));
         var primaryLine = $"{titlePrefix}{parsed.CleanName}";
 
         var primaryLbl = new TextLabel
@@ -737,13 +765,14 @@ public sealed class NuvioStreamPopupOverlay : View
     private List<AddonStreamItem> FilterStreams(IReadOnlyList<AddonStreamItem> streams, string filter)
     {
         if (string.Equals(filter, "all", StringComparison.OrdinalIgnoreCase)) return streams.ToList();
-        if (string.Equals(filter, "pt_dub", StringComparison.OrdinalIgnoreCase))
+        if (string.Equals(filter, "pref_lang", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(filter, "pt_dub", StringComparison.OrdinalIgnoreCase))
         {
-            return streams.Where(s => StreamEpisodeMatcher.EvaluateDisplayBadges(s, IsStreamMarkedFailed(s)).IsPortugueseOrDub).ToList();
+            return streams.Where(s => StreamEpisodeMatcher.EvaluateLanguageTier(s, _preferredAudioLang, _appLanguage, _expectedTitle) == 0).ToList();
         }
         if (string.Equals(filter, "cached", StringComparison.OrdinalIgnoreCase))
         {
-            return streams.Where(s => StreamEpisodeMatcher.EvaluateDisplayBadges(s, IsStreamMarkedFailed(s)).IsCachedOrInstant).ToList();
+            return streams.Where(s => StreamEpisodeMatcher.EvaluateDisplayBadges(s, IsStreamMarkedFailed(s), _preferredAudioLang, _appLanguage, _expectedTitle).IsCachedOrInstant).ToList();
         }
         if (string.Equals(filter, "ep_exact", StringComparison.OrdinalIgnoreCase) && _targetEpisode is > 0)
         {

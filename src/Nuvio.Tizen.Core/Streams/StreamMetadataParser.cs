@@ -41,7 +41,7 @@ public static class StreamMetadataParser
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     private static readonly Regex ReleaseGroupBracketRegex = new(
-        @"^\s*\[(?<grp>[A-Za-z0-9][A-Za-z0-9._\s-]{1,22})\]",
+        @"(?:^|[\r\n])\s*[\[\(](?<grp>[A-Za-z0-9][A-Za-z0-9._\s-]{1,22})[\]\)]",
         RegexOptions.Compiled);
 
     private static readonly Regex VideoExtTrimRegex = new(
@@ -50,6 +50,10 @@ public static class StreamMetadataParser
 
     private static readonly Regex ReleaseGroupDashRegex = new(
         @"-(?<grp>[A-Za-z0-9][A-Za-z0-9_]{1,22})(?:\s*[\[\(].*)?$",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex ReleaseGroupExplicitLabelRegex = new(
+        @"(?:⚙️|🏷️|\b(?:group|grupo|fansub|release(?:d)?\s*by|encoder)\s*[:\-]\s*)(?<grp>[A-Za-z0-9][A-Za-z0-9._-]{1,22})\b",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     private static readonly Regex Resolution2160Regex = new(@"(?:^|[^a-z0-9])(2160p?|4k|uhd)(?:[^a-z0-9]|$)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
@@ -113,7 +117,12 @@ public static class StreamMetadataParser
         "264", "265", "X264", "X265", "H264", "H265", "HEVC", "AVC", "AV1", "WEB", "HDR", "SDR", "DV"
     };
 
-    public static ParsedStreamMetadata Parse(AddonStreamItem stream, bool markedFailed = false)
+    public static ParsedStreamMetadata Parse(
+        AddonStreamItem stream,
+        bool markedFailed = false,
+        string? expectedTitle = null,
+        string? preferredAudioLang = null,
+        string? appLanguage = null)
     {
         var rawFilename = StreamEpisodeMatcher.ExtractBestFilename(stream);
         var fullText = string.Join("\n", new[]
@@ -125,7 +134,7 @@ public static class StreamMetadataParser
             stream.ClientResolveFilename
         }.Where(s => !string.IsNullOrWhiteSpace(s)));
 
-        var badges = StreamEpisodeMatcher.EvaluateDisplayBadges(stream, markedFailed);
+        var detectedLangs = StreamEpisodeMatcher.ExtractDetectedLanguages(stream, expectedTitle);
 
         var resolution = DetectResolution(fullText);
         var quality = DetectQuality(fullText);
@@ -148,7 +157,7 @@ public static class StreamMetadataParser
         bool hasSdh = SdhRegex.IsMatch(fullText);
         bool hasSubs = stream.Subtitles.Count > 0 || CcRegex.IsMatch(fullText);
 
-        var languageTag = ResolveCleanLanguageTag(badges);
+        var languageTag = detectedLangs.FormatDisplayTag();
         var cleanName = BuildCleanDisplayName(stream, rawFilename);
 
         return new ParsedStreamMetadata(
@@ -325,46 +334,51 @@ public static class StreamMetadataParser
 
     private static string? ExtractReleaseGroup(string? filename, string? title, string? description)
     {
-        var candidate = !string.IsNullOrWhiteSpace(filename)
-            ? filename!
-            : FirstNonEmptyLine(title, description);
-        if (string.IsNullOrWhiteSpace(candidate)) return null;
+        var candidates = new List<string>();
+        if (!string.IsNullOrWhiteSpace(filename)) candidates.Add(filename!.Trim());
+        var firstTitle = FirstNonEmptyLine(title);
+        if (!string.IsNullOrWhiteSpace(firstTitle)) candidates.Add(firstTitle);
+        var firstDesc = FirstNonEmptyLine(description);
+        if (!string.IsNullOrWhiteSpace(firstDesc)) candidates.Add(firstDesc);
 
-        // 1. Anime fansub prefix: "[SubsPlease] Title - 07 (1080p).mkv"
-        var bm = ReleaseGroupBracketRegex.Match(candidate);
-        if (bm.Success)
+        foreach (var candidate in candidates)
         {
-            var g = bm.Groups["grp"].Value.Trim();
-            if (!InvalidGroupTokens.Contains(g) && !g.All(char.IsDigit))
+            // 1. Anime fansub prefix: "[SubsPlease] Title - 07 (1080p).mkv" or "[WF] ..."
+            var bm = ReleaseGroupBracketRegex.Match(candidate);
+            if (bm.Success)
             {
-                return g;
+                var g = bm.Groups["grp"].Value.Trim();
+                if (g.Length >= 2 && !InvalidGroupTokens.Contains(g) && !g.All(char.IsDigit))
+                {
+                    return g;
+                }
+            }
+
+            // 2. Scene / P2P trailing "-GROUP.mkv" (e.g. "Show.S01E05.1080p.WEB-DL.DDP5.1-WF.mkv")
+            var trimmedForDash = VideoExtTrimRegex.Replace(candidate.Trim(), string.Empty).Trim();
+            var dm = ReleaseGroupDashRegex.Match(trimmedForDash);
+            if (dm.Success)
+            {
+                var g = dm.Groups["grp"].Value.Trim('.');
+                if (g.Length >= 2 && !InvalidGroupTokens.Contains(g) && !g.All(char.IsDigit))
+                {
+                    return g;
+                }
             }
         }
 
-        // 2. Scene / P2P trailing "-GROUP.mkv"
-        var trimmedForDash = VideoExtTrimRegex.Replace(candidate.Trim(), string.Empty).Trim();
-        var dm = ReleaseGroupDashRegex.Match(trimmedForDash);
-        if (dm.Success)
+        // 3. Explicit label inside title/description ("Grupo: WF", "⚙️ WF")
+        var combined = $"{title}\n{description}";
+        var lm = ReleaseGroupExplicitLabelRegex.Match(combined);
+        if (lm.Success)
         {
-            var g = dm.Groups["grp"].Value.Trim('.');
+            var g = lm.Groups["grp"].Value.Trim();
             if (g.Length >= 2 && !InvalidGroupTokens.Contains(g) && !g.All(char.IsDigit))
             {
                 return g;
             }
         }
 
-        return null;
-    }
-
-    private static string? ResolveCleanLanguageTag(StreamEpisodeMatcher.StreamDisplayBadges badges)
-    {
-        if (string.IsNullOrWhiteSpace(badges.LanguageLabel)) return null;
-        if (badges.LanguageLabel.Contains("Dual/Dub", StringComparison.OrdinalIgnoreCase)) return "PT-BR · DUAL";
-        if (badges.LanguageLabel.Contains("Dublado", StringComparison.OrdinalIgnoreCase)) return "PT-BR";
-        if (badges.LanguageLabel.Contains("Dual", StringComparison.OrdinalIgnoreCase)) return "DUAL";
-        if (badges.LanguageLabel.Contains("Legendado", StringComparison.OrdinalIgnoreCase)) return "LEG";
-        if (badges.LanguageLabel.Contains("EN", StringComparison.OrdinalIgnoreCase)) return "EN";
-        if (badges.IsForeignOnly) return "ESTRANG.";
         return null;
     }
 

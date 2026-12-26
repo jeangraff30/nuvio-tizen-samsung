@@ -60,4 +60,240 @@ public sealed class StreamMetadataParserTests
         Assert.Equal(2_450_000_000L, parsed.FileSizeBytes);
         Assert.Contains("Apotecaria", parsed.CleanName);
     }
+
+    [Fact]
+    public void RankStreams_PrefersRememberedReleaseGroupAcrossEpisodesAndRestarts()
+    {
+        var ep5Chosen = new AddonStreamItem
+        {
+            AddonName = "Torrentio",
+            Name = "[RD+] Torrentio 1080p",
+            Title = "[WF] Blue.Box.S01E05.1080p.WEB-DL.PT-BR.mkv\n👤 35 💾 1.4 GB",
+            Url = "https://rd.local/ep05"
+        };
+
+        var remembered = StreamRankingEngine.CaptureRememberedSource("tt30093910", ep5Chosen);
+        Assert.Equal("WF", remembered.ReleaseGroup);
+
+        var ep6Other4k = new AddonStreamItem
+        {
+            AddonName = "Comet",
+            Name = "[RD+] Comet 4K",
+            Title = "Blue.Box.S01E06.2160p.WEB-DL.DDP5.1-SubsPlease.mkv\n👤 200 💾 4.2 GB",
+            Url = "https://rd.local/ep06-other"
+        };
+        var ep6SameGroupWf = new AddonStreamItem
+        {
+            AddonName = "Torrentio",
+            Name = "[RD+] Torrentio 1080p",
+            Title = "[WF] Blue.Box.S01E06.1080p.WEB-DL.PT-BR.mkv\n👤 40 💾 1.5 GB",
+            Url = "https://rd.local/ep06-wf"
+        };
+
+        var ep6 = new EpisodeItem { Id = "tt30093910:1:6", Season = 1, Episode = 6 };
+        var ranked = StreamRankingEngine.RankStreams(
+            new[] { ep6Other4k, ep6SameGroupWf },
+            ep6,
+            hasDebrid: true,
+            new AppUserSettings { PreferredAudioLanguage = "pt" },
+            remembered,
+            expectedTitle: "Blue Box");
+
+        Assert.Equal(2, ranked.Count);
+        Assert.Equal("https://rd.local/ep06-wf", ranked[0].Url);
+    }
+
+    [Fact]
+    public void RankStreams_PrioritizesCachedPreferredLanguageAndHighQualityOverUncachedOrCam()
+    {
+        var uncachedCam = new AddonStreamItem
+        {
+            AddonName = "AddonA",
+            Name = "⏳ 480p CAM",
+            Title = "Movie.2025.480p.CAM.PT-BR.mkv",
+            InfoHash = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        };
+        var english4k = new AddonStreamItem
+        {
+            AddonName = "Torrentio",
+            Name = "[RD+] 4K",
+            Title = "Movie.2025.2160p.WEB-DL.ENG.mkv",
+            Url = "https://rd.local/en4k"
+        };
+        var spanish4k = new AddonStreamItem
+        {
+            AddonName = "Torrentio",
+            Name = "[RD+] 4K",
+            Title = "Movie.2025.2160p.WEB-DL.ESP.LATINO.mkv",
+            Url = "https://rd.local/es4k"
+        };
+        var ptBr1080Cached = new AddonStreamItem
+        {
+            AddonName = "AddonB",
+            Name = "⚡ 1080p",
+            Title = "Movie.2025.1080p.WEB-DL.PT-BR.DUAL.5.1.mkv\n👤 80 💾 3.1 GB",
+            Url = "https://rd.local/pt1080"
+        };
+        var ptBr4kCached = new AddonStreamItem
+        {
+            AddonName = "Torrentio",
+            Name = "[RD+] 4K",
+            Title = "Movie.2025.2160p.WEB-DL.DDP5.1.Atmos.PT-BR.DUAL.mkv\n👤 110 💾 12.4 GB",
+            Url = "https://rd.local/pt4k"
+        };
+
+        var rankedPt = StreamRankingEngine.RankStreams(
+            new[] { uncachedCam, english4k, spanish4k, ptBr1080Cached, ptBr4kCached },
+            episode: null,
+            hasDebrid: true,
+            new AppUserSettings { PreferredAudioLanguage = "pt" },
+            rememberedForSeries: null,
+            expectedTitle: "Movie");
+
+        Assert.Equal("https://rd.local/pt4k", rankedPt[0].Url);
+        Assert.Equal("https://rd.local/pt1080", rankedPt[1].Url);
+        Assert.Equal("https://rd.local/en4k", rankedPt[2].Url);
+
+        // Internacionalização: quando o usuário configura Espanhol ("es"), o mesmo motor prioriza ES sem bias regional!
+        var rankedEs = StreamRankingEngine.RankStreams(
+            new[] { uncachedCam, english4k, spanish4k, ptBr1080Cached, ptBr4kCached },
+            episode: null,
+            hasDebrid: true,
+            new AppUserSettings { PreferredAudioLanguage = "es" },
+            rememberedForSeries: null,
+            expectedTitle: "Movie");
+
+        Assert.Equal("https://rd.local/es4k", rankedEs[0].Url);
+    }
+
+    [Fact]
+    public void RankStreams_NeverPromotes4kEnglishHindiAbovePtOrCleanEnglish_AndShowsAccurateEnHiTag()
+    {
+        var engHindi4k = new AddonStreamItem
+        {
+            AddonName = "MediaFusion",
+            Name = "⚡ 4K",
+            Title = "Dune.Part.Two.2024.2160p.WEB-DL.DDP5.1.Atmos.H.265-GRP.mkv\n👤 95 💾 14.8 GB\n🌐 English + Hindi",
+            Url = "https://rd.local/en-hi-4k"
+        };
+        var engHindiIso4k = new AddonStreamItem
+        {
+            AddonName = "Comet",
+            Name = "⚡ 4K",
+            Title = "Dune.Part.Two.2024.2160p.WEB-DL.DDP5.1.H.265-GRP.mkv\n🔊 DDP 5.1 | 🌐 EN, HI",
+            Url = "https://rd.local/en-hi-iso-4k"
+        };
+        var cleanEnglish1080 = new AddonStreamItem
+        {
+            AddonName = "Torrentio",
+            Name = "[RD+] 1080p",
+            Title = "Dune.Part.Two.2024.1080p.WEB-DL.DDP5.1.H.265-FLUX.mkv\n👤 60 💾 4.2 GB\n🇬🇧",
+            Url = "https://rd.local/en-1080"
+        };
+        var ptBr1080Debrid = new AddonStreamItem
+        {
+            AddonName = "Torrentio",
+            Name = "1080p",
+            Title = "Dune.Part.Two.2024.1080p.WEB-DL.DDP5.1.mkv\n👤 40 💾 3.9 GB\n🌐 PT / EN",
+            InfoHash = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        };
+
+        // Badge precisa expor EN · HI em vez de esconder o Hindi como apenas "EN"
+        var parsedEngHi = StreamMetadataParser.Parse(engHindi4k, expectedTitle: "Dune: Part Two");
+        var parsedEngHiIso = StreamMetadataParser.Parse(engHindiIso4k, expectedTitle: "Dune: Part Two");
+        Assert.Equal("EN · HI", parsedEngHi.LanguageTag);
+        Assert.Equal("EN · HI", parsedEngHiIso.LanguageTag);
+
+        // 1. Usuário com idioma PT (ou "device" com AppLanguage="pt-BR"): PT (mesmo infoHash Debrid 1080p) > EN limpo 1080p > EN+HI 4K
+        var rankedPt = StreamRankingEngine.RankStreams(
+            new[] { engHindi4k, engHindiIso4k, cleanEnglish1080, ptBr1080Debrid },
+            episode: null,
+            hasDebrid: true,
+            new AppUserSettings { PreferredAudioLanguage = "device", AppLanguage = "pt-BR" },
+            rememberedForSeries: null,
+            expectedTitle: "Dune: Part Two");
+
+        Assert.Equal("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", rankedPt[0].InfoHash);
+        Assert.Equal("https://rd.local/en-1080", rankedPt[1].Url);
+
+        // 2. Usuário com idioma EN ou Original: EN limpo 1080p vence 4K English+Hindi
+        var rankedEn = StreamRankingEngine.RankStreams(
+            new[] { engHindi4k, engHindiIso4k, cleanEnglish1080 },
+            episode: null,
+            hasDebrid: true,
+            new AppUserSettings { PreferredAudioLanguage = "en" },
+            rememberedForSeries: null,
+            expectedTitle: "Dune: Part Two");
+        Assert.Equal("https://rd.local/en-1080", rankedEn[0].Url);
+
+        var rankedOrig = StreamRankingEngine.RankStreams(
+            new[] { engHindi4k, engHindiIso4k, cleanEnglish1080 },
+            episode: null,
+            hasDebrid: true,
+            new AppUserSettings { PreferredAudioLanguage = "orig" },
+            rememberedForSeries: null,
+            expectedTitle: "Dune: Part Two");
+        Assert.Equal("https://rd.local/en-1080", rankedOrig[0].Url);
+
+        // 3. Simetria internacional: usuário com idioma Hindi ("hi") recebe EN+HI em 1º!
+        var rankedHi = StreamRankingEngine.RankStreams(
+            new[] { cleanEnglish1080, engHindi4k },
+            episode: null,
+            hasDebrid: true,
+            new AppUserSettings { PreferredAudioLanguage = "hi" },
+            rememberedForSeries: null,
+            expectedTitle: "Dune: Part Two");
+        Assert.Equal("https://rd.local/en-hi-4k", rankedHi[0].Url);
+    }
+
+    [Fact]
+    public void LanguageDetection_IgnoresTitleWordsAndPartNumbers_AndQualityPenalizesYtsAndUpscale()
+    {
+        var dunePt2 = new AddonStreamItem
+        {
+            AddonName = "Torrentio",
+            Name = "[RD+] 1080p",
+            Title = "Dune.Pt.2.2024.1080p.iT.WEB-DL.DDP5.1-FLUX.mkv",
+            Url = "https://rd.local/dune-pt2"
+        };
+        var porTitle = new AddonStreamItem
+        {
+            AddonName = "Torrentio",
+            Name = "[RD+] 1080p",
+            Title = "Por.Lugares.Incriveis.2020.1080p.WEB-DL-YTS.mkv",
+            Url = "https://rd.local/yts"
+        };
+        var upscale4k = new AddonStreamItem
+        {
+            AddonName = "Torrentio",
+            Name = "[RD+] 4K",
+            Title = "Movie.2025.2160p.AI.Upscale.WEB-DL-YIFY.mkv",
+            Url = "https://rd.local/upscale"
+        };
+        var flux1080 = new AddonStreamItem
+        {
+            AddonName = "Torrentio",
+            Name = "[RD+] 1080p",
+            Title = "Movie.2025.1080p.WEB-DL.DDP5.1-FLUX.mkv",
+            Url = "https://rd.local/flux"
+        };
+
+        // "Pt.2" e "iT" (iTunes) NÃO podem gerar falso positivo de Português ou Italiano!
+        var duneLangs = StreamEpisodeMatcher.ExtractDetectedLanguages(dunePt2, "Dune Pt 2");
+        Assert.Empty(duneLangs.Codes);
+
+        // Preposição "Por" no título NÃO pode gerar falso positivo de Português!
+        var porLangs = StreamEpisodeMatcher.ExtractDetectedLanguages(porTitle, "Por Lugares Incriveis");
+        Assert.Empty(porLangs.Codes);
+
+        // AI Upscale + YIFY 4K deve perder para WEB-DL limpo FLUX 1080p (paridade Nuvio Android StreamRankingPresets)
+        var ranked = StreamRankingEngine.RankStreams(
+            new[] { upscale4k, flux1080 },
+            episode: null,
+            hasDebrid: true,
+            new AppUserSettings { PreferredAudioLanguage = "orig" },
+            rememberedForSeries: null,
+            expectedTitle: "Movie");
+        Assert.Equal("https://rd.local/flux", ranked[0].Url);
+    }
 }
