@@ -65,23 +65,42 @@ public sealed partial class PocMainShell
         prev?.Dispose();
         var ct = _detailCts!.Token;
 
-        if (_activeScreen is ActiveScreen.Home or ActiveScreen.Series or ActiveScreen.Movies
+        var screenBefore = _activeScreen;
+        var metaBefore = _currentMeta;
+        var personMemberBefore = _currentPersonMember;
+        var personDetailBefore = _currentPersonDetail;
+
+        if (screenBefore is ActiveScreen.Home or ActiveScreen.Series or ActiveScreen.Movies
             or ActiveScreen.Discover or ActiveScreen.Collections or ActiveScreen.Search
-            or ActiveScreen.Library or ActiveScreen.SeeAll or ActiveScreen.PersonDetail)
+            or ActiveScreen.Library or ActiveScreen.SeeAll)
         {
-            _originBeforeDetail = _activeScreen;
+            _originBeforeDetail = screenBefore;
         }
 
         UiThreadDispatcher.Post(() =>
         {
-            if (_activeScreen != ActiveScreen.Detail)
+            var curFocus = FocusManager.Instance.GetCurrentFocusView();
+            if (screenBefore == ActiveScreen.Detail && metaBefore is not null)
             {
-                _focusBeforeDetail = FocusManager.Instance.GetCurrentFocusView();
+                PushNavBackEntry(new NavBackEntry(ActiveScreen.Detail, metaBefore, null, null, curFocus));
             }
+            else if (screenBefore == ActiveScreen.PersonDetail)
+            {
+                PushNavBackEntry(new NavBackEntry(ActiveScreen.PersonDetail, null, personMemberBefore, personDetailBefore, curFocus));
+            }
+            else if (screenBefore is ActiveScreen.Home or ActiveScreen.Series or ActiveScreen.Movies
+                or ActiveScreen.Discover or ActiveScreen.Collections or ActiveScreen.Search
+                or ActiveScreen.Library or ActiveScreen.SeeAll)
+            {
+                _navBackStack.Clear();
+                PushNavBackEntry(new NavBackEntry(screenBefore, null, null, null, curFocus));
+                _focusBeforeDetail = curFocus;
+            }
+
             _currentEpisode = null;
             _activeScreen = ActiveScreen.Detail;
             UpdateTopBarVisibilityForScreen();
-            // Keep underlying Catalog visible behind _detailView during Stage 1 crossfade (0 -> 350ms) so there is zero hard cut!
+            // Keep underlying Catalog visible behind _detailView during Stage 1 crossfade (0 -> 300ms) so there is zero hard cut!
             _detailView.Show();
             _detailView.RaiseToTop();
             _detailView.ShowLoading(item, onBackgroundCovered: () =>
@@ -318,6 +337,13 @@ public sealed partial class PocMainShell
                 var ep = meta.Videos.FirstOrDefault(v => v.Season == autoPlaySeason && v.Episode == autoPlayEpisode);
                 if (ep is not null)
                 {
+                    UiThreadDispatcher.Post(() =>
+                    {
+                        if (Volatile.Read(ref _detailGeneration) == detailGen)
+                        {
+                            BindDetailToCurrentMeta();
+                        }
+                    });
                     await OpenStreamPickerAsync(meta, ep).ConfigureAwait(false);
                     return;
                 }
@@ -592,7 +618,7 @@ public sealed partial class PocMainShell
                 if (settings.AutoPlayBestSource)
                 {
                     var ordered = OrderStreamsWithRememberedPreference(streams, episode, hasDebrid, settings, titleName, streamBaseId);
-                    var safe = BuildSafeFailoverCandidates(ordered, episode, titleName, settings.PreferredAudioLanguage);
+                    var safe = BuildSafeFailoverCandidates(ordered, episode, titleName, settings.PreferredAudioLanguage, settings.AppLanguage);
                     var top = safe.FirstOrDefault(s => s.IsDirectHttp && !string.IsNullOrWhiteSpace(s.Url));
                     if (top is not null)
                     {
@@ -832,7 +858,8 @@ public sealed partial class PocMainShell
                     NextAiredSeason = nextEpRes.HasKnownCatalog && nextEpRes.HasNextEpisode ? nextEpRes.NextSeason : null,
                     NextAiredEpisode = nextEpRes.HasKnownCatalog && nextEpRes.HasNextEpisode ? nextEpRes.NextEpisode : null,
                     NextAiredVideoId = nextEpRes.HasKnownCatalog && nextEpRes.HasNextEpisode ? nextEpRes.NextVideoId : null,
-                    NextAiredEpisodeTitle = nextEpRes.HasKnownCatalog && nextEpRes.HasNextEpisode ? nextEpRes.NextEpisodeTitle : null
+                    NextAiredEpisodeTitle = nextEpRes.HasKnownCatalog && nextEpRes.HasNextEpisode ? nextEpRes.NextEpisodeTitle : null,
+                    NextAiredReleasedMs = nextEpRes.HasKnownCatalog && nextEpRes.HasNextEpisode ? nextEpRes.NextReleasedMs : null
                 };
 
                 var nextProg = prev.WatchProgress
@@ -840,7 +867,7 @@ public sealed partial class PocMainShell
                         !string.Equals(w.ProgressKey, progKey, StringComparison.OrdinalIgnoreCase) &&
                         !string.Equals(w.ProgressKey, altProgKey, StringComparison.OrdinalIgnoreCase))
                     .Prepend(completedProgress)
-                    .Take(100)
+                    .Take(1000)
                     .ToList();
 
                 var nextWatched = existsInWatched
@@ -1050,7 +1077,8 @@ public sealed partial class PocMainShell
                         NextAiredSeason = epNextRes.HasKnownCatalog && epNextRes.HasNextEpisode ? epNextRes.NextSeason : null,
                         NextAiredEpisode = epNextRes.HasKnownCatalog && epNextRes.HasNextEpisode ? epNextRes.NextEpisode : null,
                         NextAiredVideoId = epNextRes.HasKnownCatalog && epNextRes.HasNextEpisode ? epNextRes.NextVideoId : null,
-                        NextAiredEpisodeTitle = epNextRes.HasKnownCatalog && epNextRes.HasNextEpisode ? epNextRes.NextEpisodeTitle : null
+                        NextAiredEpisodeTitle = epNextRes.HasKnownCatalog && epNextRes.HasNextEpisode ? epNextRes.NextEpisodeTitle : null,
+                        NextAiredReleasedMs = epNextRes.HasKnownCatalog && epNextRes.HasNextEpisode ? epNextRes.NextReleasedMs : null
                     };
 
                     nextProg.RemoveAll(w =>
@@ -1078,7 +1106,7 @@ public sealed partial class PocMainShell
                         addedEntries.Add(entry);
                     }
                 }
-                if (nextProg.Count > 100) nextProg = nextProg.Take(100).ToList();
+                if (nextProg.Count > 1000) nextProg = nextProg.Take(1000).ToList();
             }
             else
             {
@@ -1310,9 +1338,32 @@ public sealed partial class PocMainShell
         prev?.Dispose();
         var ct = _personCts!.Token;
 
+        var screenBefore = _activeScreen;
+        var metaBefore = _currentMeta;
+        var prevPersonMember = _currentPersonMember;
+        var prevPersonDetail = _currentPersonDetail;
+
         UiThreadDispatcher.Post(() =>
         {
-            _focusBeforePerson = FocusManager.Instance.GetCurrentFocusView();
+            var curFocus = FocusManager.Instance.GetCurrentFocusView();
+            if (screenBefore == ActiveScreen.Detail && metaBefore is not null)
+            {
+                PushNavBackEntry(new NavBackEntry(ActiveScreen.Detail, metaBefore, null, null, curFocus));
+            }
+            else if (screenBefore == ActiveScreen.PersonDetail)
+            {
+                PushNavBackEntry(new NavBackEntry(ActiveScreen.PersonDetail, null, prevPersonMember, prevPersonDetail, curFocus));
+            }
+            else if (screenBefore is ActiveScreen.Home or ActiveScreen.Series or ActiveScreen.Movies
+                or ActiveScreen.Discover or ActiveScreen.Collections or ActiveScreen.Search
+                or ActiveScreen.Library or ActiveScreen.SeeAll)
+            {
+                PushNavBackEntry(new NavBackEntry(screenBefore, null, null, null, curFocus));
+            }
+
+            _focusBeforePerson = curFocus;
+            _currentPersonMember = member;
+            _currentPersonDetail = null;
             _activeScreen = ActiveScreen.PersonDetail;
             UpdateTopBarVisibilityForScreen();
             SetOnlyVisible(_personDetailView);
@@ -1329,16 +1380,19 @@ public sealed partial class PocMainShell
                 if (_activeScreen != ActiveScreen.PersonDetail) return;
                 if (person is not null)
                 {
+                    _currentPersonDetail = person;
                     _personDetailView.BindPerson(person);
                 }
                 else
                 {
-                    _personDetailView.BindPerson(new PersonDetail
+                    var fallbackPerson = new PersonDetail
                     {
                         Name = member.Name,
                         ProfileUrl = member.ProfileUrl,
                         Biography = string.Empty
-                    });
+                    };
+                    _currentPersonDetail = fallbackPerson;
+                    _personDetailView.BindPerson(fallbackPerson);
                 }
             });
         }
@@ -1349,6 +1403,27 @@ public sealed partial class PocMainShell
         catch (Exception ex)
         {
             UiThreadDispatcher.Post(() => SetStatusMessage($"Erro ao carregar perfil de {member.Name}: {ex.Message}"));
+        }
+    }
+
+    private void RefreshDetailProgressInPlaceOrRebind()
+    {
+        if (_currentMeta is null) return;
+        var state = _store.Current;
+        var contentId = !string.IsNullOrWhiteSpace(_currentMeta.ImdbId) ? _currentMeta.ImdbId! : _currentMeta.Id;
+        bool inLib = state.LibraryItems.Any(i => i.Id.Equals(contentId, StringComparison.OrdinalIgnoreCase) || i.Id.Equals(_currentMeta.Id, StringComparison.OrdinalIgnoreCase));
+        bool movieWatched = IsContentWatched(contentId) || IsContentWatched(_currentMeta.Id);
+
+        var progMap = state.WatchProgress.ToDictionary(w => w.ProgressKey, w => w, StringComparer.OrdinalIgnoreCase);
+        var epWatched = state.WatchedItems
+            .Where(w => w.Season is > 0 && w.Episode is > 0 &&
+                (w.ContentId.Equals(contentId, StringComparison.OrdinalIgnoreCase) || w.ContentId.Equals(_currentMeta.Id, StringComparison.OrdinalIgnoreCase)))
+            .Select(w => $"{_currentMeta.Id}:{w.Season}:{w.Episode}")
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        if (!_detailView.TryRefreshProgressInPlace(_currentMeta, inLib, movieWatched, progMap, epWatched))
+        {
+            _detailView.BindMeta(_currentMeta, inLib, movieWatched, progMap, epWatched, preservePosition: true);
         }
     }
 

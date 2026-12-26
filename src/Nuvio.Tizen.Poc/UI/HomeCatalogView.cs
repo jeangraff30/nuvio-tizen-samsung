@@ -21,6 +21,8 @@ public sealed class HomeCatalogView : View
 {
     private const float RowPaddingLeft = 88f;
     private const float HeroRowsPeekY = 886f;
+    private const float HeroBottomScrimY = 700f;
+    private const float HeroBottomScrimH = 380f;
     private const float SplitRowsY = 296f;
     private const float SplitRowsContentY = 340f;
     private const float SplitHeroShiftY = -590f;
@@ -140,6 +142,9 @@ public sealed class HomeCatalogView : View
     private long _lastManualHeroSwitchTicks;
     private Animation? _heroTransitionAnim;
     private global::Tizen.NUI.Timer? _hydrateDebounceTimer;
+    private global::Tizen.NUI.Timer? _backdropPrefetchTimer;
+    private string? _pendingPrefetchBgUrl;
+    private string? _pendingPrefetchLogoUrl;
     private int _pendingHydrateRow = -1;
     private int _lastHydratedRow = -1;
     private View? _lastFocusedView;
@@ -231,10 +236,12 @@ public sealed class HomeCatalogView : View
         Add(_heroLeftScrim);
 
         _heroBottomScrim = PlayerVisualHelper.CreateVerticalGradient(
-            0f, 680f, NuvioThemeTokens.ViewportWidth, 400f,
+            0f, HeroBottomScrimY, NuvioThemeTokens.ViewportWidth, HeroBottomScrimH,
             (0.0f, Color.Transparent),
-            (0.58f, NuvioThemeTokens.FromHex("#2B303D", 0.62f)),
-            (1.0f, NuvioThemeTokens.FromHex("#2B303D", 0.94f)));
+            (0.35f, NuvioThemeTokens.FromHex("#2B303D", 0.22f)),
+            (0.68f, NuvioThemeTokens.FromHex("#2B303D", 0.72f)),
+            (0.90f, NuvioThemeTokens.FromHex("#2B303D", 0.96f)),
+            (1.0f, NuvioThemeTokens.SlateBackground));
         Add(_heroBottomScrim);
 
         // 2. Hero Foreground Content (Photo 1)
@@ -1104,7 +1111,7 @@ public sealed class HomeCatalogView : View
             _heroContentLayer.PositionY = heroShift;
             _heroBackdropLayer.PositionY = heroShift;
             _heroLeftScrim.PositionY = heroShift;
-            _heroBottomScrim.PositionY = 680f + heroShift;
+            _heroBottomScrim.PositionY = HeroBottomScrimY + heroShift;
             _heroContentLayer.Opacity = 1f;
             _heroBackdropLayer.Opacity = 1f;
             _heroLeftScrim.Opacity = 1f;
@@ -1153,7 +1160,7 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
         var targets = new List<(ImageView, string?, bool, int, int)>();
         var focusChildren = new List<View>();
 
-        for (int i = 0; i < Math.Min(12, items.Count); i++)
+        for (int i = 0; i < Math.Min(20, items.Count); i++)
         {
             var tileCard = BuildContinueWatchingTile(items[i], i == 0, rowIdx, i, targets);
             scrollRow.AddItem(tileCard);
@@ -1265,6 +1272,7 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
             infoLbl.TextColor = Color.White;
             RememberCardFocus(card, rowIdx, colIdx);
             OnRowEntered(rowIdx, colIdx);
+            ScheduleDetailBackdropPrefetch(entry.Backdrop ?? entry.Poster, entry.Logo);
             ContinueWatchingFocused?.Invoke(entry);
         };
         card.FocusLost += (_, _) =>
@@ -1354,10 +1362,12 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
             if (i == 0) card.KeyEvent += OnLeftEdgeOpenSidebar;
 
             int itemIdx = i;
+            var capturedItem = item;
             card.FocusGained += (_, _) =>
             {
                 RememberCardFocus(card, rowIdx, itemIdx);
                 OnRowEntered(rowIdx, itemIdx);
+                ScheduleDetailBackdropPrefetch(capturedItem.Background ?? capturedItem.LandscapePoster, capturedItem.Logo);
             };
 
             scrollRow.AddItem(card);
@@ -2089,7 +2099,7 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
             _heroTransitionAnim.AnimateTo(_heroContentLayer, "PositionY", heroShiftY);
             _heroTransitionAnim.AnimateTo(_heroBackdropLayer, "PositionY", heroShiftY);
             _heroTransitionAnim.AnimateTo(_heroLeftScrim, "PositionY", heroShiftY);
-            _heroTransitionAnim.AnimateTo(_heroBottomScrim, "PositionY", 680f + heroShiftY);
+            _heroTransitionAnim.AnimateTo(_heroBottomScrim, "PositionY", HeroBottomScrimY + heroShiftY);
             _heroTransitionAnim.Play();
         }
         catch
@@ -2100,9 +2110,40 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
             _heroContentLayer.PositionY = heroShiftY;
             _heroBackdropLayer.PositionY = heroShiftY;
             _heroLeftScrim.PositionY = heroShiftY;
-            _heroBottomScrim.PositionY = 680f + heroShiftY;
+            _heroBottomScrim.PositionY = HeroBottomScrimY + heroShiftY;
             SetHeroLayersVisibility(!hideHeroAfter);
         }
+    }
+
+    /// <summary>
+    /// Pré-carrega o backdrop 1080p/720p e a logo do card focado após 130ms de debounce
+    /// para que a entrada na tela de detalhes aconteça instantaneamente sem tela preta.
+    /// </summary>
+    private void ScheduleDetailBackdropPrefetch(string? backdropUrl, string? logoUrl)
+    {
+        if (string.IsNullOrWhiteSpace(backdropUrl) && string.IsNullOrWhiteSpace(logoUrl)) return;
+        _pendingPrefetchBgUrl = backdropUrl;
+        _pendingPrefetchLogoUrl = logoUrl;
+
+        if (_backdropPrefetchTimer is null)
+        {
+            _backdropPrefetchTimer = new global::Tizen.NUI.Timer(130u);
+            _backdropPrefetchTimer.Tick += (_, _) =>
+            {
+                _backdropPrefetchTimer.Stop();
+                if (!string.IsNullOrWhiteSpace(_pendingPrefetchBgUrl))
+                {
+                    _imageCache.Preload(_pendingPrefetchBgUrl, isBackdrop: true, maxWidthHint: 1280);
+                }
+                if (!string.IsNullOrWhiteSpace(_pendingPrefetchLogoUrl))
+                {
+                    _imageCache.Preload(_pendingPrefetchLogoUrl, isBackdrop: true, maxWidthHint: 500);
+                }
+                return false;
+            };
+        }
+        _backdropPrefetchTimer.Stop();
+        _backdropPrefetchTimer.Start();
     }
 
     private void ScheduleHydrateRowsAround(int centerRow)
@@ -2264,7 +2305,9 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
     private bool MatchesFilter(string type) => _activeFilter switch
     {
         "movie" => type.Equals("movie", StringComparison.OrdinalIgnoreCase),
-        "series" => type.Equals("series", StringComparison.OrdinalIgnoreCase),
+        "series" => type.Equals("series", StringComparison.OrdinalIgnoreCase) ||
+                    type.Equals("tv", StringComparison.OrdinalIgnoreCase) ||
+                    type.Equals("anime", StringComparison.OrdinalIgnoreCase),
         _ => true
     };
 

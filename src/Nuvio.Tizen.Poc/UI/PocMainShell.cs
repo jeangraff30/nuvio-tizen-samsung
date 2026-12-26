@@ -107,6 +107,7 @@ public sealed partial class PocMainShell : IDisposable
     private readonly View _playTransitionSpinner;
     private Animation? _playTransitionAnim;
     private Animation? _playTransitionSpinnerAnim;
+    private bool _playTransitionFadingIn;
     private readonly View _exitShield;
     private readonly View _splashOverlay;
     private readonly LottieAnimationView? _lottieView;
@@ -181,6 +182,18 @@ public sealed partial class PocMainShell : IDisposable
     private bool _postPlayRecsFetchStarted;
 
     private long _lastMediaToggleTicks;
+
+    private sealed record NavBackEntry(
+        ActiveScreen Screen,
+        MetaDetail? Meta,
+        CastMemberItem? PersonMember,
+        PersonDetail? Person,
+        View? FocusView);
+
+    private readonly Stack<NavBackEntry> _navBackStack = new();
+    private CastMemberItem? _currentPersonMember;
+    private PersonDetail? _currentPersonDetail;
+    private bool _suppressDetailImmediateFocus;
 
     private ActiveScreen _activeScreen = ActiveScreen.Home;
     private ActiveScreen _originBeforeSeeAll = ActiveScreen.Home;
@@ -324,7 +337,7 @@ public sealed partial class PocMainShell : IDisposable
         _nuvioTopPill = new NuvioFocusableCard(
             width: 164f,
             height: 52f,
-            normalBackground: NuvioThemeTokens.FromHex("#1C1C1E", 0.78f),
+            normalBackground: NuvioUiComponents.GlassPanelBackground,
             focusedBackground: NuvioThemeTokens.Accent,
             focusRingColor: Color.Transparent,
             cornerRadius: 26f,
@@ -334,6 +347,10 @@ public sealed partial class PocMainShell : IDisposable
         {
             Position = new Position(26, 1)
         };
+        if (!UiAnimationHelper.TryApplyBackgroundBlur(_nuvioTopPill, NuvioUiComponents.GlassBlurRadius))
+        {
+            _nuvioTopPill.SetNormalBackground(NuvioUiComponents.GlassPanelFallbackBackground);
+        }
         // 60 FPS: frosted translucent charcoal pill without per-frame FBO blur pass
         _nuvioTopPillIconBg = new View
         {
@@ -704,12 +721,7 @@ public sealed partial class PocMainShell : IDisposable
         };
         _playerOverlay.ReturnToDetailsRequested += () =>
         {
-            bool needOpenDetail = _activeScreen != ActiveScreen.Detail && _currentMeta is not null;
-            if (needOpenDetail)
-            {
-                _activeScreen = ActiveScreen.Detail;
-            }
-            _ = _player.StopAsync();
+            ExitPlaybackCleanlyToDetails();
         };
         _root.Add(_playerOverlay);
 
@@ -905,7 +917,8 @@ public sealed partial class PocMainShell : IDisposable
                             NextAiredSeason = cur.NextAiredSeason ?? pb.NextAiredSeason,
                             NextAiredEpisode = cur.NextAiredEpisode ?? pb.NextAiredEpisode,
                             NextAiredVideoId = cur.NextAiredVideoId ?? pb.NextAiredVideoId,
-                            NextAiredEpisodeTitle = cur.NextAiredEpisodeTitle ?? pb.NextAiredEpisodeTitle
+                            NextAiredEpisodeTitle = cur.NextAiredEpisodeTitle ?? pb.NextAiredEpisodeTitle,
+                            NextAiredReleasedMs = cur.NextAiredReleasedMs ?? pb.NextAiredReleasedMs
                         }
                         : pb;
                     addedP++;
@@ -914,7 +927,7 @@ public sealed partial class PocMainShell : IDisposable
 
             var nextProg = progByKey.Values
                 .OrderByDescending(p => p.LastWatchedMs)
-                .Take(100)
+                .Take(1000)
                 .ToList();
 
             return prev with { WatchedItems = nextWatched, LibraryItems = nextLib, WatchProgress = nextProg };

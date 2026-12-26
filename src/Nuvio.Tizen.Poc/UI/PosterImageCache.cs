@@ -38,6 +38,7 @@ public sealed class PosterImageCache : IDisposable
     private readonly ConcurrentDictionary<string, Task<string?>> _inFlight = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, string> _knownCachedFiles = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, (int Width, int Height)> _dimensionCache = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, (float R, float G, float B)> _ambientColorCache = new(StringComparer.Ordinal);
     private readonly ConditionalWeakTable<ImageView, BoxedUrl> _expectedUrlByView = new();
     private readonly ConditionalWeakTable<ImageView, ImageSlotRect> _slotRectByView = new();
 
@@ -201,6 +202,14 @@ public sealed class PosterImageCache : IDisposable
             }
             return $"{m.Groups[1].Value}w{targetW}{m.Groups[3].Value}";
         });
+    }
+
+    public bool IsCachedOnDisk(string? rawUrl, bool isBackdrop = false, int maxWidthHint = 0, bool upgradeSmallTmdb = false)
+    {
+        if (string.IsNullOrWhiteSpace(rawUrl)) return false;
+        var url = OptimizeImageUrl(rawUrl.Trim(), isBackdrop, maxWidthHint, allowTmdbUpgrade: upgradeSmallTmdb);
+        var key = GetUrlHash(url);
+        return _knownCachedFiles.ContainsKey(key);
     }
 
     public void Preload(string? rawUrl, bool isBackdrop = false, int maxWidthHint = 0, bool upgradeSmallTmdb = false)
@@ -450,7 +459,7 @@ public sealed class PosterImageCache : IDisposable
                 float fitW = MathF.Max(1f, MathF.Round(imgW * scale));
                 float fitH = MathF.Max(1f, MathF.Round(imgH * scale));
 
-                bool leftAlignedSlot = slot.Width >= 380f;
+                bool leftAlignedSlot = slot.Width >= 380f && slot.X < 240f;
                 float newX = leftAlignedSlot ? slot.X : slot.X + (slot.Width - fitW) * 0.5f;
                 float newY = leftAlignedSlot ? slot.Y + (slot.Height - fitH) : slot.Y + (slot.Height - fitH) * 0.5f;
 
@@ -1015,6 +1024,204 @@ public sealed class PosterImageCache : IDisposable
             // Ignore directory read errors.
         }
         return (removed, bytes);
+    }
+
+    /// <summary>
+    /// Extracts a rich, readable dominant ambient RGB color from a cached backdrop image (for Stage 2 vertical gradients).
+    /// Runs DALi's native downsampled loader on the UI thread once per URL and caches the result in RAM.
+    /// </summary>
+    public void ResolveAmbientColor(string? rawUrl, bool isBackdrop, int desiredWidth, Action<Color> onResolved)
+    {
+        if (string.IsNullOrWhiteSpace(rawUrl)) return;
+        var cleanRaw = rawUrl.Trim();
+        var url = OptimizeImageUrl(cleanRaw, isBackdrop, desiredWidth);
+        var key = GetUrlHash(url);
+
+        if (_ambientColorCache.TryGetValue(key, out var cachedRgb))
+        {
+            onResolved(new Color(cachedRgb.R, cachedRgb.G, cachedRgb.B, 1f));
+            return;
+        }
+
+        if (_knownCachedFiles.TryGetValue(key, out var cachedPath))
+        {
+            if (TrySampleAmbientRgbFromLocalFile(key, cachedPath, out var rgb))
+            {
+                onResolved(new Color(rgb.R, rgb.G, rgb.B, 1f));
+            }
+            return;
+        }
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                var path = await GetOrStartDownloadAsync(url, cleanRaw, key, isPreload: false).ConfigureAwait(false);
+                if (string.IsNullOrWhiteSpace(path)) return;
+                UiThreadDispatcher.Post(() =>
+                {
+                    if (TrySampleAmbientRgbFromLocalFile(key, path!, out var rgb))
+                    {
+                        onResolved(new Color(rgb.R, rgb.G, rgb.B, 1f));
+                    }
+                });
+            }
+            catch { /* optional ambient tint */ }
+        });
+    }
+
+    private bool TrySampleAmbientRgbFromLocalFile(string key, string localPath, out (float R, float G, float B) result)
+    {
+        if (_ambientColorCache.TryGetValue(key, out result))
+        {
+            return true;
+        }
+
+        result = default;
+        try
+        {
+            using var size = new Size2D(20, 12);
+            using var pb = ImageLoader.LoadImageFromFile(localPath, size, FittingModeType.ScaleToFill, SamplingModeType.Box);
+            if (pb is null) return false;
+
+            uint w = pb.GetWidth();
+            uint h = pb.GetHeight();
+            if (w == 0 || h == 0) return false;
+
+            var fmt = pb.GetPixelFormat();
+            int bpp = fmt switch
+            {
+                PixelFormat.RGB888 => 3,
+                PixelFormat.RGBA8888 or PixelFormat.BGRA8888 => 4,
+                _ => 0
+            };
+            if (bpp == 0) return false;
+            bool isBgr = fmt == PixelFormat.BGRA8888;
+
+            IntPtr ptr = pb.GetBuffer();
+            if (ptr == IntPtr.Zero) return false;
+
+            int totalPixels = (int)(w * h);
+            int byteLen = totalPixels * bpp;
+            var raw = new byte[byteLen];
+            System.Runtime.InteropServices.Marshal.Copy(ptr, raw, 0, byteLen);
+
+            double sumR = 0, sumG = 0, sumB = 0, sumW = 0;
+            double fallbackR = 0, fallbackG = 0, fallbackB = 0;
+            for (int i = 0; i < totalPixels; i++)
+            {
+                int o = i * bpp;
+                float r = raw[isBgr ? o + 2 : o] / 255f;
+                float g = raw[o + 1] / 255f;
+                float b = raw[isBgr ? o : o + 2] / 255f;
+                fallbackR += r;
+                fallbackG += g;
+                fallbackB += b;
+
+                float max = MathF.Max(r, MathF.Max(g, b));
+                float min = MathF.Min(r, MathF.Min(g, b));
+                float sat = max > 0.001f ? (max - min) / max : 0f;
+                float lum = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+
+                // Favor mid-bright saturated tones (the signature vivid top tint) while avoiding blown highlights & pure blacks
+                if (lum < 0.07f || lum > 0.92f) continue;
+                double weight = 0.20 + sat * sat * 2.6 + (1.0 - Math.Abs(lum - 0.45) * 1.4) * 0.5;
+                if (weight <= 0.05) weight = 0.05;
+                sumR += r * weight;
+                sumG += g * weight;
+                sumB += b * weight;
+                sumW += weight;
+            }
+
+            float domR, domG, domB;
+            if (sumW > 0.1)
+            {
+                domR = (float)(sumR / sumW);
+                domG = (float)(sumG / sumW);
+                domB = (float)(sumB / sumW);
+            }
+            else
+            {
+                domR = (float)(fallbackR / totalPixels);
+                domG = (float)(fallbackG / totalPixels);
+                domB = (float)(fallbackB / totalPixels);
+            }
+
+            // Gently normalize brightness so Stage 2 white text & episode cards ALWAYS remain crisp and readable
+            float domLum = 0.2126f * domR + 0.7152f * domG + 0.0722f * domB;
+            if (domLum > 0.52f)
+            {
+                float scale = 0.52f / domLum;
+                domR *= scale;
+                domG *= scale;
+                domB *= scale;
+            }
+            else if (domLum < 0.16f && domLum > 0.01f)
+            {
+                float boost = MathF.Min(2.2f, 0.22f / domLum);
+                domR = MathF.Min(0.65f, domR * boost);
+                domG = MathF.Min(0.65f, domG * boost);
+                domB = MathF.Min(0.65f, domB * boost);
+            }
+
+            result = (Math.Clamp(domR, 0.08f, 0.68f), Math.Clamp(domG, 0.08f, 0.68f), Math.Clamp(domB, 0.08f, 0.68f));
+            _ambientColorCache[key] = result;
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Loads the exact same cached backdrop file at ultra-low resolution (96x54) into an ImageView
+    /// so DALi's linear upscaling + GPU blur produces an organic, silky atmospheric color cloud
+    /// with zero recognizable edges/faces and zero extra network requests.
+    /// </summary>
+    public void LoadSoftBlurredBackdropInto(ImageView target, string? rawUrl, int sourceWidthHint = 1280)
+    {
+        if (string.IsNullOrWhiteSpace(rawUrl))
+        {
+            ReleaseFrom(target);
+            return;
+        }
+        var cleanRaw = rawUrl.Trim();
+        var url = OptimizeImageUrl(cleanRaw, isBackdrop: true, maxWidthHint: sourceWidthHint);
+        var key = GetUrlHash(url);
+        var box = _expectedUrlByView.GetOrCreateValue(target);
+        box.Value = url;
+
+        void ApplyLowRes(string localPath)
+        {
+            try
+            {
+                if (!string.Equals(box.Value, url, StringComparison.Ordinal)) return;
+                target.DesiredWidth = 96;
+                target.DesiredHeight = 54;
+                target.FittingMode = FittingModeType.ScaleToFill;
+                target.PixelArea = new RelativeVector4(0f, 0f, 1f, 1f);
+                target.ResourceUrl = localPath;
+            }
+            catch { }
+        }
+
+        if (_knownCachedFiles.TryGetValue(key, out var cachedPath))
+        {
+            ApplyLowRes(cachedPath);
+            return;
+        }
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                var path = await GetOrStartDownloadAsync(url, cleanRaw, key, isPreload: false).ConfigureAwait(false);
+                if (string.IsNullOrWhiteSpace(path)) return;
+                UiThreadDispatcher.Post(() => ApplyLowRes(path!));
+            }
+            catch { }
+        });
     }
 
     public void Dispose()

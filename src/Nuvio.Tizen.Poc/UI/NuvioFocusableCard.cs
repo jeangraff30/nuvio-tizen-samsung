@@ -14,6 +14,7 @@ public class NuvioFocusableCard : View
     private readonly Color _focusedBackground;
     private readonly Color _focusRingColor;
     private readonly float _focusedScale;
+    private readonly int _focusAnimDurationMs;
     private readonly bool _borderless;
     private readonly bool _enableDepthShadow;
     private readonly Shadow? _restingShadow;
@@ -39,12 +40,14 @@ public class NuvioFocusableCard : View
         float focusedScale = NuvioThemeTokens.FocusedScale,
         bool borderless = false,
         bool enableDepthShadow = false,
-        bool animateBackgroundFill = false)
+        bool animateBackgroundFill = false,
+        int focusAnimDurationMs = 220)
     {
         _normalBackground = normalBackground ?? NuvioThemeTokens.BackgroundCard;
         _focusedBackground = focusedBackground ?? NuvioThemeTokens.FocusBackground;
         _focusRingColor = focusRingColor ?? NuvioThemeTokens.FocusRing;
         _focusedScale = focusedScale;
+        _focusAnimDurationMs = Math.Clamp(focusAnimDurationMs, 80, 400);
         _borderless = borderless;
         _enableDepthShadow = enableDepthShadow;
 
@@ -249,7 +252,7 @@ public class NuvioFocusableCard : View
         {
             if (_focusAnim is null)
             {
-                _focusAnim = new Animation(220)
+                _focusAnim = new Animation(_focusAnimDurationMs)
                 {
                     DefaultAlphaFunction = new AlphaFunction(new Vector2(0.22f, 1.0f), new Vector2(0.36f, 1.0f))
                 };
@@ -262,7 +265,7 @@ public class NuvioFocusableCard : View
             _focusAnim.AnimateTo(this, "Scale", new Vector3(targetScale, targetScale, 1f));
             if (_focusFillLayer is not null)
             {
-                _focusAnim.AnimateTo(_focusFillLayer, "Opacity", targetFillOpacity, 0, 200);
+                _focusAnim.AnimateTo(_focusFillLayer, "Opacity", targetFillOpacity, 0, Math.Max(80, _focusAnimDurationMs - 20));
             }
             _focusAnim.Play();
         }

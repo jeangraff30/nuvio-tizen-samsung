@@ -276,10 +276,121 @@ public sealed partial class PocMainShell
 
     private void NavigateBackFromSeeAll() => ShowSection(_originBeforeSeeAll, moveFocusToContent: true, preserveScrollPosition: true);
 
+    private void PushNavBackEntry(NavBackEntry entry)
+    {
+        // Evita duplicar exatamente a mesma tela/ID no topo da pilha e mantém profundidade máxima enxuta (16)
+        if (_navBackStack.Count > 0)
+        {
+            var top = _navBackStack.Peek();
+            if (top.Screen == entry.Screen &&
+                top.Screen == ActiveScreen.Detail &&
+                top.Meta is not null && entry.Meta is not null &&
+                string.Equals(top.Meta.Id, entry.Meta.Id, StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+            if (top.Screen == entry.Screen &&
+                top.Screen == ActiveScreen.PersonDetail &&
+                top.PersonMember is not null && entry.PersonMember is not null &&
+                string.Equals(top.PersonMember.Name, entry.PersonMember.Name, StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+        }
+        if (_navBackStack.Count >= 16)
+        {
+            var kept = _navBackStack.Take(15).Reverse().ToList();
+            _navBackStack.Clear();
+            foreach (var k in kept) _navBackStack.Push(k);
+        }
+        _navBackStack.Push(entry);
+    }
+
+    private void RestoreNavBackEntry(NavBackEntry entry, bool comingFromDetail)
+    {
+        if (entry.Screen == ActiveScreen.Detail && entry.Meta is not null)
+        {
+            _currentMeta = entry.Meta;
+            _activeScreen = ActiveScreen.Detail;
+            UpdateTopBarVisibilityForScreen();
+            SetOnlyVisible(_detailView);
+            BindDetailToCurrentMeta(preservePosition: false);
+            var target = ResolveRestorableFocus(entry.FocusView) ?? _detailView.GetResumeFocusView() ?? _detailView.GetPrimaryFocusView();
+            if (target is not null)
+            {
+                FocusManager.Instance.SetCurrentFocusView(target);
+            }
+            return;
+        }
+
+        if (entry.Screen == ActiveScreen.PersonDetail)
+        {
+            bool samePerson = _currentPersonMember is not null && entry.PersonMember is not null &&
+                              string.Equals(_currentPersonMember.Name, entry.PersonMember.Name, StringComparison.OrdinalIgnoreCase);
+            _currentPersonMember = entry.PersonMember;
+            _currentPersonDetail = entry.Person;
+            _activeScreen = ActiveScreen.PersonDetail;
+            UpdateTopBarVisibilityForScreen();
+
+            void FinalizePersonRestore()
+            {
+                if (_activeScreen != ActiveScreen.PersonDetail) return;
+                SetOnlyVisible(_personDetailView);
+                if (!samePerson && entry.Person is not null)
+                {
+                    _personDetailView.BindPerson(entry.Person);
+                }
+                var target = ResolveRestorableFocus(entry.FocusView) ?? _personDetailView.GetPrimaryFocusView();
+                if (target is not null) FocusManager.Instance.SetCurrentFocusView(target);
+            }
+
+            if (comingFromDetail)
+            {
+                _personDetailView.Show();
+                _detailView.RaiseToTop();
+                _detailView.PlayExitCrossfadeAndHide(FinalizePersonRestore);
+            }
+            else
+            {
+                FinalizePersonRestore();
+            }
+            return;
+        }
+
+        // Retorno limpo para tela raiz/catálogo (Home, Series, Movies, Search, Library, SeeAll, etc.)
+        var targetSection = entry.Screen;
+        if (comingFromDetail)
+        {
+            var originView = ResolveSectionView(targetSection);
+            originView?.Show();
+            _detailView.RaiseToTop();
+            _activeScreen = targetSection;
+            UpdateTopBarVisibilityForScreen();
+            _detailView.PlayExitCrossfadeAndHide(() =>
+            {
+                if (_activeScreen == targetSection)
+                {
+                    ShowSection(targetSection, moveFocusToContent: true, preserveScrollPosition: true);
+                }
+            });
+        }
+        else
+        {
+            ShowSection(targetSection, moveFocusToContent: true, preserveScrollPosition: true);
+        }
+    }
+
     private void NavigateBackFromPersonDetail()
     {
         _personCts?.Cancel();
-        if (_currentMeta is not null)
+        if (_navBackStack.Count > 0)
+        {
+            var prev = _navBackStack.Pop();
+            RestoreNavBackEntry(prev, comingFromDetail: false);
+            return;
+        }
+
+        if (_currentMeta is not null && _originBeforeDetail != ActiveScreen.PersonDetail)
         {
             _activeScreen = ActiveScreen.Detail;
             UpdateTopBarVisibilityForScreen();
@@ -293,34 +404,23 @@ public sealed partial class PocMainShell
         }
         else
         {
-            ShowSection(_originBeforeDetail, moveFocusToContent: true, preserveScrollPosition: true);
+            var fallback = _originBeforeDetail == ActiveScreen.PersonDetail ? ActiveScreen.Home : _originBeforeDetail;
+            ShowSection(fallback, moveFocusToContent: true, preserveScrollPosition: true);
         }
     }
 
     private void NavigateBackFromDetail()
     {
         _detailCts?.Cancel();
-        if (_originBeforeDetail == ActiveScreen.PersonDetail)
+        if (_navBackStack.Count > 0)
         {
-            _activeScreen = ActiveScreen.PersonDetail;
-            UpdateTopBarVisibilityForScreen();
-            _personDetailView.Show();
-            _detailView.RaiseToTop();
-            _detailView.PlayExitCrossfadeAndHide(() =>
-            {
-                if (_activeScreen == ActiveScreen.PersonDetail)
-                {
-                    SetOnlyVisible(_personDetailView);
-                    var target = _personDetailView.GetPrimaryFocusView();
-                    if (target is not null) FocusManager.Instance.SetCurrentFocusView(target);
-                }
-            });
+            var prev = _navBackStack.Pop();
+            RestoreNavBackEntry(prev, comingFromDetail: true);
             return;
         }
 
-        // Reveal the underlying origin screen (exact scroll & focused card preserved!) behind _detailView,
-        // then smoothly crossfade _detailView out (~280ms) preserving exact catalog scroll and focus.
-        var targetSection = _originBeforeDetail;
+        // Fallback seguro (pilha vazia): revela a tela de origem (nunca PersonDetail em loop!)
+        var targetSection = _originBeforeDetail == ActiveScreen.PersonDetail ? ActiveScreen.Home : _originBeforeDetail;
         var originView = ResolveSectionView(targetSection);
         originView?.Show();
         _detailView.RaiseToTop();
@@ -400,6 +500,10 @@ public sealed partial class PocMainShell
     private void ShowSection(ActiveScreen section, bool moveFocusToContent, bool preserveScrollPosition = false)
     {
         StopInlineHeroTrailer();
+        if (section is not (ActiveScreen.Detail or ActiveScreen.PersonDetail))
+        {
+            _navBackStack.Clear();
+        }
         _activeScreen = section;
         UpdateTopBarVisibilityForScreen();
         UpdateNuvioTopPillLabel();

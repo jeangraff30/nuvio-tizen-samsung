@@ -414,8 +414,9 @@ public static class NuvioUiComponents
     // ── Universal Nuvio TV Page Background & Liquid Glass Menu/Popup System ──
     // Concentric outer corner radius matching inner pill radius (30–32px) + 14–16px inset padding
     public const float GlassPanelCornerRadius = 46f;
-    public const float GlassBlurRadius = 38f;
-    public static readonly Color GlassPanelBackground = NuvioThemeTokens.FromHex("#1C1C1E", 0.78f);
+    public const float GlassBlurRadius = 96f;
+    public static readonly Color GlassPanelBackground = NuvioThemeTokens.FromHex("#0F1013", 0.54f);
+    public static readonly Color GlassPanelFallbackBackground = NuvioThemeTokens.FromHex("#141518", 0.88f);
     public static readonly Color SettingsPillNormalBg = new Color(1f, 1f, 1f, 0.14f);
 
     /// <summary>
@@ -468,14 +469,14 @@ public static class NuvioUiComponents
     /// </summary>
     public static void ApplyFrostedGlassStyle(View view, float cornerRadius = GlassPanelCornerRadius, float borderWidth = 1.0f)
     {
-        view.BackgroundColor = GlassPanelBackground;
+        bool hasGpuBlur = UiAnimationHelper.TryApplyBackgroundBlur(view, GlassBlurRadius);
+        view.BackgroundColor = hasGpuBlur ? GlassPanelBackground : GlassPanelFallbackBackground;
         view.BorderlineWidth = borderWidth;
         if (borderWidth > 0f)
         {
-            view.BorderlineColor = new Color(1f, 1f, 1f, 0.22f);
+            view.BorderlineColor = new Color(1f, 1f, 1f, 0.20f);
         }
         ApplyCircularRoundedCorners(view, cornerRadius);
-        UiAnimationHelper.TryApplyBackgroundBlur(view, GlassBlurRadius);
         ApplyDepthShadow(view, blurRadius: 34f, opacity: 0.62f, offsetY: 16f, extents: 6f);
     }
 

@@ -111,16 +111,44 @@ public static class UiAnimationHelper
         }
     }
 
-    public static void ScaleFadeIn(View view, int durationMs = 220)
+    /// <summary>
+    /// Standard smooth deceleration bezier curve cubic-bezier(0.22, 1, 0.36, 1) (zero bounce).
+    /// </summary>
+    public static AlphaFunction SmoothDecelCurve() =>
+        new AlphaFunction(new Vector2(0.22f, 1.0f), new Vector2(0.36f, 1.0f));
+
+    /// <summary>
+    /// Evaluates cubic-bezier(0.22, 1, 0.36, 1) for timer-driven GPU/HW-synchronized transitions (e.g. PiP ROI).
+    /// </summary>
+    public static float EvalSmoothDecel(float t)
+    {
+        t = Math.Clamp(t, 0f, 1f);
+        if (t <= 0f) return 0f;
+        if (t >= 1f) return 1f;
+        // Fast Newton-Raphson solve for x(u) = t with P1=(0.22,1.0), P2=(0.36,1.0)
+        float u = t;
+        for (int i = 0; i < 5; i++)
+        {
+            float inv = 1f - u;
+            float x = 3f * inv * inv * u * 0.22f + 3f * inv * u * u * 0.36f + u * u * u;
+            float dx = 3f * inv * inv * 0.22f + 6f * inv * u * (0.36f - 0.22f) + 3f * u * u * (1f - 0.36f);
+            if (MathF.Abs(dx) < 1e-5f) break;
+            u = Math.Clamp(u - (x - t) / dx, 0f, 1f);
+        }
+        float invU = 1f - u;
+        return Math.Clamp(3f * invU * invU * u * 1.0f + 3f * invU * u * u * 1.0f + u * u * u, 0f, 1f);
+    }
+
+    public static void ScaleFadeIn(View view, int durationMs = 220, float startScale = 0.95f)
     {
         try
         {
             view.Opacity = 0.02f;
-            view.Scale = new Vector3(0.95f, 0.95f, 1f);
+            view.Scale = new Vector3(startScale, startScale, 1f);
             view.Show();
             var anim = new Animation(durationMs)
             {
-                DefaultAlphaFunction = new AlphaFunction(AlphaFunction.BuiltinFunctions.EaseOutSine)
+                DefaultAlphaFunction = SmoothDecelCurve()
             };
             anim.AnimateTo(view, "Opacity", 1.0f);
             anim.AnimateTo(view, "Scale", new Vector3(1f, 1f, 1f));
@@ -131,6 +159,38 @@ public static class UiAnimationHelper
             view.Opacity = 1.0f;
             view.Scale = new Vector3(1f, 1f, 1f);
             view.Show();
+        }
+    }
+
+    public static void ScaleFadeOutAndHide(View view, int durationMs = 165, float endScale = 0.85f, Action? onFinished = null)
+    {
+        if (!view.Visibility)
+        {
+            onFinished?.Invoke();
+            return;
+        }
+        try
+        {
+            var anim = new Animation(durationMs)
+            {
+                DefaultAlphaFunction = SmoothDecelCurve()
+            };
+            anim.AnimateTo(view, "Opacity", 0.0f);
+            anim.AnimateTo(view, "Scale", new Vector3(endScale, endScale, 1f));
+            TrackAndPlay(anim, () =>
+            {
+                view.Hide();
+                view.Opacity = 1.0f;
+                view.Scale = new Vector3(1f, 1f, 1f);
+                onFinished?.Invoke();
+            });
+        }
+        catch
+        {
+            view.Hide();
+            view.Opacity = 1.0f;
+            view.Scale = new Vector3(1f, 1f, 1f);
+            onFinished?.Invoke();
         }
     }
 

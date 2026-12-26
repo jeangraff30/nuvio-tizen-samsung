@@ -20,13 +20,15 @@ namespace Nuvio.Tizen.Poc.UI;
 public sealed class DetailView : View
 {
     private const float Stage1PeekY = 1026f;
-    private const float SeriesHeaderHeight = 244f;
-    private const float MovieHeaderHeightWithTrailers = 196f;
-    private const float MovieHeaderHeightCompact = 152f;
+    private const float SeriesHeaderHeight = 276f;
+    private const float MovieHeaderHeightWithTrailers = 232f;
+    private const float MovieHeaderHeightCompact = 186f;
 
     private readonly PosterImageCache _imageCache;
     private readonly ImageView _ambientBackdrop;
-    private readonly View _blurVeil;
+    private readonly View _stage2BlurContainer;
+    private readonly ImageView _stage2BlurBackdrop;
+    private readonly View _stage2BlurPass;
     private readonly View _stage2Header;
     private readonly NuvioVerticalList _sectionsList;
     private readonly View _heroLayer;
@@ -43,6 +45,9 @@ public sealed class DetailView : View
     private bool _isStage2Deep;
     private float _activeStage2HeaderH = SeriesHeaderHeight;
     private int _episodesBuildGen;
+    private int _entryCrossfadeGen;
+    private global::Tizen.NUI.Timer? _entryRevealWaitTimer;
+    private Action? _pendingEntryRevealAction;
     private long _entryStartedTicks;
     private Action? _hydrateEpisodesAction;
     private Animation? _modeTransitionAnim;
@@ -52,6 +57,7 @@ public sealed class DetailView : View
     private IReadOnlySet<string> _watchedEpisodeKeys = new HashSet<string>();
 
     private NuvioFocusableCard? _primaryHeroPlayBtn;
+    private TextLabel? _primaryHeroPlayLabel;
     private ImageView? _heroLibIcon;
     private ImageView? _heroWatchedIcon;
     private View? _lastFocusedSeasonBtn;
@@ -61,6 +67,7 @@ public sealed class DetailView : View
     private NuvioScrollRow? _activeEpisodesScrollRow;
     private readonly Dictionary<int, View> _activeEpisodeCardsByNumber = new();
     private readonly Dictionary<(int Season, int Episode), (TextLabel Label, string? Released, bool HasCert)> _episodeFooterTargets = new();
+    private readonly Dictionary<(int Season, int Episode), Action> _episodeStatusRefreshers = new();
 
     private sealed class SectionHeaderState
     {
@@ -100,39 +107,66 @@ public sealed class DetailView : View
         BackgroundColor = NuvioThemeTokens.Background;
         ClippingMode = ClippingModeType.ClipToBoundingBox;
 
-        // Crisp full-resolution backdrop + authentic Nuvio TV GPU Gaussian blur veil for Stage 2
-        // (_blurVeil stays hidden while Stage 1 full-screen Hero covers the screen, so Stage 1 has 0 FBO cost!)
+        // Crisp full-resolution Stage 1 Hero backdrop (zero vertical poster swap mid-entry!)
         _ambientBackdrop = new ImageView
         {
             Position = new Position(0, 0),
             Size = new Size(NuvioThemeTokens.ViewportWidth, NuvioThemeTokens.ViewportHeight),
             FittingMode = FittingModeType.ScaleToFill
         };
+        _ambientBackdrop.ResourceReady += (_, _) => _pendingEntryRevealAction?.Invoke();
         Add(_ambientBackdrop);
 
-        _blurVeil = new View
+        // Stage 2 Atmospheric Color-Cloud Blur Backdrop (hidden in Stage 1 = 0 FBO cost!):
+        // 1) Low-res 96x54 downsampled backdrop multiplied by 0.54 exposure (deep saturated colors, zero milky wash!)
+        // 2) Heavy GPU blur pass (radius 96) melting all shapes into an organic atmospheric color cloud
+        // 3) Progressive vertical dark scrim (top lets colors breathe; bottom deepens to rich dark charcoal for readable text)
+        _stage2BlurContainer = new View
         {
             Position = new Position(0, 0),
             Size = new Size(NuvioThemeTokens.ViewportWidth, NuvioThemeTokens.ViewportHeight),
-            BackgroundColor = NuvioThemeTokens.FromHex("#121212", 0.36f)
+            BackgroundColor = Color.Black,
+            Opacity = 0f
         };
-        bool hasGpuBlur = UiAnimationHelper.TryApplyBackgroundBlur(_blurVeil, 44f);
+
+        _stage2BlurBackdrop = new ImageView
+        {
+            Position = new Position(0, 0),
+            Size = new Size(NuvioThemeTokens.ViewportWidth, NuvioThemeTokens.ViewportHeight),
+            FittingMode = FittingModeType.ScaleToFill,
+            // Reduce exposure ~46% via direct RGB multiplication (darkens without graying/washing out color saturation!)
+            Color = new Color(0.54f, 0.54f, 0.54f, 1.0f)
+        };
+        _stage2BlurContainer.Add(_stage2BlurBackdrop);
+
+        _stage2BlurPass = new View
+        {
+            Position = new Position(0, 0),
+            Size = new Size(NuvioThemeTokens.ViewportWidth, NuvioThemeTokens.ViewportHeight),
+            BackgroundColor = Color.Transparent
+        };
+        bool hasGpuBlur = UiAnimationHelper.TryApplyBackgroundBlur(_stage2BlurPass, 96f);
         if (!hasGpuBlur)
         {
-            hasGpuBlur = UiAnimationHelper.TryApplyGaussianBlur(_ambientBackdrop, 42f);
-            if (!hasGpuBlur)
-            {
-                _blurVeil.BackgroundColor = NuvioThemeTokens.FromHex("#121212", 0.62f);
-            }
+            UiAnimationHelper.TryApplyGaussianBlur(_stage2BlurBackdrop, 88f);
         }
-        _blurVeil.Hide();
-        Add(_blurVeil);
+        _stage2BlurContainer.Add(_stage2BlurPass);
+
+        _stage2BlurContainer.Add(PlayerVisualHelper.CreateVerticalGradient(
+            0f, 0f, NuvioThemeTokens.ViewportWidth, NuvioThemeTokens.ViewportHeight,
+            (0.00f, new Color(0f, 0f, 0f, 0.14f)),
+            (0.36f, new Color(0f, 0f, 0f, 0.34f)),
+            (0.66f, new Color(0f, 0f, 0f, 0.72f)),
+            (1.00f, new Color(0f, 0f, 0f, 0.94f))));
+
+        _stage2BlurContainer.Hide();
+        Add(_stage2BlurContainer);
 
         Add(PlayerVisualHelper.CreateVerticalGradient(
             0f, 0f, NuvioThemeTokens.ViewportWidth, NuvioThemeTokens.ViewportHeight,
-            (0.0f, NuvioThemeTokens.FromHex("#121212", 0.14f)),
-            (0.55f, NuvioThemeTokens.FromHex("#121212", 0.26f)),
-            (1.0f, NuvioThemeTokens.FromHex("#000000", 0.58f))));
+            (0.0f, NuvioThemeTokens.FromHex("#121212", 0.08f)),
+            (0.60f, NuvioThemeTokens.FromHex("#121212", 0.16f)),
+            (1.0f, NuvioThemeTokens.FromHex("#000000", 0.44f))));
 
         // Full-Screen Nuvio TV Cinema Hero placed BEHIND _sectionsList so peeking episode/trailer cards
         // at Y=1004..1080 are 100% bright and unshadowed, and no dark scrim ever passes over Stage 2!
@@ -216,66 +250,93 @@ public sealed class DetailView : View
         ClearStage2Header();
         ClearHeroLayer();
         _primaryHeroPlayBtn = null;
+        _primaryHeroPlayLabel = null;
         _heroLibIcon = null;
         _heroWatchedIcon = null;
         _isScrolledDown = false;
         _isStage2Deep = false;
         _modeTransitionAnim?.Stop();
         try { _overlayRevealAnim?.Stop(); _overlayRevealAnim?.Dispose(); _overlayRevealAnim = null; } catch { }
-        _blurVeil.PositionY = 0f;
-        _blurVeil.Opacity = 0f;
-        _blurVeil.Hide();
-        _stage2Header.PositionY = 96f;
+        _stage2BlurContainer.PositionY = 0f;
+        _stage2BlurContainer.Opacity = 0f;
+        _stage2BlurContainer.Hide();
+        _ambientBackdrop.Show();
+        _stage2Header.PositionY = 110f;
         _stage2Header.Opacity = 0f;
         _sectionsList.PositionY = Stage1PeekY + 14f;
         _sectionsList.Opacity = 0f;
         _loadingLabel.Hide();
 
-        // Etapa 1 (0ms -> 350ms): Crossfade limpo para a arte full-bleed em tela cheia sobre o catálogo (sem textos ainda)
-        _entryStartedTicks = Environment.TickCount64;
-        try
+        // Etapa 1 (0ms -> 300ms): Mantém o catálogo visível por baixo (Opacity=0) até o backdrop 16:9 definitivo
+        // ficar pronto na GPU (teto curto de 320ms), evitando tanto tela preta quanto troca de imagem no meio!
+        int entryGen = ++_entryCrossfadeGen;
+        CancelPendingEntryWait();
+        Opacity = 0f;
+
+        void StartStage1Crossfade()
         {
-            var oldEntry = _entryFadeAnim;
-            _entryFadeAnim = null;
-            try { oldEntry?.Stop(); oldEntry?.Dispose(); } catch { }
-            Opacity = 0f;
-            var anim = new Animation(350)
+            if (entryGen != _entryCrossfadeGen) return;
+            CancelPendingEntryWait();
+            _entryStartedTicks = Environment.TickCount64;
+            try
             {
-                DefaultAlphaFunction = new AlphaFunction(new Vector2(0.22f, 1.0f), new Vector2(0.36f, 1.0f))
-            };
-            anim.AnimateTo(this, "Opacity", 1.0f);
-            anim.Finished += (_, _) => onBackgroundCovered?.Invoke();
-            _entryFadeAnim = anim;
-            anim.Play();
-        }
-        catch
-        {
-            Opacity = 1f;
-            onBackgroundCovered?.Invoke();
+                var oldEntry = _entryFadeAnim;
+                _entryFadeAnim = null;
+                try { oldEntry?.Stop(); oldEntry?.Dispose(); } catch { }
+                var anim = new Animation(300)
+                {
+                    DefaultAlphaFunction = new AlphaFunction(new Vector2(0.22f, 1.0f), new Vector2(0.36f, 1.0f))
+                };
+                anim.AnimateTo(this, "Opacity", 1.0f);
+                anim.Finished += (_, _) =>
+                {
+                    if (entryGen == _entryCrossfadeGen) onBackgroundCovered?.Invoke();
+                };
+                _entryFadeAnim = anim;
+                anim.Play();
+            }
+            catch
+            {
+                Opacity = 1f;
+                onBackgroundCovered?.Invoke();
+            }
         }
 
-        // Mantém a interface oculta inicialmente para entrar na Etapa 2 (300ms -> 650ms) com fade + leve subida
-        _heroLayer.PositionY = 14f;
+        // Mantém a interface oculta inicialmente para entrar na Etapa 2 (~300ms -> 600ms) com fade + leve subida (+8px -> 0)
+        _heroLayer.PositionY = 8f;
         _heroLayer.Opacity = 0f;
         _heroLayer.Show();
 
         var candidateBg = IsRealHorizontalBackdrop(preview.Background, preview.Poster)
             ? preview.Background
             : (IsRealHorizontalBackdrop(preview.LandscapePoster, preview.Poster) ? preview.LandscapePoster : null);
-        // Não exibe o pôster vertical esticado no carregamento inicial; aguarda o backdrop horizontal do BindMeta
+
         if (!string.IsNullOrWhiteSpace(candidateBg))
         {
-            if (!string.Equals(_loadedBackdropUrl, candidateBg, StringComparison.Ordinal))
+            bool bgAlreadyCached = _imageCache.IsCachedOnDisk(candidateBg, isBackdrop: true, maxWidthHint: 1280);
+            bool alreadyLoadedSame = string.Equals(_loadedBackdropUrl, candidateBg, StringComparison.Ordinal);
+
+            if (!alreadyLoadedSame)
             {
                 _loadedBackdropUrl = candidateBg;
                 _loadedBackdropIsRealBackground = true;
-                // Limpa imediatamente o fundo da série anterior antes de carregar o novo com fade suave
-                _imageCache.LoadInto(_ambientBackdrop, candidateBg, isBackdrop: true, desiredWidth: 1280, desiredHeight: 720, clearBeforeLoad: true, fadeInOnLoad: true);
+                if (!bgAlreadyCached)
+                {
+                    _pendingEntryRevealAction = StartStage1Crossfade;
+                    ScheduleEntryRevealSafetyTimeout(entryGen, StartStage1Crossfade, 320u);
+                }
+                _imageCache.LoadInto(_ambientBackdrop, candidateBg, isBackdrop: true, desiredWidth: 1280, desiredHeight: 720, clearBeforeLoad: true, fadeInOnLoad: false);
+                _imageCache.LoadSoftBlurredBackdropInto(_stage2BlurBackdrop, candidateBg, sourceWidthHint: 1280);
             }
             else
             {
                 _loadedBackdropIsRealBackground = true;
                 _ambientBackdrop.Opacity = 1f;
+            }
+
+            if (bgAlreadyCached || alreadyLoadedSame)
+            {
+                StartStage1Crossfade();
             }
         }
         else
@@ -283,7 +344,38 @@ public sealed class DetailView : View
             _loadedBackdropUrl = string.Empty;
             _loadedBackdropIsRealBackground = false;
             _imageCache.ReleaseFrom(_ambientBackdrop);
+            _imageCache.ReleaseFrom(_stage2BlurBackdrop);
+            // Sem backdrop no preview: aguarda até 320ms o BindMeta entregar o backdrop horizontal real antes de revelar
+            _pendingEntryRevealAction = StartStage1Crossfade;
+            ScheduleEntryRevealSafetyTimeout(entryGen, StartStage1Crossfade, 320u);
         }
+    }
+
+    private void CancelPendingEntryWait()
+    {
+        _pendingEntryRevealAction = null;
+        var t = _entryRevealWaitTimer;
+        _entryRevealWaitTimer = null;
+        if (t is not null)
+        {
+            try { t.Stop(); } catch { }
+            UiThreadDispatcher.Post(() => { try { t.Dispose(); } catch { } });
+        }
+    }
+
+    private void ScheduleEntryRevealSafetyTimeout(int entryGen, Action revealAction, uint timeoutMs)
+    {
+        var timer = new global::Tizen.NUI.Timer(timeoutMs);
+        _entryRevealWaitTimer = timer;
+        timer.Tick += (_, _) =>
+        {
+            if (ReferenceEquals(_entryRevealWaitTimer, timer)) _entryRevealWaitTimer = null;
+            try { timer.Stop(); } catch { }
+            UiThreadDispatcher.Post(() => { try { timer.Dispose(); } catch { } });
+            if (entryGen == _entryCrossfadeGen) revealAction();
+            return false;
+        };
+        timer.Start();
     }
 
     private static bool IsRealHorizontalBackdrop(string? url, string? posterUrl)
@@ -344,15 +436,94 @@ public sealed class DetailView : View
         {
             _loadedBackdropUrl = bg!;
             _loadedBackdropIsRealBackground = metaHasRealBg;
-            _imageCache.LoadInto(_ambientBackdrop, bg!, isBackdrop: true, desiredWidth: 1280, desiredHeight: 720, clearBeforeLoad: _ambientBackdrop.Opacity < 0.1f, fadeInOnLoad: true);
+            bool waitingForInitialReveal = _pendingEntryRevealAction is not null;
+            _imageCache.LoadInto(_ambientBackdrop, bg!, isBackdrop: true, desiredWidth: 1280, desiredHeight: 720, clearBeforeLoad: _ambientBackdrop.Opacity < 0.1f, fadeInOnLoad: !waitingForInitialReveal);
+            _imageCache.LoadSoftBlurredBackdropInto(_stage2BlurBackdrop, bg!, sourceWidthHint: 1280);
         }
 
         RebuildAllSections(focusPrimary: !keepCurrentStage, animateHeroFadeIn: animateHeroIn, restoreExactFocus: keepCurrentStage);
     }
 
+    public bool TryRefreshProgressInPlace(
+        MetaDetail meta,
+        bool inLibrary,
+        bool isMovieWatched,
+        IReadOnlyDictionary<string, WatchProgressEntry> progressMap,
+        IReadOnlySet<string> watchedEpisodeKeys)
+    {
+        if (_currentMeta is null ||
+            !string.Equals(_currentMeta.Id, meta.Id, StringComparison.OrdinalIgnoreCase) ||
+            _primaryHeroPlayBtn is null)
+        {
+            return false;
+        }
+
+        _currentMeta = meta;
+        _progressMap = progressMap;
+        _watchedEpisodeKeys = watchedEpisodeKeys;
+        UpdateBookmarkAndWatchedState(inLibrary, isMovieWatched);
+
+        // Update materialized episode status bars/icons in place (0ms, zero layout teardown or thumbnail reload!)
+        foreach (var refresher in _episodeStatusRefreshers.Values)
+        {
+            refresher();
+        }
+
+        // Keep Hero Play button text synced with the latest episode to resume/watch next
+        bool isSeries = meta.Type.Equals("series", StringComparison.OrdinalIgnoreCase) && meta.Videos.Count > 0;
+        if (isSeries && _primaryHeroPlayLabel is not null)
+        {
+            var featuredEp = PickFeaturedEpisode(meta);
+            _primaryHeroPlayLabel.Text = featuredEp is not null
+                ? $"Reproduzir T{featuredEp.Season}E{featuredEp.Episode}"
+                : "Reproduzir episódio";
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// Sincroniza a temporada selecionada e o foco do carrossel de episódios com o último episódio assistido
+    /// durante a sessão de reprodução (ex.: iniciou no EP 5, avançou para EP 6 e EP 7 e apertou Voltar -> seleciona EP 7!).
+    /// </summary>
+    public void SyncFocusToEpisode(int season, int episode)
+    {
+        if (_currentMeta is null || season <= 0 || episode <= 0) return;
+        bool isSeries = _currentMeta.Type.Equals("series", StringComparison.OrdinalIgnoreCase) && _currentMeta.Videos.Count > 0;
+        if (!isSeries) return;
+
+        var seasons = _currentMeta.Videos.Select(v => v.Season).Where(s => s > 0).Distinct().OrderBy(s => s).ToList();
+        if (!seasons.Contains(season)) return;
+
+        _lastFocusedEpisodeNumber = episode;
+        _lastFocusWasSeasonPill = false;
+
+        if (_selectedSeason != season)
+        {
+            _selectedSeason = season;
+            RebuildAllSections(focusPrimary: false, animateHeroFadeIn: false, restoreExactFocus: true);
+            return;
+        }
+
+        if (_activeEpisodeCardsByNumber.TryGetValue(episode, out var epCard) && epCard.GetParent() is not null)
+        {
+            var seasonEps = _currentMeta.Videos.Where(v => v.Season == _selectedSeason).OrderBy(v => v.Episode).ToList();
+            int epIdx = seasonEps.FindIndex(v => v.Episode == episode);
+            if (epIdx >= 0)
+            {
+                _activeEpisodesScrollRow?.ScrollToIndex(epIdx, animate: false);
+            }
+            if (_isScrolledDown)
+            {
+                FocusManager.Instance.SetCurrentFocusView(epCard);
+            }
+        }
+    }
+
     public void PlayExitCrossfadeAndHide(Action onFinished)
     {
         _episodesBuildGen++;
+        _entryCrossfadeGen++;
+        CancelPendingEntryWait();
         try
         {
             _modeTransitionAnim?.Stop();
@@ -361,7 +532,7 @@ public sealed class DetailView : View
             _entryFadeAnim = null;
             try { oldEntry?.Stop(); oldEntry?.Dispose(); } catch { }
 
-            var anim = new Animation(280)
+            var anim = new Animation(230)
             {
                 DefaultAlphaFunction = new AlphaFunction(new Vector2(0.22f, 1.0f), new Vector2(0.36f, 1.0f))
             };
@@ -414,12 +585,14 @@ public sealed class DetailView : View
         ClearStage2Header();
         ClearHeroLayer();
         _primaryHeroPlayBtn = null;
+        _primaryHeroPlayLabel = null;
         _heroLibIcon = null;
         _heroWatchedIcon = null;
         _lastFocusedSeasonBtn = null;
         _activeEpisodesScrollRow = null;
         _hydrateEpisodesAction = null;
         _activeEpisodeCardsByNumber.Clear();
+        _episodeStatusRefreshers.Clear();
         _sectionHeaders.Clear();
         _activeSectionHeaderIdx = -1;
 
@@ -516,10 +689,12 @@ public sealed class DetailView : View
         {
             _isScrolledDown = false;
             _isStage2Deep = false;
-            _blurVeil.PositionY = 0f;
-            _blurVeil.Opacity = 0f;
-            _blurVeil.Hide();
-            _stage2Header.PositionY = 96f;
+            _ambientBackdrop.Opacity = 1f;
+            _ambientBackdrop.Show();
+            _stage2BlurContainer.PositionY = 0f;
+            _stage2BlurContainer.Opacity = 0f;
+            _stage2BlurContainer.Hide();
+            _stage2Header.PositionY = 110f;
             _stage2Header.Opacity = 0f;
             _stage2Header.Show();
             _heroLayer.Show();
@@ -545,13 +720,15 @@ public sealed class DetailView : View
         }
         else if (_isScrolledDown)
         {
-            _blurVeil.PositionY = 0f;
-            _blurVeil.Opacity = 1f;
-            _blurVeil.Show();
+            _ambientBackdrop.Opacity = 1f;
+            _ambientBackdrop.Show();
+            _stage2BlurContainer.PositionY = 0f;
+            _stage2BlurContainer.Opacity = 1f;
+            _stage2BlurContainer.Show();
             _stage2Header.PositionY = _isStage2Deep ? -_activeStage2HeaderH : 0f;
             _stage2Header.Opacity = _isStage2Deep ? 0f : 1f;
             _stage2Header.Show();
-            _heroLayer.PositionY = -520f;
+            _heroLayer.PositionY = -440f;
             _heroLayer.Opacity = 0f;
             _heroLayer.Show();
             _sectionsList.PositionY = _isStage2Deep ? 0f : _activeStage2HeaderH;
@@ -606,14 +783,14 @@ public sealed class DetailView : View
             _overlayRevealAnim?.Dispose();
 
             _heroLayer.Opacity = 0f;
-            _heroLayer.PositionY = 14f;
+            _heroLayer.PositionY = 8f;
             _sectionsList.Opacity = 0f;
-            _sectionsList.PositionY = Stage1PeekY + 14f;
+            _sectionsList.PositionY = Stage1PeekY + 8f;
 
-            // Ensure Stage 2 overlay reveal starts around ~280-300ms after Stage 1 full-bleed crossfade began
+            // Ensure Stage 2 overlay reveal starts around ~300ms after Stage 1 full-bleed crossfade began
             long elapsed = Environment.TickCount64 - _entryStartedTicks;
-            int delayMs = elapsed >= 0 && elapsed < 280 ? (int)(280 - elapsed) : 0;
-            const int revealMs = 350;
+            int delayMs = elapsed >= 0 && elapsed < 300 ? (int)(300 - elapsed) : 0;
+            const int revealMs = 300;
 
             var anim = new Animation(delayMs + revealMs)
             {
@@ -645,8 +822,8 @@ public sealed class DetailView : View
         _isStage2Deep = deep;
 
         float headerH = _activeStage2HeaderH;
-        const float heroSlideY = -520f;
-        const float headerRiseStartY = 96f;
+        const float heroSlideY = -440f;
+        const float headerRiseStartY = 110f;
 
         float targetHeroY = scrolledDown ? heroSlideY : 0f;
         float targetHeroOpacity = scrolledDown ? 0f : 1f;
@@ -664,18 +841,17 @@ public sealed class DetailView : View
         {
             if (_modeTransitionAnim is null)
             {
-                // Synchronized 480ms tvOS choreography: cubic-bezier(0.22, 1, 0.36, 1) — smooth deceleration, zero bounce
-                _modeTransitionAnim = new Animation(480)
+                // Synchronized 400ms fluid scroll-snap choreography: cubic-bezier(0.22, 1, 0.36, 1)
+                _modeTransitionAnim = new Animation(400)
                 {
-                    DefaultAlphaFunction = new AlphaFunction(new Vector2(0.22f, 1.0f), new Vector2(0.36f, 1.0f))
+                    DefaultAlphaFunction = UiAnimationHelper.SmoothDecelCurve()
                 };
                 _modeTransitionAnim.Finished += (_, _) =>
                 {
-                    // Hide only _blurVeil in Stage 1 (0 FBO cost); keep _heroLayer & _stage2Header shown at Opacity=0
-                    // so DALi FocusManager UpFocusableView/DownFocusableView ALWAYS resolves focus back and forth!
+                    // Hide _stage2BlurContainer in Stage 1 so Stage 1 stays at 0 FBO blur cost
                     if (!_isScrolledDown)
                     {
-                        _blurVeil.Hide();
+                        _stage2BlurContainer.Hide();
                     }
                 };
             }
@@ -687,72 +863,74 @@ public sealed class DetailView : View
 
             _sectionsList.Opacity = 1f;
             _sectionsList.Show();
-            _blurVeil.PositionY = 0f;
+            _ambientBackdrop.Opacity = 1f;
+            _ambientBackdrop.Show();
+            _stage2BlurContainer.PositionY = 0f;
 
             if (scrolledDown && !wasScrolledDown)
             {
-                // ── Estado A -> Estado B (480ms synchronized choreography) ──
-                // 1. Static backdrop crossfade (0..320ms) into blurred ambient background
-                if (!_blurVeil.Visibility)
+                // ── Descendo: 1º Estágio -> 2º Estágio (400ms) ──
+                // 1. Static full-bleed backdrop crossfades smoothly into deep atmospheric color-cloud blur (0..220ms)
+                if (!_stage2BlurContainer.Visibility)
                 {
-                    _blurVeil.Opacity = 0f;
-                    _blurVeil.Show();
+                    _stage2BlurContainer.Opacity = 0f;
+                    _stage2BlurContainer.Show();
                 }
-                _modeTransitionAnim.AnimateTo(_blurVeil, "Opacity", 1f, 0, 320);
+                _modeTransitionAnim.AnimateTo(_stage2BlurContainer, "Opacity", 1f, 0, 220);
 
-                // 2. Hero info block slides UP (-520px) + fades OUT cleanly (0..260ms)
+                // 2. Hero block slides UP (-440px) + fades OUT cleanly (0..220ms)
                 _heroLayer.Show();
-                _modeTransitionAnim.AnimateTo(_heroLayer, "PositionY", heroSlideY, 0, 420);
-                _modeTransitionAnim.AnimateTo(_heroLayer, "Opacity", 0f, 0, 260);
+                _modeTransitionAnim.AnimateTo(_heroLayer, "PositionY", heroSlideY, 0, 380);
+                _modeTransitionAnim.AnimateTo(_heroLayer, "Opacity", 0f, 0, 220);
 
-                // 3. Centered Logo + Season header RISES UP (+96 -> 0) + fades IN (100..440ms)
+                // 3. Centered logo/title rises UP (+110 -> 0) in sync with Episodes + fades IN (60..360ms)
                 if (!deep)
                 {
                     _stage2Header.PositionY = headerRiseStartY;
                     _stage2Header.Opacity = 0f;
                     _stage2Header.Show();
-                    _modeTransitionAnim.AnimateTo(_stage2Header, "PositionY", 0f, 80, 480);
-                    _modeTransitionAnim.AnimateTo(_stage2Header, "Opacity", 1f, 100, 440);
+                    _modeTransitionAnim.AnimateTo(_stage2Header, "PositionY", 0f, 40, 400);
+                    _modeTransitionAnim.AnimateTo(_stage2Header, "Opacity", 1f, 60, 360);
                 }
 
-                // 4. Episodes & Trailers container glides UP continuously from bottom peek to Stage 2 (0..480ms, zero fade)
-                _modeTransitionAnim.AnimateTo(_sectionsList, "PositionY", targetSectionsY, 0, 480);
+                // 4. Episodes & Trailers block slides UP continuously from bottom peek to Stage 2 (0..400ms)
+                _modeTransitionAnim.AnimateTo(_sectionsList, "PositionY", targetSectionsY, 0, 400);
             }
             else if (!scrolledDown && wasScrolledDown)
             {
-                // ── Symmetric Reverse: Estado B -> Estado A (480ms) ──
+                // ── Subindo: 2º Estágio -> 1º Estágio (400ms, exact symmetric reverse) ──
                 _sectionsList.ScrollToY(0f, animate: false);
 
-                // 1. Crisp Hero artwork fades back in over ambient background (80..380ms)
-                _modeTransitionAnim.AnimateTo(_blurVeil, "Opacity", 0f, 60, 380);
+                // 1. Atmospheric blur fades out cleanly on the second half (160..400ms), revealing crisp Hero artwork
+                _modeTransitionAnim.AnimateTo(_stage2BlurContainer, "Opacity", 0f, 160, 400);
 
-                // 2. Hero info block descends smoothly from top (-520 -> 0) with fade-in (100..460ms)
+                // 2. Hero block slides DOWN from top (-440 -> 0) + fades IN (100..380ms)
                 if (!_heroLayer.Visibility)
                 {
                     _heroLayer.PositionY = heroSlideY;
                     _heroLayer.Opacity = 0f;
                     _heroLayer.Show();
                 }
-                _modeTransitionAnim.AnimateTo(_heroLayer, "PositionY", 0f, 0, 480);
-                _modeTransitionAnim.AnimateTo(_heroLayer, "Opacity", 1f, 100, 440);
+                _modeTransitionAnim.AnimateTo(_heroLayer, "PositionY", 0f, 0, 400);
+                _modeTransitionAnim.AnimateTo(_heroLayer, "Opacity", 1f, 100, 380);
 
-                // 3. Centered header descends slightly (0 -> +96) and fades out (0..260ms)
+                // 3. Centered header slides DOWN (0 -> +110) + fades OUT (0..200ms)
                 if (_stage2Header.Visibility)
                 {
-                    _modeTransitionAnim.AnimateTo(_stage2Header, "PositionY", headerRiseStartY, 0, 340);
-                    _modeTransitionAnim.AnimateTo(_stage2Header, "Opacity", 0f, 0, 240);
+                    _modeTransitionAnim.AnimateTo(_stage2Header, "PositionY", headerRiseStartY, 0, 300);
+                    _modeTransitionAnim.AnimateTo(_stage2Header, "Opacity", 0f, 0, 200);
                 }
 
-                // 4. Episodes & Trailers container glides smoothly back down to bottom peek (0..480ms)
-                _modeTransitionAnim.AnimateTo(_sectionsList, "PositionY", Stage1PeekY, 0, 480);
+                // 4. Episodes & Trailers block slides DOWN smoothly back to bottom peek (0..400ms)
+                _modeTransitionAnim.AnimateTo(_sectionsList, "PositionY", Stage1PeekY, 0, 400);
             }
             else if (scrolledDown && wasScrolledDown && deep != wasDeep)
             {
                 // ── Stage 2 Top <-> Stage 2 Deep (Episodes/Seasons <-> Trailers/Related/Cast) ──
                 _stage2Header.Show();
-                _modeTransitionAnim.AnimateTo(_stage2Header, "PositionY", targetHeaderY, 0, 340);
-                _modeTransitionAnim.AnimateTo(_stage2Header, "Opacity", targetHeaderOpacity, 0, 280);
-                _modeTransitionAnim.AnimateTo(_sectionsList, "PositionY", targetSectionsY, 0, 360);
+                _modeTransitionAnim.AnimateTo(_stage2Header, "PositionY", targetHeaderY, 0, 320);
+                _modeTransitionAnim.AnimateTo(_stage2Header, "Opacity", targetHeaderOpacity, 0, 260);
+                _modeTransitionAnim.AnimateTo(_sectionsList, "PositionY", targetSectionsY, 0, 340);
             }
 
             _modeTransitionAnim.Play();
@@ -761,20 +939,14 @@ public sealed class DetailView : View
         {
             _sectionsList.Opacity = 1f;
             _sectionsList.PositionY = targetSectionsY;
-            _blurVeil.PositionY = 0f;
-            _blurVeil.Opacity = targetBlurOpacity;
+            _stage2BlurContainer.PositionY = 0f;
+            _stage2BlurContainer.Opacity = targetBlurOpacity;
             _heroLayer.PositionY = targetHeroY;
             _heroLayer.Opacity = targetHeroOpacity;
             _stage2Header.PositionY = targetHeaderY;
             _stage2Header.Opacity = targetHeaderOpacity;
-            if (scrolledDown)
-            {
-                _blurVeil.Show();
-            }
-            else
-            {
-                _blurVeil.Hide();
-            }
+            if (scrolledDown) _stage2BlurContainer.Show();
+            else _stage2BlurContainer.Hide();
         }
     }
 
@@ -988,16 +1160,18 @@ public sealed class DetailView : View
             68f, 882f, isSeries ? 316f : 250f, 64f,
             text: playLabelText,
             leadingIconFile: "ic_nuvio_play.svg",
-            out _,
+            out var playLbl,
             out _);
         playBtn.Activated += (_, _) =>
         {
-            if (isSeries && featuredEp is not null) PlayEpisodeRequested?.Invoke(meta, featuredEp);
+            var targetEp = isSeries ? (PickFeaturedEpisode(meta) ?? featuredEp) : null;
+            if (isSeries && targetEp is not null) PlayEpisodeRequested?.Invoke(meta, targetEp);
             else PlayMovieRequested?.Invoke(meta);
         };
         section.Add(playBtn);
         heroBtns.Add(playBtn);
         _primaryHeroPlayBtn = playBtn;
+        _primaryHeroPlayLabel = playLbl;
 
         float nextBtnX = (isSeries ? 402f : 336f);
         var libBtn = NuvioUiComponents.CreateCircularIconButton(
@@ -1067,28 +1241,29 @@ public sealed class DetailView : View
         {
             var topLogo = new ImageView
             {
-                Position = new Position((NuvioThemeTokens.ViewportWidth - 360f) / 2f, 34f),
-                Size = new Size(360, 96),
+                Position = new Position((NuvioThemeTokens.ViewportWidth - 510f) / 2f, 34f),
+                Size = new Size(510, 134),
                 FittingMode = FittingModeType.ShrinkToFit
             };
-            _imageCache.LoadInto(topLogo, meta.Logo, isBackdrop: true, desiredWidth: 360, desiredHeight: 96);
+            _imageCache.LoadInto(topLogo, meta.Logo, isBackdrop: true, desiredWidth: 510, desiredHeight: 134);
             _stage2Header.Add(topLogo);
         }
         else
         {
             var titleLbl = new TextLabel
             {
-                Position = new Position(460, 40),
-                Size = new Size(1000, 78),
+                Position = new Position(360, 38),
+                Size = new Size(1200, 126),
                 Text = meta.Name.ToUpperInvariant(),
                 FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-                PixelSize = 44f,
+                PixelSize = 62f,
                 TextColor = Color.White,
+                TextShadow = new TextShadow(new Color(0f, 0f, 0f, 0.30f), new Vector2(0f, 2f), 8f),
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center,
                 Ellipsis = true
             };
-            NuvioUiComponents.ApplyFontWeight(titleLbl, "bold");
+            NuvioUiComponents.ApplyFontWeight(titleLbl, "extraBold");
             _stage2Header.Add(titleLbl);
         }
 
@@ -1096,8 +1271,8 @@ public sealed class DetailView : View
         {
             var trailersLbl = new TextLabel
             {
-                Position = new Position(68, 146),
-                Size = new Size(800, 40),
+                Position = new Position(68, 182),
+                Size = new Size(800, 42),
                 Text = "Trailers e prévias",
                 FontFamily = NuvioThemeTokens.PrimaryFontFamily,
                 PixelSize = 28f,
@@ -1114,88 +1289,128 @@ public sealed class DetailView : View
         var seasons = meta.Videos.Select(v => v.Season).Where(s => s > 0).Distinct().OrderBy(s => s).ToList();
         var eps = meta.Videos.Where(v => v.Season == _selectedSeason).OrderBy(v => v.Episode).ToList();
 
-        // Centered Clearlogo + Season Pills live in _stage2Header (slides into Y=0..244 in Stage 2)
+        // Centered prominent Clearlogo (+40% larger: 510x134) + clean Season bar inside _stage2Header
         if (!string.IsNullOrWhiteSpace(meta.Logo))
         {
             var topLogo = new ImageView
             {
-                Position = new Position((NuvioThemeTokens.ViewportWidth - 360f) / 2f, 38f),
-                Size = new Size(360, 96),
+                Position = new Position((NuvioThemeTokens.ViewportWidth - 510f) / 2f, 34f),
+                Size = new Size(510, 134),
                 FittingMode = FittingModeType.ShrinkToFit
             };
-            _imageCache.LoadInto(topLogo, meta.Logo, isBackdrop: true, desiredWidth: 360, desiredHeight: 96);
+            _imageCache.LoadInto(topLogo, meta.Logo, isBackdrop: true, desiredWidth: 510, desiredHeight: 134);
             _stage2Header.Add(topLogo);
         }
         else
         {
-            _stage2Header.Add(new TextLabel
+            var titleLbl = new TextLabel
             {
-                Position = new Position(460, 44),
-                Size = new Size(1000, 78),
+                Position = new Position(360, 38),
+                Size = new Size(1200, 126),
                 Text = meta.Name.ToUpperInvariant(),
                 FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-                PixelSize = 44f,
+                PixelSize = 62f,
                 TextColor = Color.White,
+                TextShadow = new TextShadow(new Color(0f, 0f, 0f, 0.30f), new Vector2(0f, 2f), 8f),
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center,
                 Ellipsis = true
-            });
+            };
+            NuvioUiComponents.ApplyFontWeight(titleLbl, "extraBold");
+            _stage2Header.Add(titleLbl);
         }
 
-        var seasonRow = new NuvioScrollRow(NuvioThemeTokens.ViewportWidth, 68f, itemWidth: 204f, gap: 16f, paddingLeft: 68f)
-        {
-            Position = new Position(0, 166)
-        };
-        _stage2Header.Add(seasonRow);
-
         var seasonBtns = new List<View>();
-        foreach (var s in seasons)
+        if (seasons.Count <= 1)
         {
-            int seasonNum = s;
-            bool isSelected = seasonNum == _selectedSeason;
-            var btn = new NuvioFocusableCard(
-                width: 196f,
-                height: 54f,
-                normalBackground: isSelected ? new Color(1f, 1f, 1f, 0.24f) : Color.Transparent,
-                focusedBackground: Color.White,
-                focusRingColor: Color.Transparent,
-                cornerRadius: 27f,
-                focusedScale: 1.05f,
-                borderless: true);
-            var lbl = new TextLabel
+            // Single season rule: clean bold white label "Temporada 1" aligned flush with first episode card (NO pill/button!)
+            int singleNum = seasons.Count == 1 ? seasons[0] : 1;
+            var singleLbl = new TextLabel
             {
-                Size = new Size(196, 54),
-                Text = L.F("detail.season_n", seasonNum),
+                Position = new Position(68, 206),
+                Size = new Size(600, 44),
+                Text = L.F("detail.season_n", singleNum),
                 FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-                PixelSize = 23f,
-                TextColor = isSelected ? Color.White : new Color(1f, 1f, 1f, 0.72f),
-                HorizontalAlignment = HorizontalAlignment.Center,
+                PixelSize = 27f,
+                TextColor = Color.White,
+                HorizontalAlignment = HorizontalAlignment.Begin,
                 VerticalAlignment = VerticalAlignment.Center
             };
-            NuvioUiComponents.ApplyFontWeight(lbl, "bold");
-            btn.Add(lbl);
-            btn.FocusGained += (_, _) =>
+            NuvioUiComponents.ApplyFontWeight(singleLbl, "bold");
+            _stage2Header.Add(singleLbl);
+        }
+        else
+        {
+            // Multiple seasons: active season uses sleek translucent frosted glass pill (rgba(255,255,255,0.20));
+            // inactive seasons render as clean borderless bold white text; focused pill flips to solid white + black text!
+            var seasonRow = new NuvioScrollRow(NuvioThemeTokens.ViewportWidth, 72f, itemWidth: 222f, gap: 18f, paddingLeft: 68f, paddingTop: 6f)
             {
-                SetActiveSectionHeader(-1);
-                lbl.TextColor = Color.Black;
-                _lastFocusedSeasonBtn = btn;
-                _lastFocusWasSeasonPill = true;
+                Position = new Position(0, 192)
             };
-            btn.FocusLost += (_, _) => lbl.TextColor = isSelected ? Color.White : new Color(1f, 1f, 1f, 0.72f);
-            btn.Activated += (_, _) =>
+            _stage2Header.Add(seasonRow);
+
+            var activeGlassBg = new Color(1f, 1f, 1f, 0.20f);
+            var inactiveText = new Color(1f, 1f, 1f, 0.88f);
+
+            foreach (var s in seasons)
             {
-                if (_selectedSeason == seasonNum) return;
-                _selectedSeason = seasonNum;
-                RebuildAllSections(focusPrimary: false);
-                if (_lastFocusedSeasonBtn is not null)
+                int seasonNum = s;
+                bool isSelected = seasonNum == _selectedSeason;
+                var btn = new NuvioFocusableCard(
+                    width: 222f,
+                    height: 54f,
+                    normalBackground: isSelected ? activeGlassBg : Color.Transparent,
+                    focusedBackground: Color.White,
+                    focusRingColor: Color.Transparent,
+                    cornerRadius: 27f,
+                    focusedScale: 1.05f,
+                    borderless: true,
+                    animateBackgroundFill: true,
+                    focusAnimDurationMs: 170);
+
+                if (isSelected)
                 {
-                    FocusManager.Instance.SetCurrentFocusView(_lastFocusedSeasonBtn);
+                    UiAnimationHelper.TryApplyBackgroundBlur(btn, 22f);
                 }
-            };
-            btn.LongPressed += (_, _) => SeasonLongPressed?.Invoke(meta, seasonNum);
-            seasonRow.AddItem(btn);
-            seasonBtns.Add(btn);
-            if (isSelected) _lastFocusedSeasonBtn = btn;
+
+                var lbl = new TextLabel
+                {
+                    Size = new Size(222, 54),
+                    Text = L.F("detail.season_n", seasonNum),
+                    FontFamily = NuvioThemeTokens.PrimaryFontFamily,
+                    PixelSize = 25f,
+                    TextColor = isSelected ? Color.White : inactiveText,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                NuvioUiComponents.ApplyFontWeight(lbl, "bold");
+                btn.Add(lbl);
+                btn.FocusGained += (_, _) =>
+                {
+                    SetActiveSectionHeader(-1);
+                    lbl.TextColor = Color.Black;
+                    _lastFocusedSeasonBtn = btn;
+                    _lastFocusWasSeasonPill = true;
+                };
+                btn.FocusLost += (_, _) =>
+                {
+                    lbl.TextColor = isSelected ? Color.White : inactiveText;
+                };
+                btn.Activated += (_, _) =>
+                {
+                    if (_selectedSeason == seasonNum) return;
+                    _selectedSeason = seasonNum;
+                    RebuildAllSections(focusPrimary: false);
+                    if (_lastFocusedSeasonBtn is not null)
+                    {
+                        FocusManager.Instance.SetCurrentFocusView(_lastFocusedSeasonBtn);
+                    }
+                };
+                btn.LongPressed += (_, _) => SeasonLongPressed?.Invoke(meta, seasonNum);
+                seasonRow.AddItem(btn);
+                seasonBtns.Add(btn);
+                if (isSelected) _lastFocusedSeasonBtn = btn;
+            }
         }
 
         // Episode Cards Row starts right at Y=0 inside _sectionsList so the REAL episode cards peek cleanly at Y=1004 in Stage 1!
@@ -1286,8 +1501,6 @@ public sealed class DetailView : View
             thumbBox.Add(epScrim);
 
             var progKey = WatchProgressEntry.BuildProgressKey(contentId, episode.Season, episode.Episode);
-            bool hasProg = _progressMap.TryGetValue(progKey, out var prog) && prog is { IsCompleted: false, PositionMs: > 5_000 };
-            bool epWatched = _watchedEpisodeKeys.Contains($"{meta.Id}:{episode.Season}:{episode.Episode}") || (prog?.IsCompleted == true);
 
             // Bottom-left inline status row:
             // - In progress (EP 1): [▶] [====--] 47 min (remaining)
@@ -1301,61 +1514,39 @@ public sealed class DetailView : View
                 Layout = new LinearLayout
                 {
                     LinearOrientation = LinearLayout.Orientation.Horizontal,
-                    CellPadding = new Size2D(8, 0),
+                    CellPadding = new Size2D(0, 0),
                     VerticalAlignment = VerticalAlignment.Center
                 }
             };
 
-            string statusIconFile = epWatched && !hasProg ? "ic_nuvio_replay.svg" : "ic_nuvio_play.svg";
-            float statusIconSz = epWatched && !hasProg ? 21f : 20f;
-            var statusIcon = NuvioUiComponents.CreateMonochromeIcon(statusIconFile, 0f, 0f, statusIconSz, unfocusedTint);
+            const float barW = 50f;
+            const float barH = 5.5f;
+            var statusIcon = NuvioUiComponents.CreateMonochromeIcon("ic_nuvio_play.svg", 0f, 0f, 20f, unfocusedTint);
+            statusIcon.Margin = new Extents(0, 8, 0, 0);
             statusRow.Add(statusIcon);
 
-            View? inlineProgressFill = null;
-            string statusText;
-            if (hasProg && prog is not null)
+            var pTrack = new View
             {
-                const float barW = 50f;
-                const float barH = 5.5f;
-                var pTrack = new View
-                {
-                    Size = new Size(barW, barH),
-                    BackgroundColor = new Color(1f, 1f, 1f, 0.34f),
-                    CornerRadius = NuvioThemeTokens.UniformRadius(barH / 2f),
-                    CornerRadiusPolicy = VisualTransformPolicyType.Absolute
-                };
-                inlineProgressFill = new View
-                {
-                    Size = new Size(Math.Max(6f, barW * (float)Math.Clamp(prog.ProgressFraction, 0.05, 1.0)), barH),
-                    BackgroundColor = unfocusedTint,
-                    CornerRadius = NuvioThemeTokens.UniformRadius(barH / 2f),
-                    CornerRadiusPolicy = VisualTransformPolicyType.Absolute
-                };
-                pTrack.Add(inlineProgressFill);
-                statusRow.Add(pTrack);
-
-                long remainingMs = prog.DurationMs > prog.PositionMs
-                    ? prog.DurationMs - prog.PositionMs
-                    : (episode.RuntimeMinutes is > 0 ? Math.Max(60_000L, episode.RuntimeMinutes.Value * 60_000L - prog.PositionMs) : 0L);
-                int remainingMin = remainingMs > 0
-                    ? Math.Max(1, (int)Math.Ceiling(remainingMs / 60_000.0))
-                    : (episode.RuntimeMinutes ?? 0);
-                statusText = remainingMin > 0
-                    ? FormatEpisodeDuration(remainingMin)
-                    : (!string.IsNullOrWhiteSpace(meta.Runtime) ? meta.Runtime! : $"Ep {episode.Episode}");
-            }
-            else
+                Size = new Size(0f, 0f),
+                BackgroundColor = new Color(1f, 1f, 1f, 0.34f),
+                CornerRadius = NuvioThemeTokens.UniformRadius(barH / 2f),
+                CornerRadiusPolicy = VisualTransformPolicyType.Absolute
+            };
+            var inlineProgressFill = new View
             {
-                statusText = episode.RuntimeMinutes is > 0
-                    ? FormatEpisodeDuration(episode.RuntimeMinutes.Value)
-                    : (!string.IsNullOrWhiteSpace(meta.Runtime) ? meta.Runtime! : $"Ep {episode.Episode}");
-            }
+                Size = new Size(6f, barH),
+                BackgroundColor = unfocusedTint,
+                CornerRadius = NuvioThemeTokens.UniformRadius(barH / 2f),
+                CornerRadiusPolicy = VisualTransformPolicyType.Absolute
+            };
+            pTrack.Add(inlineProgressFill);
+            statusRow.Add(pTrack);
 
             var statusTimeLbl = new TextLabel
             {
                 WidthSpecification = LayoutParamPolicies.WrapContent,
                 HeightSpecification = LayoutParamPolicies.WrapContent,
-                Text = statusText,
+                Text = string.Empty,
                 FontFamily = NuvioThemeTokens.PrimaryFontFamily,
                 PixelSize = 18f,
                 TextColor = unfocusedTint,
@@ -1364,13 +1555,55 @@ public sealed class DetailView : View
             };
             NuvioUiComponents.ApplyFontWeight(statusTimeLbl, "semibold");
             statusRow.Add(statusTimeLbl);
+
+            void RefreshStatusVisual()
+            {
+                bool hasProg = _progressMap.TryGetValue(progKey, out var prog) && prog is { IsCompleted: false, PositionMs: > 5_000 };
+                bool epWatched = _watchedEpisodeKeys.Contains($"{meta.Id}:{episode.Season}:{episode.Episode}") || (prog?.IsCompleted == true);
+
+                string statusIconFile = epWatched && !hasProg ? "ic_nuvio_replay.svg" : "ic_nuvio_play.svg";
+                float statusIconSz = epWatched && !hasProg ? 21f : 20f;
+                statusIcon.ResourceUrl = NuvioUiComponents.IconPath(statusIconFile);
+                statusIcon.Size = new Size(statusIconSz, statusIconSz);
+
+                if (hasProg && prog is not null)
+                {
+                    pTrack.Size = new Size(barW, barH);
+                    pTrack.Margin = new Extents(0, 8, 0, 0);
+                    inlineProgressFill.SizeWidth = Math.Max(6f, barW * (float)Math.Clamp(prog.ProgressFraction, 0.05, 1.0));
+                    pTrack.Show();
+
+                    long remainingMs = prog.DurationMs > prog.PositionMs
+                        ? prog.DurationMs - prog.PositionMs
+                        : (episode.RuntimeMinutes is > 0 ? Math.Max(60_000L, episode.RuntimeMinutes.Value * 60_000L - prog.PositionMs) : 0L);
+                    int remainingMin = remainingMs > 0
+                        ? Math.Max(1, (int)Math.Ceiling(remainingMs / 60_000.0))
+                        : (episode.RuntimeMinutes ?? 0);
+                    statusTimeLbl.Text = remainingMin > 0
+                        ? FormatEpisodeDuration(remainingMin)
+                        : (!string.IsNullOrWhiteSpace(meta.Runtime) ? meta.Runtime! : $"Ep {episode.Episode}");
+                }
+                else
+                {
+                    pTrack.Size = new Size(0f, 0f);
+                    pTrack.Margin = new Extents(0, 0, 0, 0);
+                    pTrack.Hide();
+                    statusTimeLbl.Text = episode.RuntimeMinutes is > 0
+                        ? FormatEpisodeDuration(episode.RuntimeMinutes.Value)
+                        : (!string.IsNullOrWhiteSpace(meta.Runtime) ? meta.Runtime! : $"Ep {episode.Episode}");
+                }
+            }
+
+            RefreshStatusVisual();
+            _episodeStatusRefreshers[(episode.Season, episode.Episode)] = RefreshStatusVisual;
             thumbBox.Add(statusRow);
             card.Add(thumbBox);
 
-            // Bottom Nuvio TV Frosted Metadata Box (authentic GPU blur ONLY on the single focused card!)
+            // Bottom Glassmorphism Episode Description Card (ONLY on the focused card; unfocused cards float cleanly!)
+            // Same exact 418px width + 18px corner radius as the thumbnail above, separated by a crisp 12px gap
             var infoBox = new View
             {
-                Position = new Position(0, 244),
+                Position = new Position(0, 246),
                 Size = new Size(418f, 188f),
                 BackgroundColor = Color.Transparent,
                 CornerRadius = NuvioThemeTokens.UniformRadius(NuvioUiComponents.CardCornerRadius),
@@ -1381,7 +1614,7 @@ public sealed class DetailView : View
             {
                 Position = new Position(0, 0),
                 Size = new Size(418f, 188f),
-                BackgroundColor = NuvioThemeTokens.FromHex("#232323", 0.62f),
+                BackgroundColor = new Color(1f, 1f, 1f, 0.16f),
                 CornerRadius = NuvioThemeTokens.UniformRadius(NuvioUiComponents.CardCornerRadius),
                 CornerRadiusPolicy = VisualTransformPolicyType.Absolute,
                 BorderlineWidth = 0f
@@ -1392,23 +1625,23 @@ public sealed class DetailView : View
             var epEyebrowLbl = new TextLabel
             {
                 Position = new Position(18, 12),
-                Size = new Size(368, 22),
+                Size = new Size(382, 24),
                 Text = L.F("detail.episode_n", episode.Episode),
                 FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-                PixelSize = 15f,
-                TextColor = new Color(1f, 1f, 1f, 0.56f)
+                PixelSize = 18f,
+                TextColor = new Color(1f, 1f, 1f, 0.68f)
             };
             NuvioUiComponents.ApplyFontWeight(epEyebrowLbl, "semibold");
             infoBox.Add(epEyebrowLbl);
 
             var epTitleLbl = new TextLabel
             {
-                Position = new Position(18, 36),
-                Size = new Size(368, 28),
+                Position = new Position(18, 39),
+                Size = new Size(382, 28),
                 Text = string.IsNullOrWhiteSpace(episode.Title) ? $"Episódio {episode.Episode}" : episode.Title,
                 FontFamily = NuvioThemeTokens.PrimaryFontFamily,
                 PixelSize = 21f,
-                TextColor = new Color(1f, 1f, 1f, 0.74f),
+                TextColor = new Color(1f, 1f, 1f, 0.88f),
                 Ellipsis = true
             };
             NuvioUiComponents.ApplyFontWeight(epTitleLbl, "bold");
@@ -1416,12 +1649,12 @@ public sealed class DetailView : View
 
             var epDescLbl = new TextLabel
             {
-                Position = new Position(18, 68),
-                Size = new Size(368, 78),
+                Position = new Position(18, 71),
+                Size = new Size(382, 74),
                 Text = episode.Overview ?? string.Empty,
                 FontFamily = NuvioThemeTokens.PrimaryFontFamily,
                 PixelSize = 17f,
-                TextColor = new Color(1f, 1f, 1f, 0.58f),
+                TextColor = new Color(1f, 1f, 1f, 0.70f),
                 MultiLine = true,
                 Ellipsis = true
             };
@@ -1492,36 +1725,39 @@ public sealed class DetailView : View
             epFocusCallbacks[idx] = isFocused =>
             {
                 thumbBox.BorderlineWidth = 0f;
+                thumbBox.BorderlineColor = Color.Transparent;
                 if (isFocused)
                 {
                     thumbDimVeil.Hide();
                     statusIcon.Color = Color.White;
                     statusTimeLbl.TextColor = Color.White;
                     if (inlineProgressFill is not null) inlineProgressFill.BackgroundColor = Color.White;
-                    epEyebrowLbl.TextColor = new Color(1f, 1f, 1f, 0.86f);
+                    epEyebrowLbl.TextColor = new Color(1f, 1f, 1f, 0.90f);
                     epTitleLbl.TextColor = Color.White;
-                    epDescLbl.TextColor = new Color(1f, 1f, 1f, 0.90f);
-                    if (epFooterLbl is not null) epFooterLbl.TextColor = new Color(1f, 1f, 1f, 0.86f);
+                    epDescLbl.TextColor = new Color(1f, 1f, 1f, 0.94f);
+                    if (epFooterLbl is not null) epFooterLbl.TextColor = new Color(1f, 1f, 1f, 0.90f);
                     if (!blurApplied)
                     {
                         blurApplied = true;
-                        if (!UiAnimationHelper.TryApplyBackgroundBlur(infoBlurBg, 24f))
+                        if (!UiAnimationHelper.TryApplyBackgroundBlur(infoBlurBg, 28f))
                         {
-                            infoBlurBg.BackgroundColor = NuvioThemeTokens.FromHex("#232323", 0.84f);
+                            infoBlurBg.BackgroundColor = new Color(1f, 1f, 1f, 0.20f);
                         }
                     }
                     infoBlurBg.Show();
                 }
                 else
                 {
+                    thumbBox.BorderlineWidth = 0f;
+                    thumbBox.BorderlineColor = Color.Transparent;
                     thumbDimVeil.Show();
                     statusIcon.Color = unfocusedTint;
                     statusTimeLbl.TextColor = unfocusedTint;
                     if (inlineProgressFill is not null) inlineProgressFill.BackgroundColor = unfocusedTint;
-                    epEyebrowLbl.TextColor = new Color(1f, 1f, 1f, 0.56f);
-                    epTitleLbl.TextColor = new Color(1f, 1f, 1f, 0.74f);
-                    epDescLbl.TextColor = new Color(1f, 1f, 1f, 0.58f);
-                    if (epFooterLbl is not null) epFooterLbl.TextColor = new Color(1f, 1f, 1f, 0.56f);
+                    epEyebrowLbl.TextColor = new Color(1f, 1f, 1f, 0.68f);
+                    epTitleLbl.TextColor = new Color(1f, 1f, 1f, 0.88f);
+                    epDescLbl.TextColor = new Color(1f, 1f, 1f, 0.70f);
+                    if (epFooterLbl is not null) epFooterLbl.TextColor = new Color(1f, 1f, 1f, 0.68f);
                     infoBlurBg.Hide();
                 }
             };
