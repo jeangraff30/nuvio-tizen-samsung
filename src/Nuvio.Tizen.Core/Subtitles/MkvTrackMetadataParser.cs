@@ -1,6 +1,13 @@
+using System.IO.Compression;
 using System.Text;
 
 namespace Nuvio.Tizen.Core.Subtitles;
+
+public sealed record MkvContentCompression(
+    int Algorithm,
+    byte[]? Settings = null,
+    int Scope = 1,
+    int Order = 0);
 
 public sealed record MkvTrackInfo(
     int TrackNumber,
@@ -12,7 +19,8 @@ public sealed record MkvTrackInfo(
     bool FlagDefault,
     bool FlagForced,
     string? CodecPrivate = null,
-    long TrackTypeValueOffset = -1)
+    long TrackTypeValueOffset = -1,
+    IReadOnlyList<MkvContentCompression>? ContentCompressions = null)
 {
     public string BestLanguageTag =>
         !string.IsNullOrWhiteSpace(LanguageBcp47) ? LanguageBcp47! :
@@ -87,6 +95,14 @@ public static class MkvTrackMetadataParser
     private const uint IdLanguageBcp47 = 0x22B59D;
     private const uint IdCodecId = 0x86;
     private const uint IdCodecPrivate = 0x63A2;
+    private const uint IdContentEncodings = 0x6D80;
+    private const uint IdContentEncoding = 0x6240;
+    private const uint IdContentEncodingOrder = 0x5031;
+    private const uint IdContentEncodingScope = 0x5032;
+    private const uint IdContentEncodingType = 0x5033;
+    private const uint IdContentCompression = 0x5034;
+    private const uint IdContentCompAlgo = 0x4254;
+    private const uint IdContentCompSettings = 0x4255;
     private const uint IdAttachments = 0x1941A469;
     private const uint IdAttachedFile = 0x61A7;
     private const uint IdFileName = 0x466E;
@@ -95,9 +111,9 @@ public static class MkvTrackMetadataParser
     private const uint IdCluster = 0x1F43B675;
 
     private const int MaxCodecPrivateBytes = 2 * 1024 * 1024;
-    private const int MaxSingleFontBytes = 8 * 1024 * 1024;
-    private const int MaxTotalFontBytes = 16 * 1024 * 1024;
-    private const int MaxFontAttachments = 24;
+    private const int MaxSingleFontBytes = 16 * 1024 * 1024;
+    private const int MaxTotalFontBytes = 32 * 1024 * 1024;
+    private const int MaxFontAttachments = 64;
 
     public static MkvContainerMetadata? TryParse(byte[] data, int length)
     {
@@ -428,14 +444,17 @@ public static class MkvTrackMetadataParser
     {
         if (fileName.EndsWith(".ttf", StringComparison.OrdinalIgnoreCase) ||
             fileName.EndsWith(".otf", StringComparison.OrdinalIgnoreCase) ||
-            fileName.EndsWith(".ttc", StringComparison.OrdinalIgnoreCase))
+            fileName.EndsWith(".ttc", StringComparison.OrdinalIgnoreCase) ||
+            fileName.EndsWith(".woff", StringComparison.OrdinalIgnoreCase))
         {
             return true;
         }
 
         if (mimeType.Contains("font", StringComparison.OrdinalIgnoreCase) ||
             mimeType.Contains("truetype", StringComparison.OrdinalIgnoreCase) ||
-            mimeType.Contains("opentype", StringComparison.OrdinalIgnoreCase))
+            mimeType.Contains("opentype", StringComparison.OrdinalIgnoreCase) ||
+            mimeType.Equals("application/x-truetype-font", StringComparison.OrdinalIgnoreCase) ||
+            mimeType.Equals("application/vnd.ms-opentype", StringComparison.OrdinalIgnoreCase))
         {
             return true;
         }
@@ -559,6 +578,7 @@ public static class MkvTrackMetadataParser
         string? codecId = null;
         int codecPrivatePos = -1;
         int codecPrivateLen = 0;
+        List<MkvContentCompression>? contentCompressions = null;
 
         int pos = start;
         while (pos < end)
@@ -608,6 +628,9 @@ public static class MkvTrackMetadataParser
                         codecPrivateLen = payloadLen;
                     }
                     break;
+                case IdContentEncodings:
+                    ParseContentEncodings(data, pos, pos + payloadLen, ref contentCompressions);
+                    break;
             }
 
             pos += payloadLen;
@@ -619,6 +642,11 @@ public static class MkvTrackMetadataParser
             return null;
         }
 
+        if (contentCompressions is { Count: > 1 })
+        {
+            contentCompressions.Sort(static (a, b) => b.Order.CompareTo(a.Order));
+        }
+
         string? cleanCodecId = string.IsNullOrWhiteSpace(codecId) ? null : codecId.Trim();
         string? codecPrivateText = null;
         if (trackType == 17 &&
@@ -628,7 +656,11 @@ public static class MkvTrackMetadataParser
             (cleanCodecId.Contains("ASS", StringComparison.OrdinalIgnoreCase) ||
              cleanCodecId.Contains("SSA", StringComparison.OrdinalIgnoreCase)))
         {
-            codecPrivateText = ReadString(data, codecPrivatePos, codecPrivateLen, Encoding.UTF8);
+            byte[]? decodedPrivate = DecodeContentPayload(
+                data, codecPrivatePos, codecPrivateLen, contentCompressions, isCodecPrivate: true, MaxCodecPrivateBytes);
+            codecPrivateText = decodedPrivate is not null
+                ? ReadString(decodedPrivate, 0, decodedPrivate.Length, Encoding.UTF8)
+                : ReadString(data, codecPrivatePos, codecPrivateLen, Encoding.UTF8);
             if (string.IsNullOrWhiteSpace(codecPrivateText))
             {
                 codecPrivateText = null;
@@ -645,7 +677,211 @@ public static class MkvTrackMetadataParser
             FlagDefault: flagDefault,
             FlagForced: flagForced,
             CodecPrivate: codecPrivateText,
-            TrackTypeValueOffset: trackTypeValueOffset);
+            TrackTypeValueOffset: trackTypeValueOffset,
+            ContentCompressions: contentCompressions);
+    }
+
+    private static void ParseContentEncodings(
+        byte[] data,
+        int start,
+        int end,
+        ref List<MkvContentCompression>? results)
+    {
+        int pos = start;
+        while (pos < end)
+        {
+            int elemStart = pos;
+            if (!ReadElementHeader(data, end, ref pos, out uint id, out long size) ||
+                size < 0 || pos + size > end)
+            {
+                break;
+            }
+
+            int payloadLen = (int)size;
+            if (id == IdContentEncoding)
+            {
+                var comp = ParseContentEncoding(data, pos, pos + payloadLen);
+                if (comp is not null)
+                {
+                    results ??= new List<MkvContentCompression>(2);
+                    results.Add(comp);
+                }
+            }
+
+            pos += payloadLen;
+            if (pos <= elemStart) break;
+        }
+    }
+
+    private static MkvContentCompression? ParseContentEncoding(byte[] data, int start, int end)
+    {
+        int order = 0;
+        int scope = 1;        // Matroska default: 1 (all frame contents)
+        int encodingType = 0; // Matroska default: 0 (compression)
+        bool hasCompression = false;
+        int compAlgo = 0;     // Matroska default: 0 (zlib)
+        byte[]? compSettings = null;
+
+        int pos = start;
+        while (pos < end)
+        {
+            int elemStart = pos;
+            if (!ReadElementHeader(data, end, ref pos, out uint id, out long size) ||
+                size < 0 || pos + size > end)
+            {
+                break;
+            }
+
+            int payloadLen = (int)size;
+            switch (id)
+            {
+                case IdContentEncodingOrder:
+                    order = (int)ReadUInt(data, pos, payloadLen);
+                    break;
+                case IdContentEncodingScope:
+                    scope = (int)ReadUInt(data, pos, payloadLen);
+                    break;
+                case IdContentEncodingType:
+                    encodingType = (int)ReadUInt(data, pos, payloadLen);
+                    break;
+                case IdContentCompression:
+                    hasCompression = true;
+                    ParseContentCompression(data, pos, pos + payloadLen, ref compAlgo, ref compSettings);
+                    break;
+            }
+
+            pos += payloadLen;
+            if (pos <= elemStart) break;
+        }
+
+        if (encodingType != 0 || !hasCompression)
+        {
+            return null;
+        }
+
+        return new MkvContentCompression(compAlgo, compSettings, scope, order);
+    }
+
+    private static void ParseContentCompression(
+        byte[] data,
+        int start,
+        int end,
+        ref int compAlgo,
+        ref byte[]? compSettings)
+    {
+        int pos = start;
+        while (pos < end)
+        {
+            int elemStart = pos;
+            if (!ReadElementHeader(data, end, ref pos, out uint id, out long size) ||
+                size < 0 || pos + size > end)
+            {
+                break;
+            }
+
+            int payloadLen = (int)size;
+            if (id == IdContentCompAlgo)
+            {
+                compAlgo = (int)ReadUInt(data, pos, payloadLen);
+            }
+            else if (id == IdContentCompSettings && payloadLen > 0 && payloadLen <= 4096)
+            {
+                compSettings = new byte[payloadLen];
+                Buffer.BlockCopy(data, pos, compSettings, 0, payloadLen);
+            }
+
+            pos += payloadLen;
+            if (pos <= elemStart) break;
+        }
+    }
+
+    /// <summary>
+    /// Decodifica payloads comprimidos de faixas MKV conforme ContentEncodings (zlib = 0, header stripping = 3).
+    /// Retorna null quando nenhuma compressão se aplica ao escopo (evitando cópia desnecessária).
+    /// </summary>
+    public static byte[]? DecodeContentPayload(
+        byte[] data,
+        int offset,
+        int length,
+        IReadOnlyList<MkvContentCompression>? compressions,
+        bool isCodecPrivate,
+        int maxOutputBytes = MaxCodecPrivateBytes)
+    {
+        if (compressions is null || compressions.Count == 0 || length <= 0)
+        {
+            return null;
+        }
+
+        int scopeMask = isCodecPrivate ? 2 : 1;
+        bool anyApplies = false;
+        for (int i = 0; i < compressions.Count; i++)
+        {
+            if ((compressions[i].Scope & scopeMask) != 0)
+            {
+                anyApplies = true;
+                break;
+            }
+        }
+        if (!anyApplies) return null;
+
+        byte[] curBuf = data;
+        int curOff = offset;
+        int curLen = length;
+        bool transformed = false;
+
+        try
+        {
+            for (int i = 0; i < compressions.Count; i++)
+            {
+                var comp = compressions[i];
+                if ((comp.Scope & scopeMask) == 0) continue;
+
+                if (comp.Algorithm == 0)
+                {
+                    using var input = new MemoryStream(curBuf, curOff, curLen, writable: false);
+                    using var zstream = new ZLibStream(input, CompressionMode.Decompress);
+                    using var output = new MemoryStream(Math.Min(Math.Max(curLen * 2, 256), maxOutputBytes));
+                    var scratch = new byte[4096];
+                    int total = 0;
+                    int read;
+                    while ((read = zstream.Read(scratch, 0, scratch.Length)) > 0)
+                    {
+                        total += read;
+                        if (total > maxOutputBytes) return null;
+                        output.Write(scratch, 0, read);
+                    }
+                    curBuf = output.ToArray();
+                    curOff = 0;
+                    curLen = curBuf.Length;
+                    transformed = true;
+                }
+                else if (comp.Algorithm == 3)
+                {
+                    if (comp.Settings is { Length: > 0 } prefix)
+                    {
+                        if (prefix.Length + curLen > maxOutputBytes) return null;
+                        var combined = new byte[prefix.Length + curLen];
+                        Buffer.BlockCopy(prefix, 0, combined, 0, prefix.Length);
+                        Buffer.BlockCopy(curBuf, curOff, combined, prefix.Length, curLen);
+                        curBuf = combined;
+                        curOff = 0;
+                        curLen = combined.Length;
+                        transformed = true;
+                    }
+                }
+                else
+                {
+                    // Algoritmo não suportado (ex.: bzlib/lzo1x): mantém fallback seguro
+                    return null;
+                }
+            }
+        }
+        catch
+        {
+            return null;
+        }
+
+        return transformed ? curBuf : null;
     }
 
     internal static bool ReadElementHeader(byte[] data, int end, ref int pos, out uint id, out long size)

@@ -294,4 +294,311 @@ public sealed class SubtitleParserTests
         Assert.Equal(0x11, fullRaw[offsets[0]]);
         Assert.Equal(0x11, fullRaw[offsets[1]]);
     }
+
+    [Fact]
+    public void SubtitleMojibakeSanitizer_PreservesAmanhaCedoAndFixesRealMojibake()
+    {
+        // Regressão: espaço ASCII após "Ã" NÃO pode ser convertido em "à"
+        Assert.Equal("AMANHÃ CEDO", SubtitleMojibakeSanitizer.Sanitize("AMANHÃ CEDO"));
+        Assert.Equal("IRMÃ MAIS NOVA", SubtitleMojibakeSanitizer.Sanitize("IRMÃ MAIS NOVA"));
+
+        // Mojibake real de UTF-8 lido como Latin-1/Win-1252 deve continuar sendo corrigido
+        Assert.Equal("à noite", SubtitleMojibakeSanitizer.Sanitize("Ã\u00A0 noite"));
+        Assert.Equal("Água e Índice", SubtitleMojibakeSanitizer.Sanitize("Ã\u0081gua e Ã\u008Dndice"));
+        Assert.Equal("coração", SubtitleMojibakeSanitizer.Sanitize("coraÃ§Ã£o"));
+    }
+
+    [Fact]
+    public void MkvTrackMetadataParser_AndDemuxer_DecompressZlibAssTrackAndCodecPrivate()
+    {
+        static byte[] MakeElem(uint id, byte[] payload)
+        {
+            var buf = new List<byte>();
+            if (id <= 0xFF) buf.Add((byte)id);
+            else if (id <= 0xFFFF) { buf.Add((byte)(id >> 8)); buf.Add((byte)id); }
+            else if (id <= 0xFFFFFF) { buf.Add((byte)(id >> 16)); buf.Add((byte)(id >> 8)); buf.Add((byte)id); }
+            else { buf.Add((byte)(id >> 24)); buf.Add((byte)(id >> 16)); buf.Add((byte)(id >> 8)); buf.Add((byte)id); }
+
+            int len = payload.Length;
+            if (len < 127) buf.Add((byte)(0x80 | len));
+            else { buf.Add((byte)(0x40 | (len >> 8))); buf.Add((byte)(len & 0xFF)); }
+            buf.AddRange(payload);
+            return buf.ToArray();
+        }
+
+        static byte[] CompressZlib(string text)
+        {
+            var raw = System.Text.Encoding.UTF8.GetBytes(text);
+            using var ms = new MemoryStream();
+            using (var z = new System.IO.Compression.ZLibStream(ms, System.IO.Compression.CompressionLevel.Optimal, leaveOpen: true))
+            {
+                z.Write(raw, 0, raw.Length);
+            }
+            return ms.ToArray();
+        }
+
+        string assHeader = "[Script Info]\nPlayResX: 1920\nPlayResY: 1080\n[Events]\n";
+        string assLine = "1,0,Default,,0,0,0,,Olá mundo comprimido!";
+
+        // ContentEncodings -> ContentEncoding (Scope=3: frames + CodecPrivate, Compression algo=0 zlib)
+        var compElem = MakeElem(0x5034, MakeElem(0x4254, new byte[] { 0x00 }));
+        var encPayload = new List<byte>();
+        encPayload.AddRange(MakeElem(0x5032, new byte[] { 0x03 })); // Scope = frames | CodecPrivate
+        encPayload.AddRange(compElem);
+        var encodingsElem = MakeElem(0x6D80, MakeElem(0x6240, encPayload.ToArray()));
+
+        var trackEntry = new List<byte>();
+        trackEntry.AddRange(MakeElem(0xD7, new byte[] { 0x05 })); // TrackNumber 5
+        trackEntry.AddRange(MakeElem(0x83, new byte[] { 0x11 })); // TrackType subtitle
+        trackEntry.AddRange(MakeElem(0x86, System.Text.Encoding.ASCII.GetBytes("S_TEXT/ASS")));
+        trackEntry.AddRange(MakeElem(0x63A2, CompressZlib(assHeader)));
+        trackEntry.AddRange(encodingsElem);
+
+        var tracksElem = MakeElem(0x1654AE6B, MakeElem(0xAE, trackEntry.ToArray()));
+        var mkv = new List<byte>();
+        mkv.AddRange(MakeElem(0x1A45DFA3, new byte[] { 0x42, 0x86, 0x81, 0x01 }));
+        mkv.AddRange(MakeElem(0x18538067, tracksElem));
+        var rawMkv = mkv.ToArray();
+
+        var meta = MkvTrackMetadataParser.TryParse(rawMkv, rawMkv.Length);
+        Assert.NotNull(meta);
+        Assert.Single(meta!.SubtitleTracks);
+        var subTrack = meta.SubtitleTracks[0];
+        Assert.Equal(assHeader, subTrack.CodecPrivate);
+        Assert.NotNull(subTrack.ContentCompressions);
+        Assert.Single(subTrack.ContentCompressions!);
+        Assert.Equal(0, subTrack.ContentCompressions![0].Algorithm);
+
+        // Build a Cluster with a zlib-compressed BlockGroup for Track #5
+        var blockPayload = new List<byte> { 0x85, 0x00, 0x64, 0x00 }; // Track 5, +100ms, flags=0
+        blockPayload.AddRange(CompressZlib(assLine));
+        var blockGroupPayload = new List<byte>();
+        blockGroupPayload.AddRange(MakeElem(0xA1, blockPayload.ToArray()));
+        blockGroupPayload.AddRange(MakeElem(0x9B, new byte[] { 0x07, 0xD0 })); // 2000ms duration
+        var clusterPayload = new List<byte>();
+        clusterPayload.AddRange(MakeElem(0xE7, new byte[] { 0x03, 0xE8 })); // 1000ms cluster timestamp
+        clusterPayload.AddRange(MakeElem(0xA0, blockGroupPayload.ToArray()));
+        var clusterBytes = MakeElem(0x1F43B675, clusterPayload.ToArray());
+
+        var captured = new List<MkvAssBlock>();
+        var demuxer = new MkvLiveAssDemuxer(
+            new[] { 5 },
+            meta.TimestampScaleNs,
+            b => captured.Add(b),
+            trackCompressions: new Dictionary<int, IReadOnlyList<MkvContentCompression>>
+            {
+                [5] = subTrack.ContentCompressions!
+            });
+        demuxer.Feed(0, clusterBytes, 0, clusterBytes.Length);
+
+        Assert.Single(captured);
+        Assert.Equal(5, captured[0].TrackNumber);
+        Assert.Equal(1100, captured[0].StartMs);
+        Assert.Equal(2000, captured[0].DurationMs);
+        Assert.Equal(assLine, captured[0].RawChunk);
+    }
+
+    [Fact]
+    public void MkvTrackMetadataParser_AndDemuxer_ReconstructHeaderStrippedAssBlocks()
+    {
+        static byte[] MakeElem(uint id, byte[] payload)
+        {
+            var buf = new List<byte>();
+            if (id <= 0xFF) buf.Add((byte)id);
+            else if (id <= 0xFFFF) { buf.Add((byte)(id >> 8)); buf.Add((byte)id); }
+            else if (id <= 0xFFFFFF) { buf.Add((byte)(id >> 16)); buf.Add((byte)(id >> 8)); buf.Add((byte)id); }
+            else { buf.Add((byte)(id >> 24)); buf.Add((byte)(id >> 16)); buf.Add((byte)(id >> 8)); buf.Add((byte)id); }
+            buf.Add((byte)(0x80 | payload.Length));
+            buf.AddRange(payload);
+            return buf.ToArray();
+        }
+
+        byte[] strippedPrefix = System.Text.Encoding.UTF8.GetBytes("1,0,Default,,0,0,0,,");
+        var compPayload = new List<byte>();
+        compPayload.AddRange(MakeElem(0x4254, new byte[] { 0x03 })); // Header Stripping
+        compPayload.AddRange(MakeElem(0x4255, strippedPrefix));
+        var encodingsElem = MakeElem(0x6D80, MakeElem(0x6240, MakeElem(0x5034, compPayload.ToArray())));
+
+        var trackEntry = new List<byte>();
+        trackEntry.AddRange(MakeElem(0xD7, new byte[] { 0x04 }));
+        trackEntry.AddRange(MakeElem(0x83, new byte[] { 0x11 }));
+        trackEntry.AddRange(MakeElem(0x86, System.Text.Encoding.ASCII.GetBytes("S_TEXT/ASS")));
+        trackEntry.AddRange(MakeElem(0x63A2, System.Text.Encoding.UTF8.GetBytes("[Script Info]\n")));
+        trackEntry.AddRange(encodingsElem);
+
+        var mkv = new List<byte>();
+        mkv.AddRange(MakeElem(0x1A45DFA3, new byte[] { 0x42, 0x86, 0x81, 0x01 }));
+        mkv.AddRange(MakeElem(0x18538067, MakeElem(0x1654AE6B, MakeElem(0xAE, trackEntry.ToArray()))));
+        var rawMkv = mkv.ToArray();
+
+        var meta = MkvTrackMetadataParser.TryParse(rawMkv, rawMkv.Length);
+        Assert.NotNull(meta);
+        var subTrack = meta!.SubtitleTracks[0];
+        Assert.NotNull(subTrack.ContentCompressions);
+
+        var blockPayload = new List<byte> { 0x84, 0x00, 0x00, 0x00 }; // Track 4, +0ms
+        blockPayload.AddRange(System.Text.Encoding.UTF8.GetBytes("Texto restaurado"));
+        var clusterPayload = new List<byte>();
+        clusterPayload.AddRange(MakeElem(0xE7, new byte[] { 0x01, 0xF4 })); // 500ms
+        clusterPayload.AddRange(MakeElem(0xA3, blockPayload.ToArray())); // SimpleBlock
+        var clusterBytes = MakeElem(0x1F43B675, clusterPayload.ToArray());
+
+        var captured = new List<MkvAssBlock>();
+        var demuxer = new MkvLiveAssDemuxer(
+            new[] { 4 },
+            meta.TimestampScaleNs,
+            b => captured.Add(b),
+            trackCompressions: new Dictionary<int, IReadOnlyList<MkvContentCompression>>
+            {
+                [4] = subTrack.ContentCompressions!
+            });
+        demuxer.Feed(0, clusterBytes, 0, clusterBytes.Length);
+
+        Assert.Single(captured);
+        Assert.Equal("1,0,Default,,0,0,0,,Texto restaurado", captured[0].RawChunk);
+    }
+
+    [Fact]
+    public void MkvAssBlock_TryExtractReadOrder_ParsesValidAndRejectsMalformed()
+    {
+        Assert.True(MkvAssBlock.TryExtractReadOrder("18503,8,OP2,,0,0,0,fx,text", out int ro1));
+        Assert.Equal(18503, ro1);
+
+        Assert.True(MkvAssBlock.TryExtractReadOrder("0,0,Default,,0,0,0,,start", out int ro2));
+        Assert.Equal(0, ro2);
+
+        Assert.False(MkvAssBlock.TryExtractReadOrder(null, out _));
+        Assert.False(MkvAssBlock.TryExtractReadOrder("", out _));
+        Assert.False(MkvAssBlock.TryExtractReadOrder(",0,Default,,", out _));
+        Assert.False(MkvAssBlock.TryExtractReadOrder("abc,0,Default,,", out _));
+        Assert.False(MkvAssBlock.TryExtractReadOrder("99999999999999,0,Default,,", out _));
+        Assert.False(MkvAssBlock.TryExtractReadOrder("12345", out _));
+    }
+
+    [Fact]
+    public void MkvLiveAssDemuxer_UnpacksXiphFixedAndEbmlLacedAssBlocks()
+    {
+        static byte[] MakeElem(uint id, byte[] payload)
+        {
+            var buf = new List<byte>();
+            if (id <= 0xFF) buf.Add((byte)id);
+            else if (id <= 0xFFFF) { buf.Add((byte)(id >> 8)); buf.Add((byte)id); }
+            else if (id <= 0xFFFFFF) { buf.Add((byte)(id >> 16)); buf.Add((byte)(id >> 8)); buf.Add((byte)id); }
+            else { buf.Add((byte)(id >> 24)); buf.Add((byte)(id >> 16)); buf.Add((byte)(id >> 8)); buf.Add((byte)id); }
+            if (payload.Length < 127) buf.Add((byte)(0x80 | payload.Length));
+            else { buf.Add((byte)(0x40 | (payload.Length >> 8))); buf.Add((byte)(payload.Length & 0xFF)); }
+            buf.AddRange(payload);
+            return buf.ToArray();
+        }
+
+        static byte[] MakeClusterWithSimpleBlock(long clusterMs, byte[] simpleBlockPayload)
+        {
+            var payload = new List<byte>();
+            payload.AddRange(MakeElem(0xE7, new byte[] { (byte)(clusterMs >> 8), (byte)(clusterMs & 0xFF) }));
+            payload.AddRange(MakeElem(0xA3, simpleBlockPayload));
+            return MakeElem(0x1F43B675, payload.ToArray());
+        }
+
+        var f1 = System.Text.Encoding.UTF8.GetBytes("1,0,OP,,0,0,0,,Baka");
+        var f2 = System.Text.Encoding.UTF8.GetBytes("2,0,OP,,0,0,0,,no furi");
+        var f3 = System.Text.Encoding.UTF8.GetBytes("3,0,OP,,0,0,0,,tsukareta");
+
+        // 1. Xiph lacing (flags = 0x02): 3 frames -> count byte = 2, sizes f1.Length, f2.Length
+        var xiphBlock = new List<byte> { 0x85, 0x00, 0x00, 0x02, 0x02, (byte)f1.Length, (byte)f2.Length };
+        xiphBlock.AddRange(f1);
+        xiphBlock.AddRange(f2);
+        xiphBlock.AddRange(f3);
+        var xiphCluster = MakeClusterWithSimpleBlock(1000, xiphBlock.ToArray());
+
+        var captured = new List<MkvAssBlock>();
+        var demuxer = new MkvLiveAssDemuxer(new[] { 5 }, 1_000_000, b => captured.Add(b));
+        demuxer.Feed(0, xiphCluster, 0, xiphCluster.Length);
+
+        Assert.Equal(3, captured.Count);
+        Assert.Equal("1,0,OP,,0,0,0,,Baka", captured[0].RawChunk);
+        Assert.Equal("2,0,OP,,0,0,0,,no furi", captured[1].RawChunk);
+        Assert.Equal("3,0,OP,,0,0,0,,tsukareta", captured[2].RawChunk);
+
+        // 2. Fixed-size lacing (flags = 0x04): 2 equal-length frames
+        var eq1 = System.Text.Encoding.UTF8.GetBytes("4,0,OP,,0,0,0,,ABCD");
+        var eq2 = System.Text.Encoding.UTF8.GetBytes("5,0,OP,,0,0,0,,EFGH");
+        var fixedBlock = new List<byte> { 0x85, 0x00, 0x10, 0x04, 0x01 };
+        fixedBlock.AddRange(eq1);
+        fixedBlock.AddRange(eq2);
+        var fixedCluster = MakeClusterWithSimpleBlock(2000, fixedBlock.ToArray());
+
+        captured.Clear();
+        demuxer = new MkvLiveAssDemuxer(new[] { 5 }, 1_000_000, b => captured.Add(b));
+        demuxer.Feed(0, fixedCluster, 0, fixedCluster.Length);
+
+        Assert.Equal(2, captured.Count);
+        Assert.Equal("4,0,OP,,0,0,0,,ABCD", captured[0].RawChunk);
+        Assert.Equal("5,0,OP,,0,0,0,,EFGH", captured[1].RawChunk);
+
+        // 3. EBML lacing (flags = 0x06): 3 frames -> first size = 19 (0x93), delta = +3 -> 1-byte bias 63 => 66 (0xC2)
+        var ebmlBlock = new List<byte> { 0x85, 0x00, 0x20, 0x06, 0x02, (byte)(0x80 | f1.Length), (byte)(0x80 | (63 + (f2.Length - f1.Length))) };
+        ebmlBlock.AddRange(f1);
+        ebmlBlock.AddRange(f2);
+        ebmlBlock.AddRange(f3);
+        var ebmlCluster = MakeClusterWithSimpleBlock(3000, ebmlBlock.ToArray());
+
+        captured.Clear();
+        demuxer = new MkvLiveAssDemuxer(new[] { 5 }, 1_000_000, b => captured.Add(b));
+        demuxer.Feed(0, ebmlCluster, 0, ebmlCluster.Length);
+
+        Assert.Equal(3, captured.Count);
+        Assert.Equal("1,0,OP,,0,0,0,,Baka", captured[0].RawChunk);
+        Assert.Equal("2,0,OP,,0,0,0,,no furi", captured[1].RawChunk);
+        Assert.Equal("3,0,OP,,0,0,0,,tsukareta", captured[2].RawChunk);
+    }
+
+    [Fact]
+    public void MkvLiveAssDemuxer_SeparateInstancesForOverlappingRanges_DoNotDropMidCluster()
+    {
+        static byte[] MakeElem(uint id, byte[] payload)
+        {
+            var buf = new List<byte>();
+            if (id <= 0xFF) buf.Add((byte)id);
+            else if (id <= 0xFFFF) { buf.Add((byte)(id >> 8)); buf.Add((byte)id); }
+            else if (id <= 0xFFFFFF) { buf.Add((byte)(id >> 16)); buf.Add((byte)(id >> 8)); buf.Add((byte)id); }
+            else { buf.Add((byte)(id >> 24)); buf.Add((byte)(id >> 16)); buf.Add((byte)(id >> 8)); buf.Add((byte)id); }
+            if (payload.Length < 127) buf.Add((byte)(0x80 | payload.Length));
+            else { buf.Add((byte)(0x40 | (payload.Length >> 8))); buf.Add((byte)(payload.Length & 0xFF)); }
+            buf.AddRange(payload);
+            return buf.ToArray();
+        }
+
+        static byte[] MakeSimpleBlock(byte track, short relMs, string text)
+        {
+            var p = new List<byte> { (byte)(0x80 | track), (byte)(relMs >> 8), (byte)(relMs & 0xFF), 0x00 };
+            p.AddRange(System.Text.Encoding.UTF8.GetBytes(text));
+            return MakeElem(0xA3, p.ToArray());
+        }
+
+        var clusterPayload = new List<byte>();
+        clusterPayload.AddRange(MakeElem(0xE7, new byte[] { 0x03, 0xE8 })); // 1000ms
+        clusterPayload.AddRange(MakeSimpleBlock(5, 0, "10,0,OP,,0,0,0,,Linha 1"));
+        clusterPayload.AddRange(MakeSimpleBlock(5, 100, "11,0,OP,,0,0,0,,Linha 2"));
+        var clusterA = MakeElem(0x1F43B675, clusterPayload.ToArray());
+
+        var clusterBPayload = new List<byte>();
+        clusterBPayload.AddRange(MakeElem(0xE7, new byte[] { 0x13, 0x88 })); // 5000ms
+        clusterBPayload.AddRange(MakeSimpleBlock(5, 0, "20,0,OP,,0,0,0,,Outro trecho"));
+        var clusterB = MakeElem(0x1F43B675, clusterBPayload.ToArray());
+
+        int split = clusterA.Length / 2;
+        var captured = new List<MkvAssBlock>();
+        var demuxA = new MkvLiveAssDemuxer(new[] { 5 }, 1_000_000, b => captured.Add(b));
+        var demuxB = new MkvLiveAssDemuxer(new[] { 5 }, 1_000_000, b => captured.Add(b));
+
+        // Interleave Range pump B right in the middle of Cluster A (same pattern as overlapping seek/probe reads)
+        demuxA.Feed(0, clusterA, 0, split);
+        demuxB.Feed(50_000, clusterB, 0, clusterB.Length);
+        demuxA.Feed(split, clusterA, split, clusterA.Length - split);
+
+        Assert.Equal(3, captured.Count);
+        Assert.Contains(captured, b => b.RawChunk == "10,0,OP,,0,0,0,,Linha 1");
+        Assert.Contains(captured, b => b.RawChunk == "11,0,OP,,0,0,0,,Linha 2");
+        Assert.Contains(captured, b => b.RawChunk == "20,0,OP,,0,0,0,,Outro trecho");
+    }
 }

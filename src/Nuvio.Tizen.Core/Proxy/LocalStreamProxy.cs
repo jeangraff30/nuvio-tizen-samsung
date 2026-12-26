@@ -45,6 +45,7 @@ public sealed class LocalStreamProxy : IDisposable
         public long TotalContentLength { get; }
         public byte[]? HeadCache { get; }
         public Action<long, byte[], int, int>? OnStreamBytes { get; }
+        public Func<Action<long, byte[], int, int>>? CreateStreamTap { get; }
         public BytePatch[]? BytePatches { get; }
         public bool HasSensitiveAuthHeaders { get; }
 
@@ -69,7 +70,8 @@ public sealed class LocalStreamProxy : IDisposable
             long totalContentLength,
             Action<long, byte[], int, int>? onStreamBytes = null,
             TailCacheEntry? initialTailCache = null,
-            BytePatch[]? bytePatches = null)
+            BytePatch[]? bytePatches = null,
+            Func<Action<long, byte[], int, int>>? createStreamTap = null)
         {
             OriginalUri = originalUri;
             Headers = headers;
@@ -79,6 +81,7 @@ public sealed class LocalStreamProxy : IDisposable
             _tailCache = initialTailCache;
             TotalContentLength = totalContentLength;
             OnStreamBytes = onStreamBytes;
+            CreateStreamTap = createStreamTap;
             BytePatches = bytePatches;
             HasSensitiveAuthHeaders = headers.Keys.Any(k =>
                 k.Equals("Authorization", StringComparison.OrdinalIgnoreCase) ||
@@ -241,7 +244,8 @@ public sealed class LocalStreamProxy : IDisposable
         Action<long, byte[], int, int>? onStreamBytes = null,
         byte[]? tailCache = null,
         long tailCacheStartOffset = -1,
-        IReadOnlyDictionary<long, byte>? bytePatches = null)
+        IReadOnlyDictionary<long, byte>? bytePatches = null,
+        Func<Action<long, byte[], int, int>>? createStreamTap = null)
     {
         if (Port == 0)
         {
@@ -276,7 +280,7 @@ public sealed class LocalStreamProxy : IDisposable
             : new Dictionary<string, string>(headers, StringComparer.OrdinalIgnoreCase);
 
         var token = Guid.NewGuid().ToString("N")[..12];
-        _registrations[token] = new StreamRegistration(uri, headerCopy, contentTypeOverride, pinnedUri, headCache, totalContentLength, onStreamBytes, initialTail, patchArray);
+        _registrations[token] = new StreamRegistration(uri, headerCopy, contentTypeOverride, pinnedUri, headCache, totalContentLength, onStreamBytes, initialTail, patchArray, createStreamTap);
         _registrationOrder.Enqueue(token);
 
         while (_registrationOrder.Count > 32 && _registrationOrder.TryDequeue(out var oldest))
@@ -602,7 +606,9 @@ public sealed class LocalStreamProxy : IDisposable
             }
 
             long startByteOffset = response.Content.Headers.ContentRange?.From ?? 0L;
-            var byteTap = isSubRequest ? null : registration.OnStreamBytes;
+            var byteTap = isSubRequest
+                ? null
+                : (registration.CreateStreamTap is not null ? registration.CreateStreamTap() : registration.OnStreamBytes);
             var bytePatches = isSubRequest ? null : registration.BytePatches;
             await using var upstreamStream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
             await PumpWithReadAheadAsync(upstreamStream, stream, startByteOffset, byteTap, bytePatches, ct).ConfigureAwait(false);

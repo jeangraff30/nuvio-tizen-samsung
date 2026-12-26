@@ -113,5 +113,6 @@ src/Nuvio.Tizen.Poc/bin/Release/net6.0-tizen9.0/com.nuvio.tv.tizen-0.1.1.tpk
 ## Créditos
 
 - **[Nuvio / NuvioTV](https://nuvio.tv)** — Projeto original que inspira a arquitetura, protocolos de sincronização, experiência de streaming, addons e player deste cliente.
-- **Nuvio Native Legacy** — Base de referência técnica, integrações de metadados/sync e convenções que tornaram possível a portabilidade nativa para Samsung Tizen.
+- **[Nuvio Native Legacy (`Namer03/NuvioLN-prebuilds`)](https://github.com/Namer03/NuvioLN-prebuilds)** — Base de referência técnica para Samsung Tizen, patches **`libass-nv` / `libass-hybrid`** (blur multithread, *moving-clip guard*, compatibilidade sem `PT_TLS`) e algoritmo de relógio anti-jitter (`relogio.c`) adaptado para C#.
+- **[Laskco (`mpvNova-libass`)](https://github.com/Laskco/mpvNova-libass)** — Fork otimizado do `libass` (licença ISC) com engine NEON ARMv7, *event threads* e *clip culling* compilado dentro da `libnuvio_ass.so`.
 - **[libass](https://github.com/libass/libass)** — Renderizador nativo de legendas ASS/SSA compilado para ARMv7 no Tizen.

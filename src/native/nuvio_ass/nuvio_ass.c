@@ -1,7 +1,9 @@
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 #include <ass/ass.h>
 #if defined(__ARM_NEON) || defined(__ARM_NEON__)
 #include <arm_neon.h>
@@ -40,6 +42,7 @@ typedef struct {
     int storage_height;
     uint8_t* rgba;        /* Pre-allocated (or lazy) max_width * max_height * 4 premultiplied RGBA framebuffer */
     int lazy_rgba;
+    int video_fit;        /* 0 = esticado, 1 = letterbox, 2 = recorte */
     int has_image;
     int force_redraw;
     int prev_band_count;
@@ -52,6 +55,24 @@ typedef struct {
     int last_blend_us;
     char default_font_path[512];
 } NuvioAssContext;
+
+/* Informa à libass onde o vídeo está dentro do canvas (barras pretas ou recorte),
+ * para o PAR e o posicionamento seguirem a imagem e não a tela. */
+static void apply_video_margins(NuvioAssContext* ctx) {
+    int t = 0, l = 0;
+    if (ctx->video_fit && ctx->storage_width > 0 && ctx->storage_height > 0) {
+        long long a = (long long)ctx->width * ctx->storage_height;
+        long long b = (long long)ctx->height * ctx->storage_width;
+        int video_is_taller = a > b;
+        /* letterbox encaixa pelo lado que sobra; recorte preenche e gera margem negativa */
+        if ((ctx->video_fit == 1) == video_is_taller) {
+            l = (ctx->width - (int)(b / ctx->storage_height)) / 2;
+        } else {
+            t = (ctx->height - (int)(a / ctx->storage_width)) / 2;
+        }
+    }
+    ass_set_margins(ctx->renderer, t, t, l, l);
+}
 
 static inline long long nuvio_mono_us(void) {
     struct timespec ts;
@@ -66,14 +87,15 @@ static int ensure_rgba_buffer(NuvioAssContext* ctx) {
     return ctx->rgba != NULL;
 }
 
-/* TrueType / OpenType / TTC magic bytes (prevents non-font firmware files from polluting libass) */
+/* TrueType / OpenType / TTC / WOFF magic bytes (prevents non-font firmware files from polluting libass) */
 static int is_valid_font_bytes(const unsigned char* data, int size) {
     if (!data || size < 4) return 0;
-    return (data[0] == 0x00 && data[1] == 0x01 && data[2] == 0x00 && data[3] == 0x00) ||
+    return (data[0] == 0x00 && (data[1] == 0x01 || data[1] == 0x02) && data[2] == 0x00 && data[3] == 0x00) ||
            memcmp(data, "OTTO", 4) == 0 ||
            memcmp(data, "true", 4) == 0 ||
            memcmp(data, "typ1", 4) == 0 ||
-           memcmp(data, "ttcf", 4) == 0;
+           memcmp(data, "ttcf", 4) == 0 ||
+           memcmp(data, "wOFF", 4) == 0;
 }
 
 static void nuvio_ass_msg_cb(int level, const char* fmt, va_list va, void* data) {
@@ -462,6 +484,7 @@ NUVIO_API void* nuvio_ass_create_ex(int width, int height, int glyph_cache, int 
     ctx->height = height;
     ctx->storage_width = width;
     ctx->storage_height = height;
+    ctx->video_fit = 1;
     ctx->lazy_rgba = lazy_rgba ? 1 : 0;
     if (!ctx->lazy_rgba) {
         ctx->rgba = (uint8_t*)calloc((size_t)width * (size_t)height, 4u);
@@ -481,6 +504,15 @@ NUVIO_API void* nuvio_ass_create_ex(int width, int height, int glyph_cache, int 
     ass_set_message_cb(ctx->library, nuvio_ass_msg_cb, NULL);
     ass_set_extract_fonts(ctx->library, 1);
 
+#ifdef ASS_NV_API
+    /* Limita o pool interno de event-threads do mpvNova-libass a 3 threads em TVs 4-core
+     * (deixando 1 núcleo livre para AVPlay/Wayland/UI e evitando oversubscription). */
+    if (!getenv("LIBASS_RENDER_THREADS")) {
+        long cpus = sysconf(_SC_NPROCESSORS_ONLN);
+        setenv("LIBASS_RENDER_THREADS", cpus <= 2 ? "2" : "3", 0);
+    }
+#endif
+
     ctx->renderer = ass_renderer_init(ctx->library);
     if (!ctx->renderer) {
         ass_library_done(ctx->library);
@@ -496,9 +528,34 @@ NUVIO_API void* nuvio_ass_create_ex(int width, int height, int glyph_cache, int 
     ass_set_frame_size(ctx->renderer, width, height);
     ass_set_storage_size(ctx->renderer, width, height);
     ass_set_cache_limits(ctx->renderer, glyph_cache, bitmap_cache_mb);
+#ifdef ASS_NV_API
+    /* Ativa engine NEON ARMv7 + blur multithread (créditos: Laskco/mpvNova-libass + Namer03/libass-nv) */
+    ass_nv_set_engine(ctx->renderer, 1);
+    ass_nv_set_threads(2);
+#endif
     /* No fontconfig dependency: use bundled fonts added via nuvio_ass_add_font */
     ass_set_fonts(ctx->renderer, NULL, "sans-serif", ASS_FONTPROVIDER_NONE, NULL, 0);
     return ctx;
+}
+
+NUVIO_API int nuvio_ass_get_engine_info(char* out_buf, int buf_size) {
+    if (!out_buf || buf_size <= 0) return 0;
+#ifdef ASS_NV_API
+    const char* eng_name =
+        ass_nv_armv7_engine() == 2 ? "mpvNova-NEON" :
+        ass_nv_armv7_engine() == 1 ? "neon32" :
+        (ass_nv_simd_available() ? "SIMD" : "C");
+    int blur_threads = ass_nv_get_threads();
+#ifdef ASS_NV_HYBRID
+    return snprintf(out_buf, (size_t)buf_size, "%s [armv7=%s, blur_threads=%d]",
+                    ASS_NV_HYBRID, eng_name, blur_threads);
+#else
+    return snprintf(out_buf, (size_t)buf_size, "libass-nv [armv7=%s, blur_threads=%d]",
+                    eng_name, blur_threads);
+#endif
+#else
+    return snprintf(out_buf, (size_t)buf_size, "stock-libass");
+#endif
 }
 
 NUVIO_API void* nuvio_ass_create(int width, int height) {
@@ -536,6 +593,7 @@ NUVIO_API int nuvio_ass_set_frame_size(void* handle, int width, int height) {
     ctx->force_redraw = 1;
     ass_set_frame_size(ctx->renderer, width, height);
     ass_set_storage_size(ctx->renderer, ctx->storage_width, ctx->storage_height);
+    apply_video_margins(ctx);
     return 1;
 }
 
@@ -551,7 +609,23 @@ NUVIO_API void nuvio_ass_set_storage_size(void* handle, int video_w, int video_h
     ctx->storage_width = video_w;
     ctx->storage_height = video_h;
     ass_set_storage_size(ctx->renderer, video_w, video_h);
+    apply_video_margins(ctx);
     ctx->force_redraw = 1;
+}
+
+/* Sets display fit mode: 0 = stretch, 1 = letterbox (default), 2 = crop */
+NUVIO_API void nuvio_ass_set_video_fit(void* handle, int mode) {
+    NuvioAssContext* ctx = (NuvioAssContext*)handle;
+    if (!ctx || !ctx->renderer || mode < 0 || mode > 2 || ctx->video_fit == mode) return;
+    ctx->video_fit = mode;
+    apply_video_margins(ctx);
+    ctx->force_redraw = 1;
+}
+
+/* Forces next nuvio_ass_render_bands to report changed=1 even if libass detects no internal delta */
+NUVIO_API void nuvio_ass_invalidate(void* handle) {
+    NuvioAssContext* ctx = (NuvioAssContext*)handle;
+    if (ctx) ctx->force_redraw = 1;
 }
 
 NUVIO_API void nuvio_ass_set_default_font(void* handle, const char* font_path) {
@@ -568,7 +642,7 @@ NUVIO_API void nuvio_ass_set_default_font(void* handle, const char* font_path) {
 /* Registers a font in memory without rebuilding fontselect on every call; call nuvio_ass_commit_fonts() after batch */
 NUVIO_API int nuvio_ass_add_font(void* handle, const char* name, const unsigned char* data, int data_size) {
     NuvioAssContext* ctx = (NuvioAssContext*)handle;
-    if (!ctx || !ctx->library || !name || !data || data_size <= 0) return 0;
+    if (!ctx || !ctx->library || !name || !data || data_size < 4) return 0;
     if (!is_valid_font_bytes(data, data_size)) return 0;
     ass_add_font(ctx->library, name, (const char*)data, data_size);
     ctx->force_redraw = 1;
@@ -695,6 +769,7 @@ NUVIO_API int nuvio_ass_load_header(void* handle, const char* codec_private, int
     if (!ctx->track) return 0;
 
     ass_process_codec_private(ctx->track, (char*)codec_private, data_size);
+    ass_configure_prune(ctx->track, 10000LL);
     ctx->is_live_track = 1;
     ctx->force_redraw = 1;
     return 1;
@@ -753,25 +828,6 @@ NUVIO_API int nuvio_ass_render_bands(
     NuvioAssContext* ctx = (NuvioAssContext*)handle;
     if (!ctx || !ctx->renderer || !ctx->track) return 0;
 
-    /* Prune long-expired live MKV events so dense karaoke openings never accumulate unbounded dead events
-     * while preserving a 10s lookback window for short backward seeks. */
-    if (ctx->is_live_track && ctx->track->n_events > 1200 && time_ms > 12000) {
-        long long cutoff = time_ms - 10000;
-        int write_idx = 0;
-        for (int i = 0; i < ctx->track->n_events; i++) {
-            ASS_Event ev = ctx->track->events[i];
-            if (ev.Start + ev.Duration < cutoff) {
-                ass_free_event(ctx->track, i);
-            } else {
-                if (write_idx != i) {
-                    ctx->track->events[write_idx] = ev;
-                }
-                write_idx++;
-            }
-        }
-        ctx->track->n_events = write_idx;
-    }
-
     int detect_change = 0;
     long long t0 = nuvio_mono_us();
     ASS_Image* img = ass_render_frame(ctx->renderer, ctx->track, time_ms, &detect_change);
@@ -780,6 +836,11 @@ NUVIO_API int nuvio_ass_render_bands(
     ctx->last_blend_us = 0;
 
     int now_has_image = (img != NULL) ? 1 : 0;
+    /* Fast path: empty -> empty never changes visually (avoids 25Hz empty churn on forced tracks) */
+    if (!ctx->force_redraw && now_has_image == 0 && ctx->has_image == 0) {
+        write_out_rects(ctx, out_band_count, out_rects_8);
+        return 0;
+    }
     if (!ctx->force_redraw && detect_change == 0 && now_has_image == ctx->has_image) {
         write_out_rects(ctx, out_band_count, out_rects_8);
         return ctx->has_image;

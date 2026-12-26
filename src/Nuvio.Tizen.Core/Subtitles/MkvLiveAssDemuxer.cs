@@ -6,7 +6,36 @@ public readonly record struct MkvAssBlock(
     int TrackNumber,
     long StartMs,
     long DurationMs,
-    string RawChunk);
+    string RawChunk)
+{
+    public static bool TryExtractReadOrder(string? rawChunk, out int readOrder)
+    {
+        readOrder = 0;
+        if (string.IsNullOrEmpty(rawChunk)) return false;
+
+        int i = 0;
+        int len = rawChunk.Length;
+        long value = 0;
+        while (i < len)
+        {
+            char c = rawChunk[i];
+            if (c >= '0' && c <= '9')
+            {
+                value = value * 10 + (c - '0');
+                if (value > int.MaxValue) return false;
+                i++;
+                continue;
+            }
+            if (c == ',' && i > 0)
+            {
+                readOrder = (int)value;
+                return true;
+            }
+            return false;
+        }
+        return false;
+    }
+}
 
 /// <summary>
 /// Demuxer passivo e ultra-leve de blocos S_TEXT/ASS (e S_TEXT/SSA) a partir do fluxo bruto
@@ -34,6 +63,7 @@ public sealed class MkvLiveAssDemuxer
 
     private readonly object _sync = new();
     private readonly HashSet<int> _assTracks;
+    private readonly Dictionary<int, IReadOnlyList<MkvContentCompression>>? _trackCompressions;
     private readonly double _ticksToMs;
     private readonly Action<MkvAssBlock> _onBlock;
     private readonly bool _maskAssBlocksForPlayer;
@@ -53,9 +83,14 @@ public sealed class MkvLiveAssDemuxer
         IEnumerable<int> assTrackNumbers,
         long timestampScaleNs,
         Action<MkvAssBlock> onBlock,
-        bool maskAssBlocksForPlayer = false)
+        bool maskAssBlocksForPlayer = false,
+        IReadOnlyDictionary<int, IReadOnlyList<MkvContentCompression>>? trackCompressions = null)
     {
         _assTracks = new HashSet<int>(assTrackNumbers);
+        if (trackCompressions is { Count: > 0 })
+        {
+            _trackCompressions = new Dictionary<int, IReadOnlyList<MkvContentCompression>>(trackCompressions);
+        }
         _ticksToMs = (timestampScaleNs > 0 ? timestampScaleNs : 1_000_000L) / 1_000_000.0;
         _onBlock = onBlock;
         _maskAssBlocksForPlayer = maskAssBlocksForPlayer;
@@ -440,20 +475,123 @@ public sealed class MkvLiveAssDemuxer
         byte flags = data[pos + 2];
         pos += 3;
 
-        // Lacing (bits 1-2): raríssimo em S_TEXT/ASS; se presente, ignora com segurança
+        long startMs = Math.Max(0, _clusterTimeMs + (long)Math.Round(relTicks * _ticksToMs));
+        long safeDurationMs = durationMs > 0 ? durationMs : 4000;
+
+        // Lacing (bits 1-2): 0=none, 1=Xiph, 2=Fixed-size, 3=EBML
         int lacing = (flags >> 1) & 0x03;
-        if (lacing != 0) return true;
-
-        int textLen = end - pos;
-        if (textLen <= 0) return true;
-
-        string rawChunk = MkvTrackMetadataParser.ReadString(data, pos, textLen, Encoding.UTF8);
-        if (!string.IsNullOrWhiteSpace(rawChunk))
+        if (lacing == 0)
         {
-            long startMs = Math.Max(0, _clusterTimeMs + (long)Math.Round(relTicks * _ticksToMs));
-            _onBlock(new MkvAssBlock(trackNumber, startMs, durationMs > 0 ? durationMs : 4000, rawChunk));
+            EmitAssFrameSlice(data, pos, end - pos, trackNumber, startMs, safeDurationMs);
+            return true;
+        }
+
+        if (pos >= end) return true;
+        int frameCount = data[pos++] + 1;
+        if (frameCount <= 0 || pos >= end) return true;
+
+        var sizes = new int[frameCount];
+        int remaining = end - pos;
+
+        if (lacing == 2)
+        {
+            // Fixed-size lacing
+            if (remaining % frameCount != 0) return true;
+            int fixedSize = remaining / frameCount;
+            if (fixedSize <= 0) return true;
+            for (int i = 0; i < frameCount; i++) sizes[i] = fixedSize;
+        }
+        else if (lacing == 1)
+        {
+            // Xiph lacing: first (frameCount - 1) sizes encoded as sum of bytes ending with byte < 0xFF
+            int used = 0;
+            for (int i = 0; i < frameCount - 1; i++)
+            {
+                int sz = 0;
+                while (true)
+                {
+                    if (pos >= end) return true;
+                    byte b = data[pos++];
+                    sz += b;
+                    if (sz > MaxAssElementBytes) return true;
+                    if (b < 0xFF) break;
+                }
+                sizes[i] = sz;
+                used += sz;
+            }
+            int lastSize = (end - pos) - used;
+            if (lastSize < 0) return true;
+            sizes[frameCount - 1] = lastSize;
+        }
+        else
+        {
+            // EBML lacing: first size is unsigned VINT, subsequent (frameCount - 2) are signed VINT deltas
+            if (!MkvTrackMetadataParser.ReadVintValue(data, end, ref pos, out long firstSize) ||
+                firstSize < 0 || firstSize > MaxAssElementBytes)
+            {
+                return true;
+            }
+            sizes[0] = (int)firstSize;
+            long prevSize = firstSize;
+            int used = (int)firstSize;
+
+            for (int i = 1; i < frameCount - 1; i++)
+            {
+                int vintStart = pos;
+                if (!MkvTrackMetadataParser.ReadVintValue(data, end, ref pos, out long rawDelta))
+                {
+                    return true;
+                }
+                int vintLen = pos - vintStart;
+                long bias = (1L << (7 * vintLen - 1)) - 1;
+                long nextSize = prevSize + (rawDelta - bias);
+                if (nextSize < 0 || nextSize > MaxAssElementBytes) return true;
+                sizes[i] = (int)nextSize;
+                prevSize = nextSize;
+                used += (int)nextSize;
+            }
+            int lastSize = (end - pos) - used;
+            if (lastSize < 0) return true;
+            sizes[frameCount - 1] = lastSize;
+        }
+
+        int framePos = pos;
+        for (int i = 0; i < frameCount; i++)
+        {
+            int frameLen = sizes[i];
+            if (frameLen < 0 || framePos + frameLen > end) return true;
+            if (frameLen > 0)
+            {
+                EmitAssFrameSlice(data, framePos, frameLen, trackNumber, startMs, safeDurationMs);
+            }
+            framePos += frameLen;
         }
         return true;
+    }
+
+    private void EmitAssFrameSlice(byte[] data, int framePos, int frameLen, int trackNumber, long startMs, long durationMs)
+    {
+        if (frameLen <= 0) return;
+
+        string rawChunk;
+        if (_trackCompressions is not null &&
+            _trackCompressions.TryGetValue(trackNumber, out var compressions) &&
+            compressions.Count > 0)
+        {
+            byte[]? decoded = MkvTrackMetadataParser.DecodeContentPayload(
+                data, framePos, frameLen, compressions, isCodecPrivate: false, maxOutputBytes: MaxAssElementBytes);
+            rawChunk = decoded is not null
+                ? MkvTrackMetadataParser.ReadString(decoded, 0, decoded.Length, Encoding.UTF8)
+                : MkvTrackMetadataParser.ReadString(data, framePos, frameLen, Encoding.UTF8);
+        }
+        else
+        {
+            rawChunk = MkvTrackMetadataParser.ReadString(data, framePos, frameLen, Encoding.UTF8);
+        }
+        if (!string.IsNullOrWhiteSpace(rawChunk))
+        {
+            _onBlock(new MkvAssBlock(trackNumber, startMs, durationMs, rawChunk));
+        }
     }
 
     private static int FindClusterSync(byte[] data, int start, int end)
