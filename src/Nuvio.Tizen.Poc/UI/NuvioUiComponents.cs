@@ -287,13 +287,18 @@ public static class NuvioUiComponents
             _ => NuvioThemeTokens.FromHex("#3A3A3C")
         };
         bool darkText = label is "12" or "PG" or "TV-PG";
-        float w = Math.Max(height + 4f, label.Length * 11f + 14f);
+        bool compact = height <= 24f;
+        float fontSize = compact ? MathF.Round(height * 0.59f) : 15f;
+        float w = compact
+            ? Math.Max(height + 2f, label.Length * (height * 0.43f) + 10f)
+            : Math.Max(height + 4f, label.Length * 11f + 14f);
+        float radius = compact ? 5f : 6f;
         var chip = new View
         {
             Position = new Position(x, y),
             Size = new Size(w, height),
             BackgroundColor = bg,
-            CornerRadius = NuvioThemeTokens.UniformRadius(6f),
+            CornerRadius = NuvioThemeTokens.UniformRadius(radius),
             CornerRadiusPolicy = VisualTransformPolicyType.Absolute,
             BorderlineWidth = label is "18" or "R" or "TV-MA" or "NC-17" ? 1.2f : 0f,
             BorderlineColor = new Color(1f, 1f, 1f, 0.55f)
@@ -303,7 +308,7 @@ public static class NuvioUiComponents
             Size = new Size(w, height),
             Text = label,
             FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-            PixelSize = 15f,
+            PixelSize = fontSize,
             TextColor = darkText ? Color.Black : Color.White,
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center
