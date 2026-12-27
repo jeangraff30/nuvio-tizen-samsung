@@ -617,7 +617,7 @@ public sealed partial class PocMainShell
                 // Se AutoPlay estiver ativo, já pré-aquece o redirect + TLS + 256 KB iniciais da fonte #1!
                 if (settings.AutoPlayBestSource)
                 {
-                    var ordered = OrderStreamsWithRememberedPreference(streams, episode, hasDebrid, settings, titleName, streamBaseId);
+                    var ordered = OrderStreamsWithRememberedPreference(streams, episode, hasDebrid, settings, titleName, streamBaseId, videoId);
                     var safe = BuildSafeFailoverCandidates(ordered, episode, titleName, settings.PreferredAudioLanguage, settings.AppLanguage);
                     var top = safe.FirstOrDefault(s => s.IsDirectHttp && !string.IsNullOrWhiteSpace(s.Url));
                     if (top is not null)

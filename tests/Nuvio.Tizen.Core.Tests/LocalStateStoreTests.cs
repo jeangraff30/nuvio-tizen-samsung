@@ -225,6 +225,36 @@ public sealed class LocalStateStoreTests : IDisposable
         Assert.Equal(120_000, reloaded.WatchProgress[0].PositionMs);
     }
 
+    [Fact]
+    public void RememberedSeriesSources_PersistsAcrossRestartWithCaseInsensitiveLookup()
+    {
+        var store = new LocalStateStore(_tempDir);
+        var remembered = new RememberedStreamSource
+        {
+            SeriesKey = "tt26743760",
+            AddonName = "AIOStreams",
+            ReleaseGroup = "WF",
+            Filename = "[WF] Kusuriya no Hitorigoto - 15 (1080p).mkv",
+            Resolution = "1080p",
+            UpdatedAtMs = 1_766_000_000_000
+        };
+
+        store.Update(s => s with
+        {
+            RememberedSeriesSources = new Dictionary<string, RememberedStreamSource>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["tt26743760"] = remembered,
+                ["kitsu:47083"] = remembered with { SeriesKey = "kitsu:47083" }
+            }
+        });
+
+        var reloaded = new LocalStateStore(_tempDir).Current;
+        Assert.True(reloaded.RememberedSeriesSources.TryGetValue("TT26743760", out var byImdb));
+        Assert.Equal("WF", byImdb!.ReleaseGroup);
+        Assert.True(reloaded.RememberedSeriesSources.TryGetValue("KITSU:47083", out var byKitsu));
+        Assert.Equal("WF", byKitsu!.ReleaseGroup);
+    }
+
     public void Dispose()
     {
         try { Directory.Delete(_tempDir, recursive: true); } catch { }

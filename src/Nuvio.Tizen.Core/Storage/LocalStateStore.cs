@@ -185,6 +185,7 @@ public sealed class LocalStateStore
             WatchedItems = raw.WatchedItems ?? new(),
             HomeCatalogOrder = raw.HomeCatalogOrder ?? new(),
             Collections = raw.Collections ?? new(),
+            RememberedSeriesSources = new Dictionary<string, RememberedStreamSource>(raw.RememberedSeriesSources ?? new(), StringComparer.OrdinalIgnoreCase),
             Settings = raw.Settings ?? new()
         };
     }

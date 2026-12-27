@@ -465,15 +465,16 @@ public sealed class TizenPlayerController : IDisposable
                 EmitTelemetryNow();
             }).ConfigureAwait(false);
 
+            int prepareTimeoutSec = probe.ProbeTimedOut ? 7 : 12;
             try
             {
-                await SetSourceAndPrepareAsync(playbackUrl, useProxy, request.Headers, ct).ConfigureAwait(false);
+                await SetSourceAndPrepareAsync(playbackUrl, useProxy, request.Headers, ct, prepareTimeoutSec).ConfigureAwait(false);
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
                 throw;
             }
-            catch (Exception directEx) when (!useProxy && request.AllowProxyFallback)
+            catch (Exception directEx) when (!useProxy && request.AllowProxyFallback && !(probe.ProbeTimedOut && directEx is TimeoutException))
             {
                 // Transparently retry via LocalStreamProxy if CDN rejected direct AVPlay connection/redirects
                 if (ct.IsCancellationRequested) return;
@@ -484,7 +485,7 @@ public sealed class TizenPlayerController : IDisposable
                 UiThreadDispatcher.Post(EmitTelemetryNow);
 
                 await ResetNativePlayerOnUiThreadAsync().ConfigureAwait(false);
-                await SetSourceAndPrepareAsync(playbackUrl, viaProxy: true, request.Headers, ct).ConfigureAwait(false);
+                await SetSourceAndPrepareAsync(playbackUrl, viaProxy: true, request.Headers, ct, timeoutSeconds: 10).ConfigureAwait(false);
             }
 
             if (ct.IsCancellationRequested) return;
@@ -562,7 +563,7 @@ public sealed class TizenPlayerController : IDisposable
                 }
             }
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (nextCts.IsCancellationRequested)
         {
             // Superseded by a newer play/stop request.
         }
@@ -592,7 +593,8 @@ public sealed class TizenPlayerController : IDisposable
         string playbackUrl,
         bool viaProxy,
         IReadOnlyDictionary<string, string>? headers,
-        CancellationToken ct)
+        CancellationToken ct,
+        int timeoutSeconds = 12)
     {
         await RunOnUiAsync(() =>
         {
@@ -614,15 +616,18 @@ public sealed class TizenPlayerController : IDisposable
 
         ct.ThrowIfCancellationRequested();
 
-        // Race PrepareAsync against ct + a 15s timeout so dead streams fail over quickly and pressing Back aborts immediately
+        // Race PrepareAsync against ct + timeout so dead streams fail over quickly and pressing Back aborts immediately.
+        // Note: if _player.PrepareAsync(timeoutCts.Token) cancels first when timeoutCts expires, it throws
+        // OperationCanceledException/TaskCanceledException while ct is NOT cancelled — we MUST convert that to
+        // TimeoutException (never let PlayAsync swallow it as a user cancel!).
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeoutCts.CancelAfter(TimeSpan.FromSeconds(15));
+        timeoutCts.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
 
         var cancelTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var reg = timeoutCts.Token.Register(() => cancelTcs.TrySetResult());
 
         var swPrep = Stopwatch.StartNew();
-        NuvioDiagnosticsLog.Write("PLAYER", $"PrepareAsync iniciando ({(viaProxy ? "proxy" : "direct")})");
+        NuvioDiagnosticsLog.Write("PLAYER", $"PrepareAsync iniciando ({(viaProxy ? "proxy" : "direct")}, timeout={timeoutSeconds}s)");
         Task? prepareTask = null;
         await RunOnUiAsync(() =>
         {
@@ -631,7 +636,7 @@ public sealed class TizenPlayerController : IDisposable
         }).ConfigureAwait(false);
         if (prepareTask is null) return;
         var winner = await Task.WhenAny(prepareTask, cancelTcs.Task).ConfigureAwait(false);
-        if (winner == cancelTcs.Task)
+        if (winner == cancelTcs.Task || (prepareTask.IsCanceled && !ct.IsCancellationRequested))
         {
             NuvioDiagnosticsLog.Write("PLAYER", $"PrepareAsync abortado/timeout após {swPrep.ElapsedMilliseconds}ms");
             // Force-abort native preparing player on UI thread
@@ -640,10 +645,19 @@ public sealed class TizenPlayerController : IDisposable
             {
                 throw new OperationCanceledException(ct);
             }
-            throw new TimeoutException("Tempo esgotado ao conectar no stream (15s).");
+            throw new TimeoutException($"Tempo esgotado ao conectar no stream ({timeoutSeconds}s).");
         }
 
-        await prepareTask.ConfigureAwait(false);
+        try
+        {
+            await prepareTask.ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            NuvioDiagnosticsLog.Write("PLAYER", $"PrepareAsync timeout interno após {swPrep.ElapsedMilliseconds}ms");
+            await ForceAbortNativePlayerOnUiThreadAsync().ConfigureAwait(false);
+            throw new TimeoutException($"Tempo esgotado ao conectar no stream ({timeoutSeconds}s).");
+        }
         NuvioDiagnosticsLog.Write("PLAYER", $"PrepareAsync pronto em {swPrep.ElapsedMilliseconds}ms");
     }
 
@@ -749,7 +763,8 @@ public sealed class TizenPlayerController : IDisposable
         byte[]? HeadChunk64Kb = null,
         byte[]? HeadBootstrapBytes = null,
         byte[]? TailBootstrapBytes = null,
-        long TailBootstrapStartOffset = -1);
+        long TailBootstrapStartOffset = -1,
+        bool ProbeTimedOut = false);
 
     private async Task<DirectUrlProbeResult> ResolveFinalDirectUrlAsync(
         string rawUrl,
@@ -852,8 +867,9 @@ public sealed class TizenPlayerController : IDisposable
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {
             sw.Stop();
+            bool timedOut = ex is OperationCanceledException or TimeoutException;
             NuvioDiagnosticsLog.Write("PLAYER", $"Redirect probe ignorado ({sw.ElapsedMilliseconds}ms): {ex.GetType().Name}");
-            return new DirectUrlProbeResult(rawUrl, null, null, false);
+            return new DirectUrlProbeResult(rawUrl, null, null, false, ProbeTimedOut: timedOut);
         }
     }
 
@@ -2549,7 +2565,10 @@ public sealed class TizenPlayerController : IDisposable
                 {
                     if (!_hasVideoStarted)
                     {
-                        PlaybackStartupFailed?.Invoke(_activeRequest, _lastError);
+                        var failedReq = _activeRequest;
+                        // Cancela imediatamente o PlayAsync atual para não continuar rodando Resume/Start enquanto o failover assume
+                        try { _activePlayCts?.Cancel(); } catch { }
+                        PlaybackStartupFailed?.Invoke(failedReq, _lastError);
                     }
                     else if (_stallRecoveryAttempts < 1 && !_linkRefreshInFlight)
                     {

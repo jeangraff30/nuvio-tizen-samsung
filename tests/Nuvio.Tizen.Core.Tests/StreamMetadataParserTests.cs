@@ -296,4 +296,53 @@ public sealed class StreamMetadataParserTests
             expectedTitle: "Movie");
         Assert.Equal("https://rd.local/flux", ranked[0].Url);
     }
+
+    [Fact]
+    public void RankStreams_PrioritizesDebridCachedOverWebScrapers_AndPenalizesFlacOnTizen()
+    {
+        var webDubScraper = new AddonStreamItem
+        {
+            AddonName = "AIOStreams",
+            Name = "◈ AniKoto · Vidstream 2\n1080p · DUB",
+            Title = "Diarios de uma Apotecaria - 15 (1080p) PT-BR Dublado",
+            Url = "https://anilabx.dpdns.org/master.m3u8"
+        };
+        var fenixWebScraper = new AddonStreamItem
+        {
+            AddonName = "AIOStreams",
+            Name = "FenixFlix 1080p",
+            Title = "Diarios de uma Apotecaria S01E15 1080p PT-BR Dublado",
+            Url = "https://fenixflix.example/stream/15"
+        };
+        var tbFlacMkv = new AddonStreamItem
+        {
+            AddonName = "AIOStreams",
+            Name = "⚡ 🧲 TB",
+            Title = "[DBD-Raws] Kusuriya no Hitorigoto - 15 (1080p) HEVC FLAC.mkv\n💾 581 MB",
+            Url = "https://stremthru.notprod.fyi/dbd.mkv"
+        };
+        var tbOpusMkv = new AddonStreamItem
+        {
+            AddonName = "AIOStreams",
+            Name = "⚡ 🧲 TB 📚",
+            Title = "[WF] Kusuriya no Hitorigoto - 15 (1080p) HEVC Opus.mkv\n💾 852 MB",
+            Url = "https://yamata.duckdns.org/wf.mkv"
+        };
+
+        var ep15 = new EpisodeItem { Id = "kitsu:47083:15", Season = 1, Episode = 15 };
+        var ranked = StreamRankingEngine.RankStreams(
+            new[] { webDubScraper, fenixWebScraper, tbFlacMkv, tbOpusMkv },
+            ep15,
+            hasDebrid: true,
+            new AppUserSettings { PreferredAudioLanguage = "pt" },
+            rememberedForSeries: null,
+            expectedTitle: "Diários de uma Apotecária");
+
+        // Debrid em cache (⚡ TB) SEMPRE vence scrapers Web HTTP (AniKoto/FenixFlix),
+        // e Opus/AAC/DD+ vence FLAC no Tizen TV!
+        Assert.Equal("https://yamata.duckdns.org/wf.mkv", ranked[0].Url);
+        Assert.Equal("https://stremthru.notprod.fyi/dbd.mkv", ranked[1].Url);
+        Assert.Contains(ranked[2].Url, new[] { webDubScraper.Url, fenixWebScraper.Url });
+        Assert.Contains(ranked[3].Url, new[] { webDubScraper.Url, fenixWebScraper.Url });
+    }
 }

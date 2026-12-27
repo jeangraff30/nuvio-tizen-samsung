@@ -217,6 +217,11 @@ public static class StreamRankingEngine
             // Somente fontes explicitamente marcadas como uncached (⏳ / DebridCacheVerified == false) ou P2P ficam
             // atrás de fontes prontas; infoHashes Debrid ainda não verificados competem por idioma normalmente!
             bool explicitlyUncached = badges.IsExplicitlyUncached || availRank >= 4;
+            // Paridade Nuvio Android: fontes Debrid/Usenet/Torrent (ex.: ⚡ 🧲 TB / RD+ / TorBox) SEMPRE vêm antes
+            // de scrapers Web HTTP genéricos (ex.: AniKoto Vidstream, FenixFlix, HLS .m3u8) — nunca priorizar Web sobre Debrid!
+            bool isWebDirectOnly = badges.Availability == StreamEpisodeMatcher.StreamAvailabilityKind.Direct &&
+                                   string.IsNullOrWhiteSpace(parsed.DebridService);
+            bool hasUnwantedForeign = langTier >= 3;
             int epRank = epEval.Kind switch
             {
                 EpisodeMatchKind.Match => 0,
@@ -244,6 +249,8 @@ public static class StreamRankingEngine
                 Playable: playable,
                 RememberedTier: (int)remMatch,
                 ExplicitlyUncached: explicitlyUncached,
+                IsWebDirectOnly: isWebDirectOnly,
+                HasUnwantedForeign: hasUnwantedForeign,
                 AvailRank: availRank,
                 LangTier: langTier,
                 EpRank: epRank,
@@ -254,16 +261,18 @@ public static class StreamRankingEngine
                 Seeders: parsed.Seeders ?? 0);
         });
 
-        // Ordem de prioridade (paridade Nuvio Android StreamRankingPresets + BingeGroup + Idioma preferido):
+        // Ordem de prioridade (paridade Nuvio Android StreamAutoPlaySelector + StreamRankingPresets + BingeGroup):
         // 1. Não falhou na sessão / não é título errado / não é episódio errado
         // 2. Reproduzível (HTTP direto ou Debrid) & seguro para Tizen TV
         // 3. Mesmo grupo/fonte lembrado da série (BingeGroup -> ReleaseGroup ex.: WF -> padrão de arquivo) se pronto
         // 4. Não explicitamente uncached (⏳ / NOT_CACHED vai depois de fontes prontas)
-        // 5. Idioma preferido do usuário (0=Preferido limpo > 1=Leg/Multi/Dual limpo > 2=Neutro/EN limpo > 3=EN+Estrang. ex.: EN+HI > 4=Só estrang.)
-        // 6. Match de addon+qualidade lembrado / Match exato de episódio > Pack > Desconhecido
-        // 7. Disponibilidade (Em Cache > Usenet > Online > Debrid)
-        // 8. Qualidade técnica (4K/1080p, REMUX/BluRay/WEB-DL, grupos TRaSH/Nuvio, penalidade YTS/upscale/CAM, HDR/Atmos, tamanho balanceado)
-        // 9. Ordem dos addons instalados + preferência global + seeders + ordem original
+        // 5. Proteção contra dublagem estrangeira indesejada (ex.: EN+HI, RU-only fica abaixo de fontes limpas)
+        // 6. Debrid/Usenet/Torrent ANTES de scrapers Web HTTP genéricos (AniKoto/FenixFlix nunca passam na frente de ⚡ TB/RD+)
+        // 7. Idioma preferido do usuário (0=Preferido limpo > 1=Leg/Multi/Dual limpo > 2=Neutro/EN/JA limpo)
+        // 8. Match de addon+qualidade lembrado / Match exato de episódio > Pack > Desconhecido
+        // 9. Disponibilidade (Em Cache > Usenet > Online > Debrid)
+        // 10. Qualidade técnica (4K/1080p, REMUX/BluRay/WEB-DL, grupos TRaSH/Nuvio, penalidade YTS/upscale/CAM/FLAC, HDR/Atmos)
+        // 11. Ordem dos addons instalados + preferência global + seeders + ordem original do addon (ex.: AIOStreams)
         return evaluated
             .OrderBy(x => x.IsFailed ? 1 : 0)
             .ThenBy(x => x.WrongTitle ? 1 : 0)
@@ -272,6 +281,8 @@ public static class StreamRankingEngine
             .ThenByDescending(x => x.IsSafe)
             .ThenByDescending(x => !x.ExplicitlyUncached && x.RememberedTier >= (int)RememberedMatchTier.FilenamePattern ? x.RememberedTier : 0)
             .ThenBy(x => x.ExplicitlyUncached ? 1 : 0)
+            .ThenBy(x => x.HasUnwantedForeign ? 1 : 0)
+            .ThenBy(x => x.IsWebDirectOnly ? 1 : 0)
             .ThenBy(x => x.LangTier)
             .ThenByDescending(x => x.RememberedTier)
             .ThenBy(x => x.EpRank)
@@ -361,8 +372,10 @@ public static class StreamRankingEngine
             "DTS-HD MA" => 14,
             "DD+" => 14,
             "DD" => 10,
-            "FLAC" => 10,
+            "OPUS" => 8,
             "AAC" => 8,
+            // Samsung Tizen mmplayer frequentemente retorna AudioCodecNotSupported em MKV com FLAC (ex.: 24-bit/multi-canal)
+            "FLAC" => -25,
             _ => 0
         };
         if (parsed.AudioChannels is "7.1" or "5.1") score += 8;

@@ -468,7 +468,7 @@ public sealed partial class PocMainShell
         return string.Empty;
     }
 
-    private RememberedStreamSource? LookupRememberedSeriesSource(string? contentId)
+    private RememberedStreamSource? LookupRememberedSeriesSource(string? contentId, string? videoId = null)
     {
         var map = _store.Current.RememberedSeriesSources;
         if (map.Count == 0) return null;
@@ -477,6 +477,11 @@ public sealed partial class PocMainShell
         if (!string.IsNullOrEmpty(norm) && map.TryGetValue(norm, out var hit))
         {
             return hit;
+        }
+        var normVideo = WatchProgressEntry.NormalizeContentKey(videoId);
+        if (!string.IsNullOrEmpty(normVideo) && map.TryGetValue(normVideo, out var hitVideo))
+        {
+            return hitVideo;
         }
         if (_currentMeta is not null)
         {
@@ -491,10 +496,23 @@ public sealed partial class PocMainShell
                 return hitId;
             }
         }
+        if (_currentEpisode is not null)
+        {
+            var epNorm = WatchProgressEntry.NormalizeContentKey(_currentEpisode.Id);
+            if (!string.IsNullOrEmpty(epNorm) && map.TryGetValue(epNorm, out var hitEp))
+            {
+                return hitEp;
+            }
+        }
         return null;
     }
 
-    private void SaveRememberedSeriesSource(string? contentId, AddonStreamItem stream)
+    private void SaveRememberedSeriesSource(
+        string? contentId,
+        AddonStreamItem stream,
+        string? videoId = null,
+        bool isUserExplicitSelection = true,
+        bool isFailoverAttempt = false)
     {
         var chosenAddon = stream.AddonName?.Trim() ?? string.Empty;
         var chosenQuality = ExtractQualityHint(stream);
@@ -502,13 +520,47 @@ public sealed partial class PocMainShell
 
         var keys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var normPrimary = WatchProgressEntry.NormalizeContentKey(contentId);
+        var normVideo = WatchProgressEntry.NormalizeContentKey(videoId);
         if (!string.IsNullOrEmpty(normPrimary)) keys.Add(normPrimary);
+        if (!string.IsNullOrEmpty(normVideo)) keys.Add(normVideo);
         if (_currentMeta is not null)
         {
             var normImdb = WatchProgressEntry.NormalizeContentKey(_currentMeta.ImdbId);
             var normMeta = WatchProgressEntry.NormalizeContentKey(_currentMeta.Id);
             if (!string.IsNullOrEmpty(normImdb)) keys.Add(normImdb);
             if (!string.IsNullOrEmpty(normMeta)) keys.Add(normMeta);
+        }
+        if (_currentEpisode is not null)
+        {
+            var normEp = WatchProgressEntry.NormalizeContentKey(_currentEpisode.Id);
+            if (!string.IsNullOrEmpty(normEp)) keys.Add(normEp);
+        }
+
+        // Proteção contra sobrescrita: failover automático ou auto-play genérico NUNCA apaga uma escolha
+        // manual/forte anterior da série (ex.: grupo "WF" ou bingeGroup salvo). Somente uma escolha manual
+        // do usuário (ou quando ainda não havia fonte salva) substitui o registro em disco.
+        var existing = LookupRememberedSeriesSource(contentId, videoId);
+        bool existingHasStrongIdentity = existing is not null &&
+            (!string.IsNullOrWhiteSpace(existing.BingeGroup) ||
+             !string.IsNullOrWhiteSpace(existing.ReleaseGroup) ||
+             !string.IsNullOrWhiteSpace(existing.Filename));
+
+        if (!isUserExplicitSelection && existingHasStrongIdentity)
+        {
+            if (isFailoverAttempt)
+            {
+                NuvioDiagnosticsLog.Write("PLAYER",
+                    $"Fonte lembrada preservada ({existing!.SeriesKey}, grupo={existing.ReleaseGroup}) — failover automático não sobrescreveu");
+                return;
+            }
+            var parsedNow = Nuvio.Tizen.Core.Streams.StreamMetadataParser.Parse(stream);
+            var matchTier = Nuvio.Tizen.Core.Streams.StreamRankingEngine.EvaluateRememberedMatch(stream, parsedNow, existing);
+            if (matchTier < Nuvio.Tizen.Core.Streams.StreamRankingEngine.RememberedMatchTier.FilenamePattern)
+            {
+                NuvioDiagnosticsLog.Write("PLAYER",
+                    $"Fonte lembrada preservada ({existing!.SeriesKey}, grupo={existing.ReleaseGroup}) — auto-play diferente não sobrescreveu");
+                return;
+            }
         }
 
         if (!string.IsNullOrEmpty(chosenBinge) && !string.IsNullOrEmpty(normPrimary))
@@ -545,7 +597,7 @@ public sealed partial class PocMainShell
                 nextMap[k] = captured with { SeriesKey = k };
             }
 
-            // Mantém cache LRU enxuto (até 200 séries/títulos persistidos em disco)
+            // Mantém cache LRU enxuto (até 200 séries/títulos persistidos em disco, ~50 KB no máximo)
             if (nextMap.Count > 200)
             {
                 var trimmed = nextMap
@@ -561,7 +613,7 @@ public sealed partial class PocMainShell
         if (captured is not null)
         {
             NuvioDiagnosticsLog.Write("PLAYER",
-                $"Fonte lembrada salva ({captured.SeriesKey}): addon={captured.AddonName}, grupo={captured.ReleaseGroup}, binge={captured.BingeGroup}, res={captured.Resolution}");
+                $"Fonte lembrada salva ({string.Join(",", keys)}): addon={captured.AddonName}, grupo={captured.ReleaseGroup}, binge={captured.BingeGroup}, res={captured.Resolution}, manual={isUserExplicitSelection}");
         }
     }
 
@@ -571,9 +623,10 @@ public sealed partial class PocMainShell
         bool hasDebrid,
         AppUserSettings settings,
         string? expectedTitle = null,
-        string? contentId = null)
+        string? contentId = null,
+        string? videoId = null)
     {
-        var remembered = LookupRememberedSeriesSource(contentId);
+        var remembered = LookupRememberedSeriesSource(contentId, videoId ?? episode?.Id);
         if (remembered is null &&
             !string.IsNullOrWhiteSpace(contentId) &&
             string.Equals(_lastBingeContentId, WatchProgressEntry.NormalizeContentKey(contentId), StringComparison.OrdinalIgnoreCase) &&
@@ -750,7 +803,7 @@ public sealed partial class PocMainShell
 
             if (readyStreams is { Count: > 0 })
             {
-                var cachedOrdered = OrderStreamsWithRememberedPreference(readyStreams, episode, hasDebrid, settings, meta.Name, streamBaseId);
+                var cachedOrdered = OrderStreamsWithRememberedPreference(readyStreams, episode, hasDebrid, settings, meta.Name, streamBaseId, videoId);
                 var cachedSafe = BuildSafeFailoverCandidates(cachedOrdered, episode, meta.Name, settings.PreferredAudioLanguage, settings.AppLanguage);
                 _currentStreams = cachedOrdered;
                 _failoverCandidates = cachedSafe;
@@ -759,11 +812,11 @@ public sealed partial class PocMainShell
                 _isFailoverBatchActive = cachedSafe.Count > 1;
                 if (autoPlay && cachedSafe.Count > 0)
                 {
-                    await ResolveAndPlayStreamAsync(cachedSafe[0]).ConfigureAwait(false);
+                    await ResolveAndPlayStreamAsync(cachedSafe[0], isUserExplicitSelection: false).ConfigureAwait(false);
                     return;
                 }
                 var failedSnapshot = new HashSet<string>(_failedStreamKeys.Keys, StringComparer.OrdinalIgnoreCase);
-                var rememberedHint = LookupRememberedSeriesSource(streamBaseId);
+                var rememberedHint = LookupRememberedSeriesSource(streamBaseId, videoId);
                 UiThreadDispatcher.Post(() =>
                 {
                     if (!_streamPopup.IsOpen) _streamPopup.OpenLoading(title);
@@ -781,7 +834,7 @@ public sealed partial class PocMainShell
                 // ou uma fonte limpa no idioma preferido antes de disparar o auto-play, dando tempo para addons mais lentos responderem!
                 var progressiveBag = new System.Collections.Concurrent.ConcurrentBag<AddonStreamItem>();
                 var firstPlayableTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-                var rememberedForSeries = LookupRememberedSeriesSource(streamBaseId);
+                var rememberedForSeries = LookupRememberedSeriesSource(streamBaseId, videoId);
                 var preferredBinge = rememberedForSeries?.BingeGroup ?? string.Empty;
                 var preferredGroup = rememberedForSeries?.ReleaseGroup ?? string.Empty;
                 var prefCode = Nuvio.Tizen.Core.Streams.StreamEpisodeMatcher.NormalizePreferredLangPrefix(settings.PreferredAudioLanguage, settings.AppLanguage);
@@ -840,12 +893,12 @@ public sealed partial class PocMainShell
                 }
 
                 var initialList = fullFetchTask.IsCompletedSuccessfully ? fullFetchTask.Result : progressiveBag.ToList();
-                var orderedNow = OrderStreamsWithRememberedPreference(initialList, episode, hasDebrid, settings, meta.Name, streamBaseId);
+                var orderedNow = OrderStreamsWithRememberedPreference(initialList, episode, hasDebrid, settings, meta.Name, streamBaseId, videoId);
                 if (orderedNow.Count == 0 && !fullFetchTask.IsCompleted)
                 {
                     var allStreams = await fullFetchTask.ConfigureAwait(false);
                     ct.ThrowIfCancellationRequested();
-                    orderedNow = OrderStreamsWithRememberedPreference(allStreams, episode, hasDebrid, settings, meta.Name, streamBaseId);
+                    orderedNow = OrderStreamsWithRememberedPreference(allStreams, episode, hasDebrid, settings, meta.Name, streamBaseId, videoId);
                 }
                 var safeNow = BuildSafeFailoverCandidates(orderedNow, episode, meta.Name, settings.PreferredAudioLanguage, settings.AppLanguage);
 
@@ -861,7 +914,7 @@ public sealed partial class PocMainShell
                     if (!t.IsCompletedSuccessfully || ct.IsCancellationRequested) return;
                     if (t.Result.Count > 0) _streamSessionCache.Set(cacheKey, t.Result);
                     var curSettings = _store.Current.Settings;
-                    var fullOrdered = OrderStreamsWithRememberedPreference(t.Result, episode, hasDebrid, curSettings, meta.Name, streamBaseId);
+                    var fullOrdered = OrderStreamsWithRememberedPreference(t.Result, episode, hasDebrid, curSettings, meta.Name, streamBaseId, videoId);
                     if (fullOrdered.Count > _currentStreams.Count)
                     {
                         _currentStreams = fullOrdered;
@@ -872,7 +925,7 @@ public sealed partial class PocMainShell
 
                 if (safeNow.Count > 0)
                 {
-                    await ResolveAndPlayStreamAsync(safeNow[0]).ConfigureAwait(false);
+                    await ResolveAndPlayStreamAsync(safeNow[0], isUserExplicitSelection: false).ConfigureAwait(false);
                     return;
                 }
 
@@ -890,7 +943,7 @@ public sealed partial class PocMainShell
             var manualBag = new System.Collections.Concurrent.ConcurrentBag<AddonStreamItem>();
             var statusBag = new System.Collections.Concurrent.ConcurrentBag<StremioAddonClient.AddonStreamFetchStatus>();
             var failedKeysSnapshot = new HashSet<string>(_failedStreamKeys.Keys, StringComparer.OrdinalIgnoreCase);
-            var manualRememberedHint = LookupRememberedSeriesSource(streamBaseId);
+            var manualRememberedHint = LookupRememberedSeriesSource(streamBaseId, videoId);
             UiThreadDispatcher.Post(() =>
             {
                 _streamPopup.SetRankingContext(settings.PreferredAudioLanguage, settings.AppLanguage, meta.Name);
@@ -904,7 +957,7 @@ public sealed partial class PocMainShell
                 {
                     if (ct.IsCancellationRequested) return;
                     foreach (var s in chunk) manualBag.Add(s);
-                    var partialOrdered = OrderStreamsWithRememberedPreference(manualBag.ToList(), episode, hasDebrid, settings, meta.Name, streamBaseId);
+                    var partialOrdered = OrderStreamsWithRememberedPreference(manualBag.ToList(), episode, hasDebrid, settings, meta.Name, streamBaseId, videoId);
                     _currentStreams = partialOrdered;
                     _failoverCandidates = BuildSafeFailoverCandidates(partialOrdered, episode, meta.Name, settings.PreferredAudioLanguage, settings.AppLanguage);
                     var snapStatuses = statusBag.ToList();
@@ -930,7 +983,7 @@ public sealed partial class PocMainShell
             ct.ThrowIfCancellationRequested();
             if (streams.Count > 0) _streamSessionCache.Set(cacheKey, streams);
 
-            var ordered = OrderStreamsWithRememberedPreference(streams, episode, hasDebrid, settings, meta.Name, streamBaseId);
+            var ordered = OrderStreamsWithRememberedPreference(streams, episode, hasDebrid, settings, meta.Name, streamBaseId, videoId);
             var safeOrdered = BuildSafeFailoverCandidates(ordered, episode, meta.Name, settings.PreferredAudioLanguage, settings.AppLanguage);
             _currentStreams = ordered;
             _failoverCandidates = safeOrdered;
@@ -1062,7 +1115,10 @@ public sealed partial class PocMainShell
         catch { }
     }
 
-    private async Task ResolveAndPlayStreamAsync(AddonStreamItem stream)
+    private async Task ResolveAndPlayStreamAsync(
+        AddonStreamItem stream,
+        bool isUserExplicitSelection = false,
+        bool isFailoverAttempt = false)
     {
         if (_isEmulator && _currentMeta is not null)
         {
@@ -1071,19 +1127,16 @@ public sealed partial class PocMainShell
         }
         try
         {
-            NuvioDiagnosticsLog.Write("PLAYER", $"Resolvendo fonte: {stream.AddonName} | {stream.Name} (direct={stream.IsDirectHttp}, torrent={stream.HasTorrentReference})");
+            NuvioDiagnosticsLog.Write("PLAYER", $"Resolvendo fonte: {stream.AddonName} | {stream.Name} (direct={stream.IsDirectHttp}, torrent={stream.HasTorrentReference}, manual={isUserExplicitSelection}, failover={isFailoverAttempt})");
             // Esmaecer para preto estilo Nuvio TV ao iniciar reprodução
             if (!_player.IsInPlaybackMode)
             {
                 FadeToBlackForPlayback($"Iniciando {_activeStreamTitle}...");
             }
 
-            // Lembrar última fonte/grupo escolhido (bingeGroup, release group ex.: WF, addon, filename, resolução)
-            // persistido por série em disco para próximo EP e para quando sair e voltar depois!
             var activeContentId = _currentMeta is not null
                 ? (!string.IsNullOrWhiteSpace(_currentMeta.ImdbId) ? _currentMeta.ImdbId! : _currentMeta.Id)
                 : string.Empty;
-            SaveRememberedSeriesSource(activeContentId, stream);
 
             var allSubs = stream.Subtitles.Concat(_cachedSubtitles).Where(s => !string.IsNullOrWhiteSpace(s.Url)).ToList();
             var settings = _store.Current.Settings;
@@ -1203,6 +1256,9 @@ public sealed partial class PocMainShell
             };
 
             long gen = Interlocked.Increment(ref _playbackGeneration);
+            // Só persiste a fonte lembrada em disco quando a reprodução realmente iniciar (OnPlayerPlaybackStarted),
+            // evitando que uma fonte quebrada/timeout ou failover sobrescreva a escolha válida do usuário!
+            _pendingRememberedPlayback = (activeContentId, videoId, stream, isUserExplicitSelection, isFailoverAttempt, gen);
             ResetNextEpisodePreloadState();
             UiThreadDispatcher.Post(() =>
             {
@@ -1354,7 +1410,7 @@ public sealed partial class PocMainShell
             }
         });
 
-        await ResolveAndPlayStreamAsync(nextCandidate).ConfigureAwait(false);
+        await ResolveAndPlayStreamAsync(nextCandidate, isUserExplicitSelection: false, isFailoverAttempt: true).ConfigureAwait(false);
         return true;
     }
 
@@ -2098,7 +2154,7 @@ public sealed partial class PocMainShell
             bool hasDebrid = !string.IsNullOrWhiteSpace(dk.RealDebridApiKey) ||
                              !string.IsNullOrWhiteSpace(dk.TorboxApiKey) ||
                              !string.IsNullOrWhiteSpace(dk.PremiumizeApiKey);
-            var ordered = OrderStreamsWithRememberedPreference(streams, nextEp, hasDebrid, settings, meta.Name, contentId);
+            var ordered = OrderStreamsWithRememberedPreference(streams, nextEp, hasDebrid, settings, meta.Name, contentId, videoId);
             var safeOrdered = BuildSafeFailoverCandidates(ordered, nextEp, meta.Name, settings.PreferredAudioLanguage, settings.AppLanguage);
             if (safeOrdered.Count == 0) return;
 
@@ -2209,7 +2265,8 @@ public sealed partial class PocMainShell
         _currentEpisode = ep;
         _nextEpisode = FindNextEpisode(_currentMeta, ep);
         _currentStreams = streams;
-        _failoverCandidates = streams.ToList();
+        var curSettings = _store.Current.Settings;
+        _failoverCandidates = BuildSafeFailoverCandidates(streams.ToList(), ep, _currentMeta.Name, curSettings.PreferredAudioLanguage, curSettings.AppLanguage);
         _failoverIndex = 0;
         _failoverAttempts = 0;
         _isFailoverBatchActive = _failoverCandidates.Count > 1;
@@ -2287,6 +2344,17 @@ public sealed partial class PocMainShell
         _windowTransparent = true;
 
         _lastScrobblePaused = false;
+        var pendingRem = _pendingRememberedPlayback;
+        _pendingRememberedPlayback = null;
+        if (pendingRem is not null && pendingRem.Value.Generation == Interlocked.Read(ref _playbackGeneration))
+        {
+            SaveRememberedSeriesSource(
+                pendingRem.Value.ContentId,
+                pendingRem.Value.Stream,
+                pendingRem.Value.VideoId,
+                pendingRem.Value.IsExplicitSelection,
+                pendingRem.Value.IsFailover);
+        }
         var req = _activePlaybackRequest;
         if (req is not null && !req.IsTrailer)
         {

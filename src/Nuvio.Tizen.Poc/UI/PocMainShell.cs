@@ -145,6 +145,7 @@ public sealed partial class PocMainShell : IDisposable
     private readonly StreamSearchSessionCache _streamSessionCache = new(TimeSpan.FromMinutes(10), maxEntries: 32);
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> _failedStreamKeys = new(StringComparer.OrdinalIgnoreCase);
     private string _lastBingeContentId = string.Empty;
+    private (string ContentId, string VideoId, AddonStreamItem Stream, bool IsExplicitSelection, bool IsFailover, long Generation)? _pendingRememberedPlayback;
     private CancellationTokenSource? _tvLoginPollCts;
 
     private DeviceLoginSession? _pendingTvLogin;
@@ -262,6 +263,7 @@ public sealed partial class PocMainShell : IDisposable
 
         L.SetLanguage(_store.Current.Settings.AppLanguage);
         NuvioThemeTokens.ApplyAccentTheme(_store.Current.Settings.AccentTheme);
+        NuvioDiagnosticsLog.Write("PLAYER", $"Fontes lembradas carregadas do disco: {_store.Current.RememberedSeriesSources.Count} título(s)");
 
         var resDir = global::Tizen.Applications.Application.Current.DirectoryInfo.Resource;
 
@@ -609,7 +611,7 @@ public sealed partial class PocMainShell : IDisposable
             _failoverIndex = idx >= 0 ? idx : 0;
             _failoverAttempts = 0;
             _isFailoverBatchActive = _failoverCandidates.Count > 1;
-            _ = ResolveAndPlayStreamAsync(stream);
+            _ = ResolveAndPlayStreamAsync(stream, isUserExplicitSelection: true);
         };
         _streamPopup.Closed += () =>
         {
@@ -652,7 +654,7 @@ public sealed partial class PocMainShell : IDisposable
             _failoverIndex = idx >= 0 ? idx : 0;
             _failoverAttempts = 0;
             _isFailoverBatchActive = _failoverCandidates.Count > 1;
-            _ = ResolveAndPlayStreamAsync(stream);
+            _ = ResolveAndPlayStreamAsync(stream, isUserExplicitSelection: true);
         };
         _playerOverlay.PlayEpisodeRequested += ep =>
         {
