@@ -1600,15 +1600,15 @@ public sealed partial class PocMainShell
             foreach (var (seriesKey, meta) in enrichedByKey)
             {
                 if (meta.Videos.Count == 0) continue;
-                var (furthestS, furthestE, seedVideoId) = FindFurthestCompletedEpisode(prev, seriesKey);
-                if (furthestS <= 0 || furthestE <= 0) continue;
-                var res = meta.TryResolveNextAiredEpisode(furthestS, furthestE, seedVideoId);
+                var (seedS, seedE, seedVideoId) = FindEffectiveCompletedEpisode(prev, seriesKey);
+                if (seedS <= 0 || seedE <= 0) continue;
+                var res = meta.TryResolveNextAiredEpisode(seedS, seedE, seedVideoId);
                 if (res.HasKnownCatalog)
                 {
-                    nextUpBySeries[seriesKey] = (furthestS, furthestE, res);
+                    nextUpBySeries[seriesKey] = (seedS, seedE, res);
                     NuvioDiagnosticsLog.Write("HOME", res.HasNextEpisode
-                        ? $"NextUp confirmado: {meta.Name} (S{furthestS:00}E{furthestE:00} -> S{res.NextSeason:00}E{res.NextEpisode:00})"
-                        : $"NextUp oculto (sem próximo ep lançado): {meta.Name} (concluído em S{furthestS:00}E{furthestE:00})");
+                        ? $"NextUp confirmado: {meta.Name} (S{seedS:00}E{seedE:00} -> S{res.NextSeason:00}E{res.NextEpisode:00})"
+                        : $"NextUp oculto (sem próximo ep lançado): {meta.Name} (concluído em S{seedS:00}E{seedE:00})");
                 }
             }
 
@@ -1728,39 +1728,8 @@ public sealed partial class PocMainShell
         }
     }
 
-    private static (int Season, int Episode, string? VideoId) FindFurthestCompletedEpisode(AppPersistedState state, string seriesKey)
-    {
-        int bestS = -1;
-        int bestE = -1;
-        string? bestVideoId = null;
-
-        foreach (var e in state.WatchProgress)
-        {
-            if (!e.IsCompleted || e.Season is not > 0 || e.Episode is not > 0) continue;
-            if (!string.Equals(e.NormalizedSeriesKey, seriesKey, StringComparison.OrdinalIgnoreCase)) continue;
-            if (e.Season.Value > bestS || (e.Season.Value == bestS && e.Episode.Value > bestE))
-            {
-                bestS = e.Season.Value;
-                bestE = e.Episode.Value;
-                bestVideoId = e.VideoId;
-            }
-        }
-
-        foreach (var wi in state.WatchedItems)
-        {
-            if (wi.Season is not > 0 || wi.Episode is not > 0) continue;
-            var k = WatchProgressEntry.NormalizeContentKey(wi.ContentId);
-            if (!string.Equals(k, seriesKey, StringComparison.OrdinalIgnoreCase)) continue;
-            if (wi.Season.Value > bestS || (wi.Season.Value == bestS && wi.Episode.Value > bestE))
-            {
-                bestS = wi.Season.Value;
-                bestE = wi.Episode.Value;
-                bestVideoId = null;
-            }
-        }
-
-        return (bestS, bestE, bestVideoId);
-    }
+    private static (int Season, int Episode, string? VideoId) FindEffectiveCompletedEpisode(AppPersistedState state, string seriesKey) =>
+        WatchProgressEntry.ResolveEffectiveCompletedEpisodeForSeries(state.WatchProgress, state.WatchedItems, seriesKey);
 
     private void ReconcileSeriesNextUpFromMeta(MetaDetail meta)
     {
@@ -1776,12 +1745,12 @@ public sealed partial class PocMainShell
         bool anyChanged = false;
         foreach (var seriesKey in candidateKeys)
         {
-            var (furthestS, furthestE, seedVideoId) = FindFurthestCompletedEpisode(state, seriesKey);
-            if (furthestS <= 0 || furthestE <= 0) continue;
+            var (seedS, seedE, seedVideoId) = FindEffectiveCompletedEpisode(state, seriesKey);
+            if (seedS <= 0 || seedE <= 0) continue;
 
-            var res = meta.TryResolveNextAiredEpisode(furthestS, furthestE, seedVideoId);
+            var res = meta.TryResolveNextAiredEpisode(seedS, seedE, seedVideoId);
             if (!res.HasKnownCatalog) continue;
-            _verifiedNextUpKeys[$"{seriesKey}:{furthestS}:{furthestE}"] = 1;
+            _verifiedNextUpKeys[$"{seriesKey}:{seedS}:{seedE}"] = 1;
 
             bool changed = false;
             _store.Update(prev =>
@@ -1789,8 +1758,8 @@ public sealed partial class PocMainShell
                 var next = prev.WatchProgress.Select(w =>
                 {
                     if (!string.Equals(w.NormalizedSeriesKey, seriesKey, StringComparison.OrdinalIgnoreCase)) return w;
-                    if (w.NextUpVerifiedSeason == furthestS &&
-                        w.NextUpVerifiedEpisode == furthestE &&
+                    if (w.NextUpVerifiedSeason == seedS &&
+                        w.NextUpVerifiedEpisode == seedE &&
                         w.HasNextAiredEpisode == res.HasNextEpisode &&
                         w.NextAiredSeason == (res.HasNextEpisode ? res.NextSeason : null) &&
                         w.NextAiredEpisode == (res.HasNextEpisode ? res.NextEpisode : null) &&
@@ -1801,8 +1770,8 @@ public sealed partial class PocMainShell
                     changed = true;
                     return w with
                     {
-                        NextUpVerifiedSeason = furthestS,
-                        NextUpVerifiedEpisode = furthestE,
+                        NextUpVerifiedSeason = seedS,
+                        NextUpVerifiedEpisode = seedE,
                         HasNextAiredEpisode = res.HasNextEpisode,
                         NextAiredSeason = res.HasNextEpisode ? res.NextSeason : null,
                         NextAiredEpisode = res.HasNextEpisode ? res.NextEpisode : null,

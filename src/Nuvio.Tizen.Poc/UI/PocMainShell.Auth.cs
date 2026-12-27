@@ -603,8 +603,10 @@ public sealed partial class PocMainShell
             if (l.HasNextAiredEpisode.HasValue && !string.IsNullOrEmpty(l.NormalizedSeriesKey))
             {
                 if (!verifiedBySeries.TryGetValue(l.NormalizedSeriesKey, out var curV) ||
-                    (l.NextUpVerifiedSeason ?? 0) > (curV.NextUpVerifiedSeason ?? 0) ||
-                    ((l.NextUpVerifiedSeason ?? 0) == (curV.NextUpVerifiedSeason ?? 0) && (l.NextUpVerifiedEpisode ?? 0) >= (curV.NextUpVerifiedEpisode ?? 0)))
+                    l.LastWatchedMs > curV.LastWatchedMs ||
+                    (l.LastWatchedMs == curV.LastWatchedMs &&
+                     ((l.NextUpVerifiedSeason ?? 0) > (curV.NextUpVerifiedSeason ?? 0) ||
+                      ((l.NextUpVerifiedSeason ?? 0) == (curV.NextUpVerifiedSeason ?? 0) && (l.NextUpVerifiedEpisode ?? 0) >= (curV.NextUpVerifiedEpisode ?? 0)))))
                 {
                     verifiedBySeries[l.NormalizedSeriesKey] = l;
                 }
@@ -652,9 +654,33 @@ public sealed partial class PocMainShell
 
     private static List<WatchedItemEntry> MergeWatched(List<WatchedItemEntry> local, List<WatchedItemEntry> remote)
     {
+        static string KeyOf(WatchedItemEntry w)
+        {
+            var norm = WatchProgressEntry.NormalizeContentKey(w.ContentId);
+            var id = !string.IsNullOrEmpty(norm) ? norm : w.ContentId;
+            return $"{id}:{w.Season}:{w.Episode}";
+        }
+
         var map = new Dictionary<string, WatchedItemEntry>(StringComparer.OrdinalIgnoreCase);
-        foreach (var l in local) map[$"{l.ContentId}:{l.Season}:{l.Episode}"] = l;
-        foreach (var r in remote) map[$"{r.ContentId}:{r.Season}:{r.Episode}"] = r;
+        foreach (var l in local)
+        {
+            var k = KeyOf(l);
+            if (!map.TryGetValue(k, out var prev) || l.WatchedAtMs >= prev.WatchedAtMs)
+            {
+                map[k] = l;
+            }
+        }
+        foreach (var r in remote)
+        {
+            var k = KeyOf(r);
+            // Preserva o timestamp MAIS RECENTE (essencial para rewatch de série já concluída sobreviver ao sync!)
+            if (!map.TryGetValue(k, out var existing) || r.WatchedAtMs > existing.WatchedAtMs)
+            {
+                map[k] = existing is not null && !IsRawContentId(existing.Title) && IsRawContentId(r.Title)
+                    ? r with { Title = existing.Title }
+                    : r;
+            }
+        }
         return map.Values.OrderByDescending(w => w.WatchedAtMs).ToList();
     }
 }

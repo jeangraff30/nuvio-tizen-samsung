@@ -446,12 +446,18 @@ public sealed class ContinueWatchingNextUpTests
         Assert.Equal(2, cw[0].Episode);
         Assert.Equal("tt8080:1:2", cw[0].VideoId);
 
-        // E ExtractCompletedSeriesSeeds também deve semear a partir do S01E01 reassistido
+        // E ExtractCompletedSeriesSeeds + ResolveEffectiveCompletedEpisodeForSeries também devem semear a partir do S01E01 reassistido
         var seeds = WatchProgressEntry.ExtractCompletedSeriesSeeds(new[] { rewatchedEp1Progress }, oldWatched);
         Assert.Single(seeds);
         Assert.Equal(1, seeds[0].Season);
         Assert.Equal(1, seeds[0].Episode);
         Assert.Equal(999_000, seeds[0].LastWatchedMs);
+
+        var (effS, effE, effVid) = WatchProgressEntry.ResolveEffectiveCompletedEpisodeForSeries(
+            new[] { rewatchedEp1Progress }, oldWatched, "tt8080");
+        Assert.Equal(1, effS);
+        Assert.Equal(1, effE);
+        Assert.Equal("tt8080:1:1", effVid);
 
         // Quando reassistir até o último episódio (S01E12) novamente, não inventa E13!
         var rewatchedFinale = rewatchedEp1Progress with

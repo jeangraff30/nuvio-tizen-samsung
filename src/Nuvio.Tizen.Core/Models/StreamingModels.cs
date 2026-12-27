@@ -579,6 +579,32 @@ public sealed record WatchProgressEntry
         return (furthestS, furthestE, furthestTs, furthestProg, furthestWatched);
     }
 
+    /// <summary>
+    /// Resolve o episódio concluído efetivo (respeitando rewatch ativo!) para uma série específica.
+    /// Usado por ReconcileSeriesNextUpFromMeta para nunca regredir um rewatch para o último episódio antigo.
+    /// </summary>
+    public static (int Season, int Episode, string? VideoId) ResolveEffectiveCompletedEpisodeForSeries(
+        IReadOnlyList<WatchProgressEntry> watchProgress,
+        IReadOnlyList<WatchedItemEntry>? watchedItems,
+        string seriesKey)
+    {
+        var normKey = NormalizeContentKey(seriesKey);
+        if (string.IsNullOrEmpty(normKey)) return (-1, -1, null);
+
+        var progForSeries = watchProgress
+            .Where(e => string.Equals(e.NormalizedSeriesKey, normKey, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        var watchedForSeries = watchedItems?
+            .Where(w => string.Equals(NormalizeContentKey(w.ContentId), normKey, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+
+        var (s, ep, _, progTemplate, _) = ResolveEffectiveCompletedSeed(progForSeries, watchedForSeries);
+        if (s <= 0 || ep <= 0) return (-1, -1, null);
+
+        var exactProg = progForSeries.FirstOrDefault(p => p.IsCompleted && p.Season == s && p.Episode == ep);
+        return (s, ep, exactProg?.VideoId ?? progTemplate?.VideoId);
+    }
+
     private static string NormalizeTitleForDedup(string? name)
     {
         if (!IsNonRawName(name)) return string.Empty;
