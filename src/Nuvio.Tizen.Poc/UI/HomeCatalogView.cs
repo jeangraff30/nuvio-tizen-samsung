@@ -120,8 +120,11 @@ public sealed class HomeCatalogView : View
     private readonly View _heroTextGroup;
     private readonly ImageView _heroLogo;
     private readonly TextLabel _heroTitle;
+    private readonly View _heroMetaRow;
     private readonly TextLabel _heroMeta;
+    private View? _heroAgeBadge;
     private readonly TextLabel _heroOverview;
+    private string? _heroAccentUrl;
 
     private readonly NuvioFocusableCard _heroPlayBtn;
     private readonly NuvioFocusableCard _heroLibBtn;
@@ -287,7 +290,7 @@ public sealed class HomeCatalogView : View
 
         _heroLogo = new ImageView
         {
-            Position = new Position(68, 410),
+            Position = new Position(68, 396),
             Size = new Size(500, 148),
             FittingMode = FittingModeType.ShrinkToFit
         };
@@ -296,7 +299,7 @@ public sealed class HomeCatalogView : View
 
         _heroTitle = new TextLabel
         {
-            Position = new Position(68, 428),
+            Position = new Position(68, 412),
             Size = new Size(760, 132),
             Text = "NUVIO TV",
             FontFamily = NuvioThemeTokens.PrimaryFontFamily,
@@ -310,32 +313,50 @@ public sealed class HomeCatalogView : View
         NuvioUiComponents.ApplyFontWeight(_heroTitle, "bold");
         _heroTextGroup.Add(_heroTitle);
 
+        _heroMetaRow = new View
+        {
+            Position = new Position(68, 560),
+            Size = new Size(880, 38),
+            BackgroundColor = Color.Transparent,
+            ClippingMode = ClippingModeType.ClipToBoundingBox,
+            Layout = new LinearLayout
+            {
+                LinearOrientation = LinearLayout.Orientation.Horizontal,
+                CellPadding = new Size2D(10, 0),
+                VerticalAlignment = VerticalAlignment.Center
+            }
+        };
         _heroMeta = new TextLabel
         {
-            Position = new Position(68, 574),
-            Size = new Size(820, 34),
+            WidthSpecification = LayoutParamPolicies.WrapContent,
+            HeightSpecification = LayoutParamPolicies.WrapContent,
             Text = string.Empty,
             FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-            PixelSize = 22f,
-            TextColor = new Color(1f, 1f, 1f, 0.94f),
-            TextShadow = new TextShadow(Color.Black, new Vector2(0f, 2f), 5f),
-            Ellipsis = true
+            PixelSize = 25f,
+            TextColor = new Color(0.92f, 0.93f, 0.96f, 0.82f),
+            TextShadow = new TextShadow(new Color(0f, 0f, 0f, 0.26f), new Vector2(0f, 1.5f), 4f),
+            VerticalAlignment = VerticalAlignment.Center,
+            MultiLine = false,
+            Ellipsis = false
         };
-        NuvioUiComponents.ApplyFontWeight(_heroMeta, "semibold");
-        _heroTextGroup.Add(_heroMeta);
+        NuvioUiComponents.ApplyFontWeight(_heroMeta, "bold");
+        _heroMetaRow.Add(_heroMeta);
+        _heroTextGroup.Add(_heroMetaRow);
 
         _heroOverview = new TextLabel
         {
-            Position = new Position(68, 616),
-            Size = new Size(680, 96),
+            Position = new Position(68, 606),
+            Size = new Size(760, 114),
             Text = string.Empty,
             FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-            PixelSize = 21f,
-            TextColor = new Color(1f, 1f, 1f, 0.86f),
-            TextShadow = new TextShadow(Color.Black, new Vector2(0f, 2f), 5f),
+            PixelSize = 23.5f,
+            TextColor = new Color(0.90f, 0.91f, 0.95f, 0.76f),
+            TextShadow = new TextShadow(new Color(0f, 0f, 0f, 0.24f), new Vector2(0f, 1.5f), 4f),
             MultiLine = true,
+            LineWrapMode = LineWrapMode.Word,
             Ellipsis = true
         };
+        NuvioUiComponents.ApplyFontWeight(_heroOverview, "bold");
         _heroTextGroup.Add(_heroOverview);
 
         // Universal Nuvio TV Hero Action Buttons (Photo 1): [▶ Reproduzir]  [+]  [ⓘ]  ›
@@ -1898,13 +1919,67 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
             _heroTitle.Show();
         }
 
-        var parts = new List<string> { item.Type.Equals("series", StringComparison.OrdinalIgnoreCase) ? "Programa de TV" : "Filme" };
-        if (item.Genres is { Count: > 0 }) parts.AddRange(item.Genres.Take(2));
-        if (!string.IsNullOrWhiteSpace(item.ImdbRating)) parts.Add($"★ {item.ImdbRating}");
-        _heroMeta.Text = string.Join("  ·  ", parts);
+        var parts = new List<string> { item.Type.Equals("series", StringComparison.OrdinalIgnoreCase) ? "Série" : "Filme" };
+        if (item.Genres is { Count: > 0 })
+        {
+            parts.AddRange(item.Genres.Where(g => !string.IsNullOrWhiteSpace(g)).Take(2).Select(g => g.Trim()));
+        }
+        else if (!string.IsNullOrWhiteSpace(item.ImdbRating))
+        {
+            parts.Add($"★ {item.ImdbRating.Trim()}");
+        }
+        _heroMeta.Text = string.Join(" · ", parts);
+
+        if (_heroAgeBadge is not null)
+        {
+            try
+            {
+                _heroMetaRow.Remove(_heroAgeBadge);
+                _heroAgeBadge.Dispose();
+            }
+            catch { }
+            _heroAgeBadge = null;
+        }
+        if (!string.IsNullOrWhiteSpace(item.Certification))
+        {
+            _heroAgeBadge = NuvioUiComponents.CreateAgeRatingBadge(item.Certification, x: 0f, y: 0f, height: 26f);
+            _heroMetaRow.Add(_heroAgeBadge);
+        }
+
         _heroOverview.Text = item.Description ?? string.Empty;
+        ApplyHeroFrostedTextTheme(item);
 
         UpdateHeroLibraryIcon();
+    }
+
+    private void ApplyHeroFrostedTextTheme(CatalogItem item)
+    {
+        var bgUrl = !string.IsNullOrWhiteSpace(item.Background) ? item.Background : item.Poster;
+        if (string.IsNullOrWhiteSpace(bgUrl)) return;
+        if (string.Equals(_heroAccentUrl, bgUrl, StringComparison.Ordinal)) return;
+        _heroAccentUrl = bgUrl;
+
+        _imageCache.ResolveAmbientColor(bgUrl, isBackdrop: true, desiredWidth: 1280, ambient =>
+        {
+            if (!string.Equals(_heroAccentUrl, bgUrl, StringComparison.Ordinal)) return;
+            try
+            {
+                // Vibrância de vidro fosco nos destaques (fiel ao estilo Apple TV da foto)
+                float frostR = Math.Clamp(0.86f + ambient.R * 0.22f, 0.86f, 1.0f);
+                float frostG = Math.Clamp(0.86f + ambient.G * 0.22f, 0.86f, 1.0f);
+                float frostB = Math.Clamp(0.86f + ambient.B * 0.22f, 0.86f, 1.0f);
+
+                float shadowR = Math.Clamp(ambient.R * 0.14f, 0f, 0.08f);
+                float shadowG = Math.Clamp(ambient.G * 0.14f, 0f, 0.08f);
+                float shadowB = Math.Clamp(ambient.B * 0.14f, 0f, 0.08f);
+
+                _heroMeta.TextColor = new Color(frostR, frostG, frostB, 0.82f);
+                _heroMeta.TextShadow = new TextShadow(new Color(shadowR, shadowG, shadowB, 0.26f), new Vector2(0f, 1.5f), 4f);
+                _heroOverview.TextColor = new Color(frostR, frostG, frostB, 0.76f);
+                _heroOverview.TextShadow = new TextShadow(new Color(shadowR, shadowG, shadowB, 0.24f), new Vector2(0f, 1.5f), 4f);
+            }
+            catch { }
+        });
     }
 
     private void CancelPendingHeroSlide()
