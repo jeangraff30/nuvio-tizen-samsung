@@ -55,6 +55,7 @@ public sealed class DetailView : View
     private Animation? _overlayRevealAnim;
     private IReadOnlyDictionary<string, WatchProgressEntry> _progressMap = new Dictionary<string, WatchProgressEntry>();
     private IReadOnlySet<string> _watchedEpisodeKeys = new HashSet<string>();
+    private IReadOnlyDictionary<string, long> _watchedEpisodeTimestamps = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
 
     private NuvioFocusableCard? _primaryHeroPlayBtn;
     private TextLabel? _primaryHeroPlayLabel;
@@ -402,7 +403,8 @@ public sealed class DetailView : View
         bool isMovieWatched,
         IReadOnlyDictionary<string, WatchProgressEntry> progressMap,
         IReadOnlySet<string> watchedEpisodeKeys,
-        bool preservePosition = false)
+        bool preservePosition = false,
+        IReadOnlyDictionary<string, long>? watchedEpisodeTimestamps = null)
     {
         _loadingLabel.Hide();
         bool sameMeta = _currentMeta is not null && string.Equals(_currentMeta.Id, meta.Id, StringComparison.OrdinalIgnoreCase);
@@ -419,6 +421,7 @@ public sealed class DetailView : View
         _isMovieWatched = isMovieWatched;
         _progressMap = progressMap;
         _watchedEpisodeKeys = watchedEpisodeKeys;
+        _watchedEpisodeTimestamps = watchedEpisodeTimestamps ?? new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
 
         var seasons = meta.GetOrderedSeasons();
         if (!sameMeta || !seasons.Contains(_selectedSeason))
@@ -451,7 +454,8 @@ public sealed class DetailView : View
         bool inLibrary,
         bool isMovieWatched,
         IReadOnlyDictionary<string, WatchProgressEntry> progressMap,
-        IReadOnlySet<string> watchedEpisodeKeys)
+        IReadOnlySet<string> watchedEpisodeKeys,
+        IReadOnlyDictionary<string, long>? watchedEpisodeTimestamps = null)
     {
         if (_currentMeta is null ||
             !string.Equals(_currentMeta.Id, meta.Id, StringComparison.OrdinalIgnoreCase) ||
@@ -463,6 +467,10 @@ public sealed class DetailView : View
         _currentMeta = meta;
         _progressMap = progressMap;
         _watchedEpisodeKeys = watchedEpisodeKeys;
+        if (watchedEpisodeTimestamps is not null)
+        {
+            _watchedEpisodeTimestamps = watchedEpisodeTimestamps;
+        }
         UpdateBookmarkAndWatchedState(inLibrary, isMovieWatched);
 
         // Update materialized episode status bars/icons in place (0ms, zero layout teardown or thumbnail reload!)
@@ -1870,7 +1878,7 @@ public sealed class DetailView : View
                     int targetIdx = Math.Clamp(firstIdx, 0, epCards.Count - 1);
                     sBtn.DownFocusableView = epCards[targetIdx];
                     HydrateEpisodeThumbsAround(targetIdx);
-                    epRow.ScrollToIndex(targetIdx, animate: true);
+                    epRow.ScrollToIndexLeading(targetIdx, animate: true);
                 }
             };
             sBtn.FocusLost += (_, _) =>
@@ -1898,7 +1906,7 @@ public sealed class DetailView : View
                     int targetIdx = Math.Clamp(firstIdx, 0, epCards.Count - 1);
                     sBtn.DownFocusableView = epCards[targetIdx];
                     HydrateEpisodeThumbsAround(targetIdx);
-                    epRow.ScrollToIndex(targetIdx, animate: true);
+                    epRow.ScrollToIndexLeading(targetIdx, animate: true);
                     FocusManager.Instance.SetCurrentFocusView(epCards[targetIdx]);
                 }
             };
@@ -2548,10 +2556,14 @@ public sealed class DetailView : View
         if (ordered.Count == 0) ordered = meta.Videos.OrderBy(v => v.Season).ThenBy(v => v.Episode).ToList();
         var contentId = !string.IsNullOrWhiteSpace(meta.ImdbId) ? meta.ImdbId! : meta.Id;
 
-        // Regra igual ao Nuvio Android (nextUpFromFurthestEpisode):
-        // 1. Encontra o episódio concluído mais avançado da série (ex.: Ep 78 -> próximo é Ep 79, nunca volta pro Ep 67).
+        // Regra igual ao Nuvio Android (nextUpFromFurthestEpisode + applyRewatchRunPositions):
+        // 1. Encontra o episódio concluído mais avançado da série E também o concluído MAIS RECENTE.
+        //    Se o usuário está REASSISTINDO uma série já concluída (episódio anterior concluído com timestamp
+        //    estritamente mais novo que o episódio mais avançado), a semente efetiva passa a ser o episódio reassistido!
         int furthestCompletedIdx = -1;
         long furthestCompletedTs = -1;
+        int recentCompletedIdx = -1;
+        long recentCompletedTs = -1;
         int bestInProgressIdx = -1;
         long bestInProgressTs = -1;
 
@@ -2565,14 +2577,22 @@ public sealed class DetailView : View
                 _progressMap.TryGetValue(altKey, out p);
             }
 
-            bool completed = _watchedEpisodeKeys.Contains($"{meta.Id}:{ep.Season}:{ep.Episode}") ||
+            var watchedKey = $"{meta.Id}:{ep.Season}:{ep.Episode}";
+            bool completed = _watchedEpisodeKeys.Contains(watchedKey) ||
                              (p?.IsCompleted == true);
             if (completed)
             {
-                furthestCompletedIdx = i;
-                if (p is not null && p.LastWatchedMs > furthestCompletedTs)
+                long ts = p is { IsCompleted: true } ? p.LastWatchedMs : -1;
+                if (_watchedEpisodeTimestamps.TryGetValue(watchedKey, out var wTs) && wTs > ts)
                 {
-                    furthestCompletedTs = p.LastWatchedMs;
+                    ts = wTs;
+                }
+                furthestCompletedIdx = i;
+                furthestCompletedTs = ts;
+                if (ts > recentCompletedTs || (ts == recentCompletedTs && i > recentCompletedIdx))
+                {
+                    recentCompletedTs = ts;
+                    recentCompletedIdx = i;
                 }
             }
             else if (p is { IsCompleted: false, PositionMs: > 5_000 })
@@ -2585,18 +2605,25 @@ public sealed class DetailView : View
             }
         }
 
-        // 2. Episódio em andamento só vence se for igual/posterior ao mais avançado concluído
+        bool isActiveRewatch = recentCompletedIdx >= 0 &&
+                               furthestCompletedIdx >= 0 &&
+                               recentCompletedIdx < furthestCompletedIdx &&
+                               recentCompletedTs > furthestCompletedTs;
+        int effectiveCompletedIdx = isActiveRewatch ? recentCompletedIdx : furthestCompletedIdx;
+        long effectiveCompletedTs = isActiveRewatch ? recentCompletedTs : furthestCompletedTs;
+
+        // 2. Episódio em andamento só vence se for igual/posterior ao episódio concluído efetivo
         //    OU se tiver sido reproduzido MAIS RECENTEMENTE que ele.
         if (bestInProgressIdx >= 0 &&
-            (furthestCompletedIdx < 0 || bestInProgressIdx >= furthestCompletedIdx || (furthestCompletedTs >= 0 && bestInProgressTs > furthestCompletedTs)))
+            (effectiveCompletedIdx < 0 || bestInProgressIdx >= effectiveCompletedIdx || (effectiveCompletedTs >= 0 && bestInProgressTs > effectiveCompletedTs)))
         {
             return ordered[bestInProgressIdx];
         }
 
-        // 3. Próximo episódio lançado após o episódio concluído mais avançado (NextUp)
-        if (furthestCompletedIdx >= 0)
+        // 3. Próximo episódio lançado após o episódio concluído efetivo (NextUp / Rewatch NextUp)
+        if (effectiveCompletedIdx >= 0)
         {
-            for (int i = furthestCompletedIdx + 1; i < ordered.Count; i++)
+            for (int i = effectiveCompletedIdx + 1; i < ordered.Count; i++)
             {
                 if (ordered[i].IsReleased) return ordered[i];
             }

@@ -143,6 +143,31 @@ public sealed class NuvioScrollRow : View
         Scrolled?.Invoke(index, nextScroll);
     }
 
+    /// <summary>
+    /// Alinha o item <paramref name="index"/> diretamente à borda esquerda (1º card visível),
+    /// usado ao trocar de temporada para que o Episódio 1 da nova temporada apareça sempre como 1º card.
+    /// </summary>
+    public void ScrollToIndexLeading(int index, bool animate = true)
+    {
+        if (index < 0 || index >= _items.Count) return;
+        FocusedIndex = index;
+        float totalContentWidth = _paddingLeft + _items.Count * _itemWidth + Math.Max(0, _items.Count - 1) * _gap + _paddingLeft;
+        float maxScroll = Math.Max(0f, totalContentWidth - SizeWidth);
+        float nextScroll = Math.Clamp(index * (_itemWidth + _gap), 0f, maxScroll);
+        _targetScrollOffset = nextScroll;
+        float targetX = _paddingLeft - nextScroll;
+        if (!animate)
+        {
+            _lastTargetX = targetX;
+            _scrollAnim?.Stop();
+            _track.PositionX = targetX;
+            Scrolled?.Invoke(index, nextScroll);
+            return;
+        }
+        AnimateTrackX(targetX);
+        Scrolled?.Invoke(index, nextScroll);
+    }
+
     private void OnItemFocused(int index)
     {
         ScrollToIndex(index, animate: true);

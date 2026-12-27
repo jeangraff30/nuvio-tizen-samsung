@@ -1419,15 +1419,11 @@ public sealed partial class PocMainShell
         bool movieWatched = IsContentWatched(contentId) || IsContentWatched(_currentMeta.Id);
 
         var progMap = state.WatchProgress.ToDictionary(w => w.ProgressKey, w => w, StringComparer.OrdinalIgnoreCase);
-        var epWatched = state.WatchedItems
-            .Where(w => w.Season is > 0 && w.Episode is > 0 &&
-                (w.ContentId.Equals(contentId, StringComparison.OrdinalIgnoreCase) || w.ContentId.Equals(_currentMeta.Id, StringComparison.OrdinalIgnoreCase)))
-            .Select(w => $"{_currentMeta.Id}:{w.Season}:{w.Episode}")
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var (epWatched, epWatchedTs) = BuildWatchedEpisodesLookup(state, _currentMeta, contentId);
 
-        if (!_detailView.TryRefreshProgressInPlace(_currentMeta, inLib, movieWatched, progMap, epWatched))
+        if (!_detailView.TryRefreshProgressInPlace(_currentMeta, inLib, movieWatched, progMap, epWatched, epWatchedTs))
         {
-            _detailView.BindMeta(_currentMeta, inLib, movieWatched, progMap, epWatched, preservePosition: true);
+            _detailView.BindMeta(_currentMeta, inLib, movieWatched, progMap, epWatched, preservePosition: true, watchedEpisodeTimestamps: epWatchedTs);
         }
     }
 
@@ -1440,13 +1436,40 @@ public sealed partial class PocMainShell
         bool movieWatched = IsContentWatched(contentId) || IsContentWatched(_currentMeta.Id);
 
         var progMap = state.WatchProgress.ToDictionary(w => w.ProgressKey, w => w, StringComparer.OrdinalIgnoreCase);
-        var epWatched = state.WatchedItems
-            .Where(w => w.Season is > 0 && w.Episode is > 0 &&
-                (w.ContentId.Equals(contentId, StringComparison.OrdinalIgnoreCase) || w.ContentId.Equals(_currentMeta.Id, StringComparison.OrdinalIgnoreCase)))
-            .Select(w => $"{_currentMeta.Id}:{w.Season}:{w.Episode}")
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var (epWatched, epWatchedTs) = BuildWatchedEpisodesLookup(state, _currentMeta, contentId);
 
-        _detailView.BindMeta(_currentMeta, inLib, movieWatched, progMap, epWatched, preservePosition);
+        _detailView.BindMeta(_currentMeta, inLib, movieWatched, progMap, epWatched, preservePosition, epWatchedTs);
+    }
+
+    private static (HashSet<string> Keys, Dictionary<string, long> Timestamps) BuildWatchedEpisodesLookup(
+        AppPersistedState state,
+        MetaDetail meta,
+        string contentId)
+    {
+        var keys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var timestamps = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+        var normCid = WatchProgressEntry.NormalizeContentKey(contentId);
+        var normMetaId = WatchProgressEntry.NormalizeContentKey(meta.Id);
+
+        foreach (var w in state.WatchedItems)
+        {
+            if (w.Season is not > 0 || w.Episode is not > 0) continue;
+            var normW = WatchProgressEntry.NormalizeContentKey(w.ContentId);
+            bool matches = w.ContentId.Equals(contentId, StringComparison.OrdinalIgnoreCase) ||
+                           w.ContentId.Equals(meta.Id, StringComparison.OrdinalIgnoreCase) ||
+                           (!string.IsNullOrEmpty(normW) &&
+                            (normW.Equals(normCid, StringComparison.OrdinalIgnoreCase) ||
+                             normW.Equals(normMetaId, StringComparison.OrdinalIgnoreCase)));
+            if (!matches) continue;
+
+            var k = $"{meta.Id}:{w.Season}:{w.Episode}";
+            keys.Add(k);
+            if (!timestamps.TryGetValue(k, out var existingTs) || w.WatchedAtMs > existingTs)
+            {
+                timestamps[k] = w.WatchedAtMs;
+            }
+        }
+        return (keys, timestamps);
     }
 
     private bool IsContentWatched(string contentId) =>
