@@ -40,6 +40,7 @@
   "detail.resume_episode": "Resume S{0}, E{1}",
   "detail.choose_source": "Choose source (Addons / Debrid)",
   "detail.season_n": "Season {0}",
+  "detail.specials": "Specials",
   "detail.episode_n": "EPISODE {0}",
   "detail.episode_title_fallback": "Episode {0}",
   "detail.starring": "Starring {0}",

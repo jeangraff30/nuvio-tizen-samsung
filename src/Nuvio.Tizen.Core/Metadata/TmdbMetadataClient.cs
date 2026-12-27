@@ -232,9 +232,25 @@ public sealed class TmdbMetadataClient : IDisposable
         var cacheKey = $"{meta.Type}:{meta.Id}:{language}";
         if (_enrichCache.TryGetValue(cacheKey, out var cached))
         {
+            List<EpisodeItem> resolvedVideos;
+            if (meta.Videos.Count == 0)
+            {
+                resolvedVideos = cached.Videos;
+            }
+            else if (!meta.Videos.Any(v => v.Season == 0) && cached.Videos.Any(v => v.Season == 0))
+            {
+                resolvedVideos = new List<EpisodeItem>(meta.Videos.Count + cached.Videos.Count);
+                resolvedVideos.AddRange(meta.Videos);
+                resolvedVideos.AddRange(cached.Videos.Where(v => v.Season == 0));
+            }
+            else
+            {
+                resolvedVideos = meta.Videos;
+            }
+
             return cached with
             {
-                Videos = meta.Videos.Count > 0 ? meta.Videos : cached.Videos,
+                Videos = resolvedVideos,
                 AddonBaseUrl = string.IsNullOrWhiteSpace(meta.AddonBaseUrl) ? cached.AddonBaseUrl : meta.AddonBaseUrl
             };
         }
@@ -451,6 +467,25 @@ public sealed class TmdbMetadataClient : IDisposable
             var certification = ExtractCertification(root, isSeries) ?? meta.Certification;
             var videos = meta.Videos;
 
+            // Se a série tem Temporada 0 (Especiais) no TMDB mas o addon de metadados não trouxe, busca /season/0 (igual Nuvio)
+            if (isSeries && videos.Count > 0 && !videos.Any(v => v.Season == 0) && root["seasons"] is JsonArray tmdbSeasons)
+            {
+                bool hasTmdbSpecials = tmdbSeasons.OfType<JsonObject>().Any(s =>
+                    (s["season_number"]?.GetValue<int?>() ?? -1) == 0 &&
+                    (s["episode_count"]?.GetValue<int?>() ?? 0) > 0);
+                if (hasTmdbSpecials)
+                {
+                    var specials = await FetchSpecialsSeasonAsync(tmdbId.Value, !string.IsNullOrWhiteSpace(imdbId) ? imdbId! : meta.Id, language, ct).ConfigureAwait(false);
+                    if (specials.Count > 0)
+                    {
+                        var mergedVideos = new List<EpisodeItem>(videos.Count + specials.Count);
+                        mergedVideos.AddRange(videos);
+                        mergedVideos.AddRange(specials);
+                        videos = mergedVideos;
+                    }
+                }
+            }
+
             var enriched = meta with
             {
                 ImdbId = imdbId,
@@ -566,25 +601,34 @@ public sealed class TmdbMetadataClient : IDisposable
             if (detailRoot is null) return meta;
 
             var regularSeasons = new List<int>();
+            bool hasSpecials = false;
             if (detailRoot["seasons"] is JsonArray seasonsArr)
             {
                 foreach (var sNode in seasonsArr.OfType<JsonObject>())
                 {
-                    int sNum = sNode["season_number"]?.GetValue<int?>() ?? 0;
+                    int sNum = sNode["season_number"]?.GetValue<int?>() ?? -1;
                     int epCnt = sNode["episode_count"]?.GetValue<int?>() ?? 0;
                     if (sNum > 0 && epCnt > 0)
                     {
                         regularSeasons.Add(sNum);
                     }
+                    else if (sNum == 0 && epCnt > 0)
+                    {
+                        hasSpecials = true;
+                    }
                 }
             }
-            if (regularSeasons.Count == 0) return meta;
+            if (regularSeasons.Count == 0 && !hasSpecials) return meta;
             regularSeasons.Sort();
 
             // Se seedSeason==1 e há várias temporadas, carrega até 6 temporadas para cobrir numeração absoluta de animes;
             // caso contrário, carrega apenas seedSeason e a próxima temporada imediata.
             List<int> seasonsToFetch;
-            if (seedSeason <= 1 && regularSeasons.Count > 1)
+            if (regularSeasons.Count == 0)
+            {
+                seasonsToFetch = new List<int>();
+            }
+            else if (seedSeason <= 1 && regularSeasons.Count > 1)
             {
                 seasonsToFetch = regularSeasons.Take(6).ToList();
             }
@@ -597,6 +641,7 @@ public sealed class TmdbMetadataClient : IDisposable
                 if (nextS > 0) seasonsToFetch.Add(nextS);
                 if (seasonsToFetch.Count == 0) seasonsToFetch.Add(regularSeasons[^1]);
             }
+            if (hasSpecials) seasonsToFetch.Add(0);
 
             var baseVideoId = !string.IsNullOrWhiteSpace(meta.ImdbId) ? meta.ImdbId! : meta.Id;
             var collected = new List<EpisodeItem>();
@@ -646,7 +691,11 @@ public sealed class TmdbMetadataClient : IDisposable
 
             return meta with
             {
-                Videos = collected.OrderBy(v => v.Season).ThenBy(v => v.Episode).ToList()
+                Videos = collected
+                    .OrderBy(v => v.Season > 0 ? 0 : 1)
+                    .ThenBy(v => v.Season)
+                    .ThenBy(v => v.Episode)
+                    .ToList()
             };
         }
         catch (OperationCanceledException)
@@ -657,6 +706,62 @@ public sealed class TmdbMetadataClient : IDisposable
         {
             return meta;
         }
+    }
+
+    private readonly ConcurrentDictionary<string, List<EpisodeItem>> _specialsCache = new(StringComparer.OrdinalIgnoreCase);
+
+    private async Task<List<EpisodeItem>> FetchSpecialsSeasonAsync(int tmdbId, string baseVideoId, string language, CancellationToken ct)
+    {
+        var cacheKey = $"{tmdbId}|{language}";
+        if (_specialsCache.TryGetValue(cacheKey, out var cached))
+        {
+            return cached;
+        }
+
+        var result = new List<EpisodeItem>();
+        try
+        {
+            using var specCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            specCts.CancelAfter(TimeSpan.FromSeconds(2.5));
+            var sUrl = $"{_baseUrl}/tv/{tmdbId}/season/0?api_key={Uri.EscapeDataString(_apiKey)}&language={Uri.EscapeDataString(language)}";
+            using var resp = await SendThrottledGetAsync(sUrl, specCts.Token).ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode) return result;
+            var json = await resp.Content.ReadAsStringAsync(specCts.Token).ConfigureAwait(false);
+            if (JsonNode.Parse(json)?["episodes"] is not JsonArray eps) return result;
+            foreach (var epNode in eps.OfType<JsonObject>())
+            {
+                int epNum = epNode["episode_number"]?.GetValue<int?>() ?? 0;
+                if (epNum <= 0) continue;
+                var epTitle = GetNullableStr(epNode, "name") ?? $"Especial {epNum}";
+                var airDate = GetNullableStr(epNode, "air_date");
+                var stillPath = GetNullableStr(epNode, "still_path");
+                var overview = GetNullableStr(epNode, "overview");
+                var runtime = epNode["runtime"]?.GetValue<int?>();
+                var vote = epNode["vote_average"]?.GetValue<double?>();
+                result.Add(new EpisodeItem
+                {
+                    Id = $"{baseVideoId}:0:{epNum}",
+                    Title = epTitle,
+                    Season = 0,
+                    Episode = epNum,
+                    Overview = overview,
+                    Thumbnail = !string.IsNullOrWhiteSpace(stillPath) ? $"{TmdbBackdropBase}{stillPath}" : null,
+                    Released = airDate,
+                    RuntimeMinutes = runtime,
+                    Rating = vote is > 0.05 ? vote.Value.ToString("0.0", CultureInfo.InvariantCulture) : null
+                });
+            }
+            if (result.Count > 0) _specialsCache[cacheKey] = result;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch
+        {
+            // Best-effort specials enrichment
+        }
+        return result;
     }
 
     private async Task<Dictionary<(int Season, int Episode), string>> FetchEpisodeRatingsAsync(
@@ -673,10 +778,11 @@ public sealed class TmdbMetadataClient : IDisposable
         var result = new Dictionary<(int Season, int Episode), string>();
         var seasons = videos
             .Select(v => v.Season)
-            .Where(s => s > 0)
+            .Where(s => s >= 0)
             .Distinct()
-            .OrderBy(s => s)
-            .Take(8)
+            .OrderBy(s => s > 0 ? 0 : 1)
+            .ThenBy(s => s)
+            .Take(10)
             .ToList();
         if (seasons.Count == 0)
         {

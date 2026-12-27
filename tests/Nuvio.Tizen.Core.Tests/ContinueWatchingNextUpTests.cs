@@ -473,4 +473,39 @@ public sealed class ContinueWatchingNextUpTests
             nextEpisodeResolver: (k, s, e) => k == "tt8080" ? meta.TryResolveNextAiredEpisode(s, e) : default);
         Assert.Empty(cwAfterFinale);
     }
+
+    [Fact]
+    public void MetaDetail_GetOrderedSeasonsAndEpisodes_PlacesSpecialsLastWithoutBreakingNextUp()
+    {
+        var meta = new MetaDetail
+        {
+            Id = "tt7070",
+            Type = "series",
+            Name = "Série Com Especiais",
+            Videos = new List<EpisodeItem>
+            {
+                new() { Id = "tt7070:0:2", Season = 0, Episode = 2, Title = "OVA 2", Released = "2023-06-01" },
+                new() { Id = "tt7070:0:1", Season = 0, Episode = 1, Title = "OVA 1", Released = "2023-03-01" },
+                new() { Id = "tt7070:2:1", Season = 2, Episode = 1, Title = "S2 Ep 1", Released = "2024-01-01" },
+                new() { Id = "tt7070:1:2", Season = 1, Episode = 2, Title = "S1 Ep 2", Released = "2023-01-08" },
+                new() { Id = "tt7070:1:1", Season = 1, Episode = 1, Title = "S1 Ep 1", Released = "2023-01-01" }
+            }
+        };
+
+        // Temporadas: Temporada 1, Temporada 2, Especiais (0 sempre no final!)
+        var seasons = meta.GetOrderedSeasons();
+        Assert.Equal(new[] { 1, 2, 0 }, seasons);
+
+        // Episódios contínuos: S1E1 -> S1E2 -> S2E1 -> S0E1 -> S0E2
+        var orderedEps = meta.GetAllEpisodesInDisplayOrder();
+        Assert.Equal(
+            new[] { (1, 1), (1, 2), (2, 1), (0, 1), (0, 2) },
+            orderedEps.Select(e => (e.Season, e.Episode)).ToArray());
+
+        // NextUp de S1E2 continua indo para S2E1 (nunca cai para Especial S0E1!)
+        var next = meta.TryResolveNextAiredEpisode(1, 2);
+        Assert.True(next.HasNextEpisode);
+        Assert.Equal(2, next.NextSeason);
+        Assert.Equal(1, next.NextEpisode);
+    }
 }

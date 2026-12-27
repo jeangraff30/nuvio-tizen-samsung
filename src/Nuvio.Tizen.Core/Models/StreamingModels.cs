@@ -1276,6 +1276,38 @@ public sealed record MetaDetail
     public string AddonBaseUrl { get; init; } = string.Empty;
 
     /// <summary>
+    /// Retorna as temporadas da série ordenadas como no Nuvio: Temporadas regulares (1, 2, 3, ...)
+    /// seguidas de Especiais (Temporada 0) sempre no final quando existirem.
+    /// </summary>
+    public List<int> GetOrderedSeasons()
+    {
+        var regular = Videos
+            .Select(v => v.Season)
+            .Where(s => s > 0)
+            .Distinct()
+            .OrderBy(s => s)
+            .ToList();
+        if (Videos.Any(v => v.Season == 0))
+        {
+            regular.Add(0);
+        }
+        return regular;
+    }
+
+    /// <summary>
+    /// Retorna todos os episódios de todas as temporadas em ordem contínua (T1 -> T2 -> ... -> Especiais no final).
+    /// </summary>
+    public List<EpisodeItem> GetAllEpisodesInDisplayOrder()
+    {
+        return Videos
+            .Where(v => v.Season >= 0)
+            .OrderBy(v => v.Season > 0 ? 0 : 1)
+            .ThenBy(v => v.Season)
+            .ThenBy(v => v.Episode)
+            .ToList();
+    }
+
+    /// <summary>
     /// Resolve o próximo episódio já lançado após (currentSeason, currentEpisode) em paridade
     /// com `resolveNextUpVideoFromMeta` + `watchableEpisodes` do Nuvio Android:
     /// - Localiza o episódio assistido por (Season, Episode), por `currentVideoId`, ou por índice global

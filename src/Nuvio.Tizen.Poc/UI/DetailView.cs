@@ -61,11 +61,13 @@ public sealed class DetailView : View
     private ImageView? _heroLibIcon;
     private ImageView? _heroWatchedIcon;
     private View? _lastFocusedSeasonBtn;
-    private int? _lastFocusedEpisodeNumber;
+    private (int Season, int Episode)? _lastFocusedEpisode;
     private bool _lastFocusWasSeasonPill;
     private int _lastFocusedHeroBtnIndex;
     private NuvioScrollRow? _activeEpisodesScrollRow;
-    private readonly Dictionary<int, View> _activeEpisodeCardsByNumber = new();
+    private Action<int, bool>? _syncSeasonHighlightAction;
+    private readonly Dictionary<(int Season, int Episode), View> _activeEpisodeCardsByKey = new();
+    private readonly Dictionary<(int Season, int Episode), int> _activeEpisodeIndexByKey = new();
     private readonly Dictionary<(int Season, int Episode), (TextLabel Label, string? Released, bool HasCert)> _episodeFooterTargets = new();
     private readonly Dictionary<(int Season, int Episode), Action> _episodeStatusRefreshers = new();
 
@@ -227,13 +229,13 @@ public sealed class DetailView : View
             {
                 return _lastFocusedSeasonBtn;
             }
-            if (_lastFocusedEpisodeNumber.HasValue &&
-                _activeEpisodeCardsByNumber.TryGetValue(_lastFocusedEpisodeNumber.Value, out var epCard) &&
+            if (_lastFocusedEpisode.HasValue &&
+                _activeEpisodeCardsByKey.TryGetValue(_lastFocusedEpisode.Value, out var epCard) &&
                 epCard.GetParent() is not null)
             {
                 return epCard;
             }
-            foreach (var kv in _activeEpisodeCardsByNumber)
+            foreach (var kv in _activeEpisodeCardsByKey)
             {
                 if (kv.Value.GetParent() is not null) return kv.Value;
             }
@@ -408,7 +410,7 @@ public sealed class DetailView : View
         bool animateHeroIn = !sameMeta;
         if (!sameMeta)
         {
-            _lastFocusedEpisodeNumber = null;
+            _lastFocusedEpisode = null;
             _lastFocusWasSeasonPill = false;
             _lastFocusedHeroBtnIndex = 0;
         }
@@ -418,7 +420,7 @@ public sealed class DetailView : View
         _progressMap = progressMap;
         _watchedEpisodeKeys = watchedEpisodeKeys;
 
-        var seasons = meta.Videos.Select(v => v.Season).Where(s => s > 0).Distinct().OrderBy(s => s).ToList();
+        var seasons = meta.GetOrderedSeasons();
         if (!sameMeta || !seasons.Contains(_selectedSeason))
         {
             var featuredEp = PickFeaturedEpisode(meta);
@@ -487,30 +489,24 @@ public sealed class DetailView : View
     /// </summary>
     public void SyncFocusToEpisode(int season, int episode)
     {
-        if (_currentMeta is null || season <= 0 || episode <= 0) return;
+        if (_currentMeta is null || season < 0 || episode <= 0) return;
         bool isSeries = _currentMeta.Type.Equals("series", StringComparison.OrdinalIgnoreCase) && _currentMeta.Videos.Count > 0;
         if (!isSeries) return;
 
-        var seasons = _currentMeta.Videos.Select(v => v.Season).Where(s => s > 0).Distinct().OrderBy(s => s).ToList();
+        var seasons = _currentMeta.GetOrderedSeasons();
         if (!seasons.Contains(season)) return;
 
-        _lastFocusedEpisodeNumber = episode;
+        _lastFocusedEpisode = (season, episode);
         _lastFocusWasSeasonPill = false;
+        _selectedSeason = season;
 
-        if (_selectedSeason != season)
+        if (_activeEpisodeCardsByKey.TryGetValue((season, episode), out var epCard) && epCard.GetParent() is not null)
         {
-            _selectedSeason = season;
-            RebuildAllSections(focusPrimary: false, animateHeroFadeIn: false, restoreExactFocus: true);
-            return;
-        }
-
-        if (_activeEpisodeCardsByNumber.TryGetValue(episode, out var epCard) && epCard.GetParent() is not null)
-        {
-            var seasonEps = _currentMeta.Videos.Where(v => v.Season == _selectedSeason).OrderBy(v => v.Episode).ToList();
-            int epIdx = seasonEps.FindIndex(v => v.Episode == episode);
-            if (epIdx >= 0)
+            _syncSeasonHighlightAction?.Invoke(season, true);
+            if (_activeEpisodeIndexByKey.TryGetValue((season, episode), out int epIdx))
             {
                 _activeEpisodesScrollRow?.ScrollToIndex(epIdx, animate: false);
+                _hydrateEpisodesAction?.Invoke();
             }
             if (_isScrolledDown)
             {
@@ -590,8 +586,10 @@ public sealed class DetailView : View
         _heroWatchedIcon = null;
         _lastFocusedSeasonBtn = null;
         _activeEpisodesScrollRow = null;
+        _syncSeasonHighlightAction = null;
         _hydrateEpisodesAction = null;
-        _activeEpisodeCardsByNumber.Clear();
+        _activeEpisodeCardsByKey.Clear();
+        _activeEpisodeIndexByKey.Clear();
         _episodeStatusRefreshers.Clear();
         _sectionHeaders.Clear();
         _activeSectionHeaderIdx = -1;
@@ -672,8 +670,8 @@ public sealed class DetailView : View
             bool isTopStage2Band = bandIndex <= topStage2BandCap;
             foreach (var v in lowerBands[b])
             {
-                v.UpFocusableView = upTarget;
-                v.DownFocusableView = downTarget;
+                v.UpFocusableView ??= upTarget;
+                v.DownFocusableView ??= downTarget;
                 v.FocusGained += (_, _) =>
                 {
                     SetScrolledMode(true, deep: !isTopStage2Band);
@@ -742,13 +740,12 @@ public sealed class DetailView : View
                 {
                     target = _lastFocusedSeasonBtn;
                 }
-                else if (_lastFocusedEpisodeNumber.HasValue && _activeEpisodeCardsByNumber.TryGetValue(_lastFocusedEpisodeNumber.Value, out var epCard))
+                else if (_lastFocusedEpisode.HasValue && _activeEpisodeCardsByKey.TryGetValue(_lastFocusedEpisode.Value, out var epCard))
                 {
                     target = epCard;
-                    if (_activeEpisodesScrollRow is not null && episodeBand is not null)
+                    if (_activeEpisodesScrollRow is not null && _activeEpisodeIndexByKey.TryGetValue(_lastFocusedEpisode.Value, out int epIdx))
                     {
-                        int epIdx = episodeBand.IndexOf(epCard);
-                        if (epIdx >= 0) _activeEpisodesScrollRow.ScrollToIndex(epIdx, animate: false);
+                        _activeEpisodesScrollRow.ScrollToIndex(epIdx, animate: false);
                     }
                 }
                 else if (episodeBand is { Count: > 0 })
@@ -1284,10 +1281,23 @@ public sealed class DetailView : View
         }
     }
 
+    private static string FormatSeasonLabel(int seasonNum) =>
+        seasonNum == 0 ? L.T("detail.specials") : L.F("detail.season_n", seasonNum);
+
     private (List<View> SeasonButtons, List<View> EpisodeCards, int FeaturedEpisodeIndex) BuildEpisodesSection(MetaDetail meta, EpisodeItem? featuredEp)
     {
-        var seasons = meta.Videos.Select(v => v.Season).Where(s => s > 0).Distinct().OrderBy(s => s).ToList();
-        var eps = meta.Videos.Where(v => v.Season == _selectedSeason).OrderBy(v => v.Episode).ToList();
+        // Temporadas regulares (1, 2, 3...) seguidas de Especiais (0) no final (paridade Nuvio)
+        // + carrossel contínuo com TODOS os episódios de todas as temporadas!
+        var seasons = meta.GetOrderedSeasons();
+        var eps = meta.GetAllEpisodesInDisplayOrder();
+        var seasonFirstIdx = new Dictionary<int, int>();
+        for (int i = 0; i < eps.Count; i++)
+        {
+            if (!seasonFirstIdx.ContainsKey(eps[i].Season))
+            {
+                seasonFirstIdx[eps[i].Season] = i;
+            }
+        }
 
         // Centered prominent Clearlogo (+40% larger: 510x134) + clean Season bar inside _stage2Header
         if (!string.IsNullOrWhiteSpace(meta.Logo))
@@ -1321,15 +1331,21 @@ public sealed class DetailView : View
         }
 
         var seasonBtns = new List<View>();
+        var seasonTabInfo = new Dictionary<int, (NuvioFocusableCard Btn, View BlurBg, TextLabel Label, int TabIndex)>();
+        var seasonTabBlurApplied = new HashSet<int>();
+        NuvioScrollRow? seasonRow = null;
+        var activeGlassBg = new Color(1f, 1f, 1f, 0.20f);
+        var inactiveText = new Color(1f, 1f, 1f, 0.88f);
+
         if (seasons.Count <= 1)
         {
-            // Single season rule: clean bold white label "Temporada 1" aligned flush with first episode card (NO pill/button!)
+            // Single season rule: clean bold white label "Temporada 1" (or "Especiais") aligned flush with first episode card
             int singleNum = seasons.Count == 1 ? seasons[0] : 1;
             var singleLbl = new TextLabel
             {
                 Position = new Position(68, 206),
                 Size = new Size(600, 44),
-                Text = L.F("detail.season_n", singleNum),
+                Text = FormatSeasonLabel(singleNum),
                 FontFamily = NuvioThemeTokens.PrimaryFontFamily,
                 PixelSize = 27f,
                 TextColor = Color.White,
@@ -1343,23 +1359,20 @@ public sealed class DetailView : View
         {
             // Multiple seasons: active season uses sleek translucent frosted glass pill (rgba(255,255,255,0.20));
             // inactive seasons render as clean borderless bold white text; focused pill flips to solid white + black text!
-            var seasonRow = new NuvioScrollRow(NuvioThemeTokens.ViewportWidth, 72f, itemWidth: 222f, gap: 18f, paddingLeft: 68f, paddingTop: 6f)
+            seasonRow = new NuvioScrollRow(NuvioThemeTokens.ViewportWidth, 72f, itemWidth: 222f, gap: 18f, paddingLeft: 68f, paddingTop: 6f)
             {
                 Position = new Position(0, 192)
             };
             _stage2Header.Add(seasonRow);
 
-            var activeGlassBg = new Color(1f, 1f, 1f, 0.20f);
-            var inactiveText = new Color(1f, 1f, 1f, 0.88f);
-
-            foreach (var s in seasons)
+            for (int tabIdx = 0; tabIdx < seasons.Count; tabIdx++)
             {
-                int seasonNum = s;
+                int seasonNum = seasons[tabIdx];
                 bool isSelected = seasonNum == _selectedSeason;
                 var btn = new NuvioFocusableCard(
                     width: 222f,
                     height: 54f,
-                    normalBackground: isSelected ? activeGlassBg : Color.Transparent,
+                    normalBackground: Color.Transparent,
                     focusedBackground: Color.White,
                     focusRingColor: Color.Transparent,
                     cornerRadius: 27f,
@@ -1368,15 +1381,29 @@ public sealed class DetailView : View
                     animateBackgroundFill: true,
                     focusAnimDurationMs: 170);
 
+                var pillBlurBg = new View
+                {
+                    Position = new Position(0, 0),
+                    Size = new Size(222f, 54f),
+                    BackgroundColor = activeGlassBg,
+                    CornerRadius = NuvioThemeTokens.UniformRadius(27f),
+                    CornerRadiusPolicy = VisualTransformPolicyType.Absolute
+                };
                 if (isSelected)
                 {
-                    UiAnimationHelper.TryApplyBackgroundBlur(btn, 22f);
+                    seasonTabBlurApplied.Add(seasonNum);
+                    UiAnimationHelper.TryApplyBackgroundBlur(pillBlurBg, 22f);
                 }
+                else
+                {
+                    pillBlurBg.Hide();
+                }
+                btn.Add(pillBlurBg);
 
                 var lbl = new TextLabel
                 {
                     Size = new Size(222, 54),
-                    Text = L.F("detail.season_n", seasonNum),
+                    Text = FormatSeasonLabel(seasonNum),
                     FontFamily = NuvioThemeTokens.PrimaryFontFamily,
                     PixelSize = 25f,
                     TextColor = isSelected ? Color.White : inactiveText,
@@ -1385,35 +1412,14 @@ public sealed class DetailView : View
                 };
                 NuvioUiComponents.ApplyFontWeight(lbl, "bold");
                 btn.Add(lbl);
-                btn.FocusGained += (_, _) =>
-                {
-                    SetActiveSectionHeader(-1);
-                    lbl.TextColor = Color.Black;
-                    _lastFocusedSeasonBtn = btn;
-                    _lastFocusWasSeasonPill = true;
-                };
-                btn.FocusLost += (_, _) =>
-                {
-                    lbl.TextColor = isSelected ? Color.White : inactiveText;
-                };
-                btn.Activated += (_, _) =>
-                {
-                    if (_selectedSeason == seasonNum) return;
-                    _selectedSeason = seasonNum;
-                    RebuildAllSections(focusPrimary: false);
-                    if (_lastFocusedSeasonBtn is not null)
-                    {
-                        FocusManager.Instance.SetCurrentFocusView(_lastFocusedSeasonBtn);
-                    }
-                };
-                btn.LongPressed += (_, _) => SeasonLongPressed?.Invoke(meta, seasonNum);
                 seasonRow.AddItem(btn);
                 seasonBtns.Add(btn);
+                seasonTabInfo[seasonNum] = (btn, pillBlurBg, lbl, tabIdx);
                 if (isSelected) _lastFocusedSeasonBtn = btn;
             }
         }
 
-        // Episode Cards Row starts right at Y=0 inside _sectionsList so the REAL episode cards peek cleanly at Y=1004 in Stage 1!
+        // Episode Cards Row starts right at Y=0 inside _sectionsList so the REAL episode cards peek cleanly at Y=1026 in Stage 1!
         const float sectionH = 468f;
         var section = new View
         {
@@ -1439,10 +1445,49 @@ public sealed class DetailView : View
         int buildGen = _episodesBuildGen;
         var unfocusedTint = new Color(1f, 1f, 1f, 0.72f);
 
-        // Cria somente o esqueleto leve de foco (1 view por episódio) e materializa as 18 views internas
-        // sob demanda para séries extensas (ex.: Black Clover com 170+ eps) abrirem instantaneamente (<10ms).
+        void SetActiveSeasonHighlight(int seasonNum, bool scrollSeasonBar)
+        {
+            if (buildGen != _episodesBuildGen) return;
+            _selectedSeason = seasonNum;
+            var focusedNow = FocusManager.Instance.GetCurrentFocusView();
+            foreach (var kv in seasonTabInfo)
+            {
+                bool active = kv.Key == seasonNum;
+                var (sBtn, sBlurBg, sLbl, tabIndex) = kv.Value;
+                bool isFocusedTab = ReferenceEquals(focusedNow, sBtn);
+                if (active && !isFocusedTab)
+                {
+                    if (seasonTabBlurApplied.Add(kv.Key))
+                    {
+                        UiAnimationHelper.TryApplyBackgroundBlur(sBlurBg, 22f);
+                    }
+                    sBlurBg.Show();
+                }
+                else
+                {
+                    sBlurBg.Hide();
+                }
+                if (!isFocusedTab)
+                {
+                    sLbl.TextColor = active ? Color.White : inactiveText;
+                }
+                if (active)
+                {
+                    _lastFocusedSeasonBtn = sBtn;
+                    if (scrollSeasonBar && seasonRow is not null)
+                    {
+                        seasonRow.ScrollToIndex(tabIndex, animate: true);
+                    }
+                }
+            }
+        }
+        _syncSeasonHighlightAction = SetActiveSeasonHighlight;
+
+        // Cria somente o esqueleto leve de foco (1 view por episódio) e materializa as views internas
+        // sob demanda para séries multi-temporada extensas (ex.: Black Clover / One Piece) abrirem instantaneamente (<10ms).
         for (int epIdx = 0; epIdx < eps.Count; epIdx++)
         {
+            var ep = eps[epIdx];
             var card = new NuvioFocusableCard(
                 width: 418f,
                 height: 438f,
@@ -1452,9 +1497,14 @@ public sealed class DetailView : View
                 cornerRadius: 24f,
                 focusedScale: 1.04f,
                 borderless: true);
+            if (seasonTabInfo.TryGetValue(ep.Season, out var matchingSeasonTab))
+            {
+                card.UpFocusableView = matchingSeasonTab.Btn;
+            }
             epRow.AddItem(card);
             epCards.Add(card);
-            _activeEpisodeCardsByNumber[eps[epIdx].Episode] = card;
+            _activeEpisodeCardsByKey[(ep.Season, ep.Episode)] = card;
+            _activeEpisodeIndexByKey[(ep.Season, ep.Episode)] = epIdx;
         }
 
         void MaterializeEpisodeCard(int idx)
@@ -1626,7 +1676,9 @@ public sealed class DetailView : View
             {
                 Position = new Position(18, 12),
                 Size = new Size(382, 24),
-                Text = L.F("detail.episode_n", episode.Episode),
+                Text = episode.Season == 0
+                    ? $"{L.T("detail.specials").ToUpperInvariant()} {episode.Episode}"
+                    : L.F("detail.episode_n", episode.Episode),
                 FontFamily = NuvioThemeTokens.PrimaryFontFamily,
                 PixelSize = 18f,
                 TextColor = new Color(1f, 1f, 1f, 0.68f)
@@ -1793,6 +1845,66 @@ public sealed class DetailView : View
             }
         }
 
+        // Conecta os botões de temporada ao carrossel contínuo: focar/navegar nas abas desliza suavemente
+        // para o 1º episódio daquela temporada sem rebuild, e pressionar Baixo ou OK vai direto para ele!
+        foreach (var kv in seasonTabInfo)
+        {
+            int seasonNum = kv.Key;
+            var (sBtn, sBlurBg, sLbl, _) = kv.Value;
+            int firstIdx = seasonFirstIdx.TryGetValue(seasonNum, out int fi) ? fi : 0;
+            if (epCards.Count > 0)
+            {
+                sBtn.DownFocusableView = epCards[Math.Clamp(firstIdx, 0, epCards.Count - 1)];
+            }
+            sBtn.FocusGained += (_, _) =>
+            {
+                SetActiveSectionHeader(-1);
+                sBlurBg.Hide();
+                sLbl.TextColor = Color.Black;
+                _lastFocusedSeasonBtn = sBtn;
+                _lastFocusWasSeasonPill = true;
+                bool seasonChanged = _selectedSeason != seasonNum;
+                SetActiveSeasonHighlight(seasonNum, scrollSeasonBar: false);
+                if (seasonChanged && epCards.Count > 0)
+                {
+                    int targetIdx = Math.Clamp(firstIdx, 0, epCards.Count - 1);
+                    sBtn.DownFocusableView = epCards[targetIdx];
+                    HydrateEpisodeThumbsAround(targetIdx);
+                    epRow.ScrollToIndex(targetIdx, animate: true);
+                }
+            };
+            sBtn.FocusLost += (_, _) =>
+            {
+                bool isActive = _selectedSeason == seasonNum;
+                sLbl.TextColor = isActive ? Color.White : inactiveText;
+                if (isActive)
+                {
+                    if (seasonTabBlurApplied.Add(seasonNum))
+                    {
+                        UiAnimationHelper.TryApplyBackgroundBlur(sBlurBg, 22f);
+                    }
+                    sBlurBg.Show();
+                }
+                else
+                {
+                    sBlurBg.Hide();
+                }
+            };
+            sBtn.Activated += (_, _) =>
+            {
+                SetActiveSeasonHighlight(seasonNum, scrollSeasonBar: false);
+                if (epCards.Count > 0)
+                {
+                    int targetIdx = Math.Clamp(firstIdx, 0, epCards.Count - 1);
+                    sBtn.DownFocusableView = epCards[targetIdx];
+                    HydrateEpisodeThumbsAround(targetIdx);
+                    epRow.ScrollToIndex(targetIdx, animate: true);
+                    FocusManager.Instance.SetCurrentFocusView(epCards[targetIdx]);
+                }
+            };
+            sBtn.LongPressed += (_, _) => SeasonLongPressed?.Invoke(meta, seasonNum);
+        }
+
         for (int epIdx = 0; epIdx < eps.Count; epIdx++)
         {
             int localEpIdx = epIdx;
@@ -1805,7 +1917,15 @@ public sealed class DetailView : View
                 SetActiveSectionHeader(-1);
                 epFocusCallbacks[localEpIdx]?.Invoke(true);
                 HydrateEpisodeThumbsAround(localEpIdx);
-                _lastFocusedEpisodeNumber = episode.Episode;
+                if (seasonTabInfo.TryGetValue(episode.Season, out var curSeasonTab))
+                {
+                    curSeasonTab.Btn.DownFocusableView = card;
+                }
+                if (_selectedSeason != episode.Season)
+                {
+                    SetActiveSeasonHighlight(episode.Season, scrollSeasonBar: true);
+                }
+                _lastFocusedEpisode = (episode.Season, episode.Episode);
                 _lastFocusWasSeasonPill = false;
                 EpisodeFocused?.Invoke(meta, episode);
             };
@@ -1817,9 +1937,21 @@ public sealed class DetailView : View
             card.LongPressed += (_, _) => EpisodeLongPressed?.Invoke(meta, episode);
         }
 
-        int featuredIdx = featuredEp is not null && featuredEp.Season == _selectedSeason
-            ? Math.Max(0, eps.FindIndex(e => e.Episode == featuredEp.Episode))
-            : 0;
+        int featuredIdx = -1;
+        if (featuredEp is not null)
+        {
+            featuredIdx = eps.FindIndex(e => e.Season == featuredEp.Season && e.Episode == featuredEp.Episode);
+        }
+        if (featuredIdx < 0 && seasonFirstIdx.TryGetValue(_selectedSeason, out int selFirst))
+        {
+            featuredIdx = selFirst;
+        }
+        if (featuredIdx < 0) featuredIdx = 0;
+        if (featuredIdx < eps.Count)
+        {
+            SetActiveSeasonHighlight(eps[featuredIdx].Season, scrollSeasonBar: true);
+        }
+
         HydrateEpisodeThumbsAround(0);
         if (featuredIdx > 0)
         {

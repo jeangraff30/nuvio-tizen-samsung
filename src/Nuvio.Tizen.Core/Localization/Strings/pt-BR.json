@@ -40,6 +40,7 @@
   "detail.resume_episode": "Retomar T{0}, E{1}",
   "detail.choose_source": "Escolher fonte (Addons / Debrid)",
   "detail.season_n": "Temporada {0}",
+  "detail.specials": "Especiais",
   "detail.episode_n": "EPISÓDIO {0}",
   "detail.episode_title_fallback": "Episódio {0}",
   "detail.starring": "Estrelando {0}",

@@ -40,6 +40,7 @@
   "detail.resume_episode": "Reanudar T{0}, E{1}",
   "detail.choose_source": "Elegir fuente (Addons / Debrid)",
   "detail.season_n": "Temporada {0}",
+  "detail.specials": "Especiales",
   "detail.episode_n": "EPISODIO {0}",
   "detail.episode_title_fallback": "Episodio {0}",
   "detail.starring": "Protagonizada por {0}",

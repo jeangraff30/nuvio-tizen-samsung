@@ -946,10 +946,14 @@ public sealed partial class PocMainShell
         var nextToPlay = seasonEps.FirstOrDefault(e => !watchedSet.Contains(e.Episode)) ?? seasonEps.FirstOrDefault();
 
         var actions = new List<NuvioActionMenuOverlay.MenuAction>();
+        string seasonLabel = season == 0 ? L.T("detail.specials") : $"temporada {season}";
         if (nextToPlay is not null)
         {
+            string playEpLabel = season == 0
+                ? $"Reproduzir Especial · E{nextToPlay.Episode}"
+                : $"Reproduzir T{season} · E{nextToPlay.Episode}";
             actions.Add(new NuvioActionMenuOverlay.MenuAction(
-                $"Reproduzir T{season} · E{nextToPlay.Episode}",
+                playEpLabel,
                 "ic_nuvio_play.svg",
                 () => _ = OpenStreamPickerAsync(meta, nextToPlay)));
         }
@@ -957,7 +961,7 @@ public sealed partial class PocMainShell
         if (!allWatched)
         {
             actions.Add(new NuvioActionMenuOverlay.MenuAction(
-                $"Marcar temporada {season} como assistida",
+                $"Marcar {seasonLabel} como assistida",
                 "ic_nuvio_check.svg",
                 () => _ = SetSeasonWatchedAsync(meta, season, watched: true)));
         }
@@ -965,7 +969,7 @@ public sealed partial class PocMainShell
         if (watchedSet.Count > 0)
         {
             actions.Add(new NuvioActionMenuOverlay.MenuAction(
-                $"Marcar temporada {season} como não assistida",
+                $"Marcar {seasonLabel} como não assistida",
                 "ic_nav_series.svg",
                 () => _ = SetSeasonWatchedAsync(meta, season, watched: false),
                 IsDestructive: true));
