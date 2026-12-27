@@ -292,6 +292,13 @@ public sealed partial class PocMainShell
                 {
                     meta = meta with { ImdbId = resolvedImdb };
                 }
+                if ((autoPlaySeason is > 0 && autoPlayEpisode is > 0) || meta.Videos.Count > 0)
+                {
+                    if (!meta.Type.Equals("series", StringComparison.OrdinalIgnoreCase))
+                    {
+                        meta = meta with { Type = "series" };
+                    }
+                }
 
                 Task<MetaDetail>? deferredTmdbTask = null;
                 if (parallelTmdbTask is not null)
@@ -314,11 +321,15 @@ public sealed partial class PocMainShell
                     deferredTmdbTask = _tmdb.EnrichMetaAsync(meta, "pt-BR", ct);
                 }
 
-                if (_detailMetaCache.Count >= 48)
+                bool isIncompleteSeries = meta.Type.Equals("series", StringComparison.OrdinalIgnoreCase) && meta.Videos.Count == 0;
+                if (!isIncompleteSeries)
                 {
-                    _detailMetaCache.Clear();
+                    if (_detailMetaCache.Count >= 48)
+                    {
+                        _detailMetaCache.Clear();
+                    }
+                    _detailMetaCache[detailCacheKey] = (DateTimeOffset.UtcNow, meta);
                 }
-                _detailMetaCache[detailCacheKey] = (DateTimeOffset.UtcNow, meta);
 
                 if (deferredTmdbTask is not null)
                 {
@@ -375,18 +386,25 @@ public sealed partial class PocMainShell
         }
     }
 
-    private static MetaDetail MergeTmdbMeta(MetaDetail baseMeta, MetaDetail enriched) =>
-        enriched with
+    private static MetaDetail MergeTmdbMeta(MetaDetail baseMeta, MetaDetail enriched)
+    {
+        var mergedVideos = baseMeta.Videos.Count > 0 ? baseMeta.Videos : enriched.Videos;
+        var resolvedType = (mergedVideos.Count > 0 || baseMeta.Type.Equals("series", StringComparison.OrdinalIgnoreCase))
+            ? "series"
+            : (!string.IsNullOrWhiteSpace(baseMeta.Type) ? baseMeta.Type : enriched.Type);
+        return enriched with
         {
             Id = baseMeta.Id,
+            Type = resolvedType,
             ImdbId = !string.IsNullOrWhiteSpace(enriched.ImdbId) ? enriched.ImdbId : baseMeta.ImdbId,
             Poster = !string.IsNullOrWhiteSpace(enriched.Poster) ? enriched.Poster : baseMeta.Poster,
             Background = !string.IsNullOrWhiteSpace(enriched.Background) ? enriched.Background : baseMeta.Background,
             Logo = !string.IsNullOrWhiteSpace(enriched.Logo) ? enriched.Logo : baseMeta.Logo,
-            Videos = baseMeta.Videos.Count > 0 ? baseMeta.Videos : enriched.Videos,
+            Videos = mergedVideos,
             AddonBaseUrl = !string.IsNullOrWhiteSpace(baseMeta.AddonBaseUrl) ? baseMeta.AddonBaseUrl : enriched.AddonBaseUrl,
             ImdbRating = !string.IsNullOrWhiteSpace(baseMeta.ImdbRating) ? baseMeta.ImdbRating : enriched.ImdbRating
         };
+    }
 
     private async Task FinishTmdbEnrichmentInBackgroundAsync(
         MetaDetail baseMeta,
@@ -400,18 +418,28 @@ public sealed partial class PocMainShell
             var enriched = await tmdbTask.ConfigureAwait(false);
             if (ct.IsCancellationRequested || Volatile.Read(ref _detailGeneration) != detailGen) return;
             var merged = MergeTmdbMeta(baseMeta, enriched);
-            _detailMetaCache[detailCacheKey] = (DateTimeOffset.UtcNow, merged);
+            if (!(merged.Type.Equals("series", StringComparison.OrdinalIgnoreCase) && merged.Videos.Count == 0))
+            {
+                _detailMetaCache[detailCacheKey] = (DateTimeOffset.UtcNow, merged);
+            }
 
             UiThreadDispatcher.Post(() =>
             {
                 if (Volatile.Read(ref _detailGeneration) != detailGen) return;
-                if (_activeScreen != ActiveScreen.Detail || _currentMeta is null ||
+                if (_currentMeta is null ||
                     !string.Equals(_currentMeta.Id, merged.Id, StringComparison.OrdinalIgnoreCase))
                 {
                     return;
                 }
                 _currentMeta = merged;
-                BindDetailToCurrentMeta(preservePosition: true);
+                if (_currentEpisode is not null && _nextEpisode is null)
+                {
+                    _nextEpisode = FindNextEpisode(merged, _currentEpisode);
+                }
+                if (_activeScreen == ActiveScreen.Detail && !_player.IsInPlaybackMode)
+                {
+                    BindDetailToCurrentMeta(preservePosition: true);
+                }
             });
         }
         catch

@@ -669,19 +669,25 @@ public sealed partial class PocMainShell
         EpisodeItem? episode,
         string? expectedTitle,
         string? preferredAudioLang,
-        string? appLanguage = null)
+        string? appLanguage = null,
+        RememberedStreamSource? remembered = null)
     {
         if (ordered.Count <= 1) return ordered;
         var consensus = Nuvio.Tizen.Core.Streams.StreamEpisodeMatcher.BuildBatchTitleConsensusTokens(ordered, expectedTitle);
         var clean = ordered.Where(s =>
         {
-            if (Nuvio.Tizen.Core.Streams.StreamEpisodeMatcher.IsLikelyWrongSeriesOrMovie(s, consensus)) return false;
+            bool matchesRememberedGroup = remembered is not null &&
+                Nuvio.Tizen.Core.Streams.StreamRankingEngine.EvaluateRememberedMatch(
+                    s,
+                    Nuvio.Tizen.Core.Streams.StreamMetadataParser.Parse(s, false, expectedTitle, preferredAudioLang, appLanguage),
+                    remembered) >= Nuvio.Tizen.Core.Streams.StreamRankingEngine.RememberedMatchTier.ReleaseGroup;
+            if (!matchesRememberedGroup && Nuvio.Tizen.Core.Streams.StreamEpisodeMatcher.IsLikelyWrongSeriesOrMovie(s, consensus)) return false;
             if (episode is not null &&
                 Nuvio.Tizen.Core.Streams.StreamEpisodeMatcher.EvaluateStream(s, episode.Season, episode.Episode).Kind == Nuvio.Tizen.Core.Streams.EpisodeMatchKind.Mismatch)
             {
                 return false;
             }
-            if (Nuvio.Tizen.Core.Streams.StreamEpisodeMatcher.EvaluateLanguageTier(s, preferredAudioLang, appLanguage, expectedTitle) >= 3) return false;
+            if (!matchesRememberedGroup && Nuvio.Tizen.Core.Streams.StreamEpisodeMatcher.EvaluateLanguageTier(s, preferredAudioLang, appLanguage, expectedTitle) >= 3) return false;
             return true;
         }).ToList();
 
@@ -803,8 +809,9 @@ public sealed partial class PocMainShell
 
             if (readyStreams is { Count: > 0 })
             {
+                var cachedRemembered = LookupRememberedSeriesSource(streamBaseId, videoId);
                 var cachedOrdered = OrderStreamsWithRememberedPreference(readyStreams, episode, hasDebrid, settings, meta.Name, streamBaseId, videoId);
-                var cachedSafe = BuildSafeFailoverCandidates(cachedOrdered, episode, meta.Name, settings.PreferredAudioLanguage, settings.AppLanguage);
+                var cachedSafe = BuildSafeFailoverCandidates(cachedOrdered, episode, meta.Name, settings.PreferredAudioLanguage, settings.AppLanguage, cachedRemembered);
                 _currentStreams = cachedOrdered;
                 _failoverCandidates = cachedSafe;
                 _failoverIndex = 0;
@@ -900,7 +907,13 @@ public sealed partial class PocMainShell
                     ct.ThrowIfCancellationRequested();
                     orderedNow = OrderStreamsWithRememberedPreference(allStreams, episode, hasDebrid, settings, meta.Name, streamBaseId, videoId);
                 }
-                var safeNow = BuildSafeFailoverCandidates(orderedNow, episode, meta.Name, settings.PreferredAudioLanguage, settings.AppLanguage);
+                var safeNow = BuildSafeFailoverCandidates(orderedNow, episode, meta.Name, settings.PreferredAudioLanguage, settings.AppLanguage, rememberedForSeries);
+                if (rememberedForSeries is not null && safeNow.Count > 0)
+                {
+                    var topParsed = Nuvio.Tizen.Core.Streams.StreamMetadataParser.Parse(safeNow[0], false, meta.Name, settings.PreferredAudioLanguage, settings.AppLanguage);
+                    var topTier = Nuvio.Tizen.Core.Streams.StreamRankingEngine.EvaluateRememberedMatch(safeNow[0], topParsed, rememberedForSeries);
+                    NuvioDiagnosticsLog.Write("PLAYER", $"Auto-play fonte lembrada ({rememberedForSeries.SeriesKey}, grupo={rememberedForSeries.ReleaseGroup}): match={topTier}, escolhidaGrupo={topParsed.ReleaseGroup ?? "-"}");
+                }
 
                 _currentStreams = orderedNow;
                 _failoverCandidates = safeNow;
@@ -918,7 +931,7 @@ public sealed partial class PocMainShell
                     if (fullOrdered.Count > _currentStreams.Count)
                     {
                         _currentStreams = fullOrdered;
-                        _failoverCandidates = BuildSafeFailoverCandidates(fullOrdered, episode, meta.Name, curSettings.PreferredAudioLanguage, curSettings.AppLanguage);
+                        _failoverCandidates = BuildSafeFailoverCandidates(fullOrdered, episode, meta.Name, curSettings.PreferredAudioLanguage, curSettings.AppLanguage, rememberedForSeries);
                         UiThreadDispatcher.Post(() => _playerOverlay.UpdateStreamsInPlace(fullOrdered));
                     }
                 }, TaskScheduler.Default);
@@ -959,7 +972,7 @@ public sealed partial class PocMainShell
                     foreach (var s in chunk) manualBag.Add(s);
                     var partialOrdered = OrderStreamsWithRememberedPreference(manualBag.ToList(), episode, hasDebrid, settings, meta.Name, streamBaseId, videoId);
                     _currentStreams = partialOrdered;
-                    _failoverCandidates = BuildSafeFailoverCandidates(partialOrdered, episode, meta.Name, settings.PreferredAudioLanguage, settings.AppLanguage);
+                    _failoverCandidates = BuildSafeFailoverCandidates(partialOrdered, episode, meta.Name, settings.PreferredAudioLanguage, settings.AppLanguage, manualRememberedHint);
                     var snapStatuses = statusBag.ToList();
                     UiThreadDispatcher.Post(() =>
                     {
@@ -1667,10 +1680,15 @@ public sealed partial class PocMainShell
         }
 
         bool isSeries = _currentEpisode is not null ||
-                        (_currentMeta?.Type.Equals("series", StringComparison.OrdinalIgnoreCase) == true);
+                        (_currentMeta?.Type.Equals("series", StringComparison.OrdinalIgnoreCase) == true) ||
+                        (_currentMeta?.Videos.Count > 0);
 
         if (isSeries)
         {
+            if (_nextEpisode is null && _currentMeta is not null && _currentEpisode is not null)
+            {
+                _nextEpisode = FindNextEpisode(_currentMeta, _currentEpisode);
+            }
             if (_nextEpisode is not null && _nextEpisode.IsReleased)
             {
                 _playerOverlay.ShowNextEpisodePrompt();
@@ -2154,8 +2172,9 @@ public sealed partial class PocMainShell
             bool hasDebrid = !string.IsNullOrWhiteSpace(dk.RealDebridApiKey) ||
                              !string.IsNullOrWhiteSpace(dk.TorboxApiKey) ||
                              !string.IsNullOrWhiteSpace(dk.PremiumizeApiKey);
+            var preRemembered = LookupRememberedSeriesSource(contentId, videoId);
             var ordered = OrderStreamsWithRememberedPreference(streams, nextEp, hasDebrid, settings, meta.Name, contentId, videoId);
-            var safeOrdered = BuildSafeFailoverCandidates(ordered, nextEp, meta.Name, settings.PreferredAudioLanguage, settings.AppLanguage);
+            var safeOrdered = BuildSafeFailoverCandidates(ordered, nextEp, meta.Name, settings.PreferredAudioLanguage, settings.AppLanguage, preRemembered);
             if (safeOrdered.Count == 0) return;
 
             AddonStreamItem? chosen = null;
@@ -2266,7 +2285,8 @@ public sealed partial class PocMainShell
         _nextEpisode = FindNextEpisode(_currentMeta, ep);
         _currentStreams = streams;
         var curSettings = _store.Current.Settings;
-        _failoverCandidates = BuildSafeFailoverCandidates(streams.ToList(), ep, _currentMeta.Name, curSettings.PreferredAudioLanguage, curSettings.AppLanguage);
+        var preLaunchRemembered = LookupRememberedSeriesSource(_currentMeta.ImdbId ?? _currentMeta.Id, ep.Id);
+        _failoverCandidates = BuildSafeFailoverCandidates(streams.ToList(), ep, _currentMeta.Name, curSettings.PreferredAudioLanguage, curSettings.AppLanguage, preLaunchRemembered);
         _failoverIndex = 0;
         _failoverAttempts = 0;
         _isFailoverBatchActive = _failoverCandidates.Count > 1;
@@ -2459,13 +2479,34 @@ public sealed partial class PocMainShell
             if (_activeScreen == ActiveScreen.Detail)
             {
                 SetOnlyVisible(_detailView);
-                // Keep mounted DetailView alive in memory (0ms instant reveal, exact scroll & focused episode preserved!)
-                RefreshDetailProgressInPlaceOrRebind();
-                // Se o usuário avançou episódios durante a sessão (ex.: EP 5 -> 6 -> 7) e apertou Voltar,
-                // seleciona automaticamente o último episódio assistido (EP 7) na tela de detalhes!
-                if (_currentEpisode is { Season: > 0, Episode: > 0 })
+                bool looksLikeMissingSeriesEpisodes = _currentMeta is not null &&
+                    (_currentEpisode is not null || _currentMeta.Type.Equals("series", StringComparison.OrdinalIgnoreCase)) &&
+                    _currentMeta.Videos.Count == 0;
+                if (looksLikeMissingSeriesEpisodes)
                 {
-                    _detailView.SyncFocusToEpisode(_currentEpisode.Season, _currentEpisode.Episode);
+                    // Se os metadados da série perderam a lista de episódios (ex.: timeout/fallback), recarrega como série
+                    var reloadItem = new CatalogItem
+                    {
+                        Id = _currentMeta!.Id,
+                        Type = "series",
+                        Name = _currentMeta.Name,
+                        Poster = _currentMeta.Poster,
+                        Background = _currentMeta.Background,
+                        Logo = _currentMeta.Logo,
+                        AddonBaseUrl = _currentMeta.AddonBaseUrl
+                    };
+                    _ = OpenDetailAsync(reloadItem);
+                }
+                else
+                {
+                    // Keep mounted DetailView alive in memory (0ms instant reveal, exact scroll & focused episode preserved!)
+                    RefreshDetailProgressInPlaceOrRebind();
+                    // Se o usuário avançou episódios durante a sessão (ex.: EP 5 -> 6 -> 7) e apertou Voltar,
+                    // seleciona automaticamente o último episódio assistido (EP 7) na tela de detalhes!
+                    if (_currentEpisode is { Season: > 0, Episode: > 0 })
+                    {
+                        _detailView.SyncFocusToEpisode(_currentEpisode.Season, _currentEpisode.Episode);
+                    }
                 }
             }
             else if (_activeScreen == ActiveScreen.PersonDetail)
@@ -2574,7 +2615,18 @@ public sealed partial class PocMainShell
             .OrderBy(v => v.Season)
             .ThenBy(v => v.Episode)
             .ToList();
+        if (ordered.Count == 0)
+        {
+            ordered = meta.Videos
+                .OrderBy(v => v.Season)
+                .ThenBy(v => v.Episode)
+                .ToList();
+        }
         int idx = ordered.FindIndex(v => v.Season == current.Season && v.Episode == current.Episode);
+        if (idx < 0 && !string.IsNullOrWhiteSpace(current.Id))
+        {
+            idx = ordered.FindIndex(v => string.Equals(v.Id, current.Id, StringComparison.OrdinalIgnoreCase));
+        }
         if (idx < 0 || idx + 1 >= ordered.Count) return null;
         var candidate = ordered[idx + 1];
         // Só oferece próximo episódio se ele realmente já foi lançado

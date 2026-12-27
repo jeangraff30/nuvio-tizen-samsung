@@ -75,7 +75,7 @@ public static class StreamRankingEngine
             {
                 return RememberedMatchTier.ReleaseGroup;
             }
-            // Também verifica se o grupo aparece explicitamente no bingeGroup ou filename da fonte candidata
+            // Também verifica se o grupo aparece explicitamente no bingeGroup, filename, título ou descrição da fonte candidata
             if (!string.IsNullOrWhiteSpace(stream.BingeGroup) &&
                 ContainsWholeToken(stream.BingeGroup, remGrp))
             {
@@ -83,6 +83,16 @@ public static class StreamRankingEngine
             }
             if (!string.IsNullOrWhiteSpace(parsed.RawFilename) &&
                 ContainsWholeToken(parsed.RawFilename, remGrp))
+            {
+                return RememberedMatchTier.ReleaseGroup;
+            }
+            if (!string.IsNullOrWhiteSpace(stream.Title) &&
+                ContainsWholeToken(stream.Title, remGrp))
+            {
+                return RememberedMatchTier.ReleaseGroup;
+            }
+            if (!string.IsNullOrWhiteSpace(stream.Description) &&
+                ContainsWholeToken(stream.Description, remGrp))
             {
                 return RememberedMatchTier.ReleaseGroup;
             }
@@ -200,11 +210,14 @@ public static class StreamRankingEngine
             var epEval = episode is not null
                 ? StreamEpisodeMatcher.EvaluateStream(s, episode.Season, episode.Episode)
                 : new StreamEpisodeEvaluation(EpisodeMatchKind.NotApplicable, null, null, false, string.Empty, parsed.RawFilename);
-            bool wrongTitle = StreamEpisodeMatcher.IsLikelyWrongSeriesOrMovie(s, consensusTokens);
+            var remMatch = EvaluateRememberedMatch(s, parsed, rememberedForSeries);
+            // Animes com título PT-BR no TMDB e filename em Romaji/JP (ex.: [WF] Kusuriya no Hitorigoto) não devem
+            // ser rebaixados como título errado quando correspondem ao grupo/bingeGroup lembrado da série!
+            bool wrongTitle = remMatch < RememberedMatchTier.ReleaseGroup &&
+                              StreamEpisodeMatcher.IsLikelyWrongSeriesOrMovie(s, consensusTokens);
             bool wrongEp = epEval.Kind == EpisodeMatchKind.Mismatch;
             bool playable = s.IsDirectHttp || (s.HasTorrentReference && hasDebrid);
             int langTier = StreamEpisodeMatcher.EvaluateLanguageTier(s, prefLang, appLang, expectedTitle);
-            var remMatch = EvaluateRememberedMatch(s, parsed, rememberedForSeries);
             int availRank = badges.Availability switch
             {
                 StreamEpisodeMatcher.StreamAvailabilityKind.Cached => 0,
