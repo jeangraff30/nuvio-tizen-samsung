@@ -338,23 +338,23 @@ public sealed partial class PocMainShell : IDisposable
         // 3. Floating Nuvio TV Top-Left Pill matching Photo 4: external monochrome chevron + borderless glass pill
         _nuvioTopPillContainer = new View
         {
-            Position = new Position(42, 24),
-            Size = new Size(360, 68),
+            Position = new Position(42, 22),
+            Size = new Size(480, 92),
             BackgroundColor = Color.Transparent
         };
-        _nuvioTopPillContainer.Add(NuvioUiComponents.CreateMonochromeIcon("ic_nuvio_chevron_left.svg", 0f, 22f, 24f, new Color(1f, 1f, 1f, 0.86f)));
+        _nuvioTopPillContainer.Add(NuvioUiComponents.CreateMonochromeIcon("ic_nuvio_chevron_left.svg", 0f, 30f, 32f, new Color(1f, 1f, 1f, 0.86f)));
         _nuvioTopPill = new NuvioFocusableCard(
-            width: 198f,
-            height: 66f,
+            width: 266f,
+            height: 90f,
             normalBackground: NuvioUiComponents.GlassPanelBackground,
             focusedBackground: NuvioThemeTokens.Accent,
             focusRingColor: Color.Transparent,
-            cornerRadius: 33f,
+            cornerRadius: 45f,
             focusedScale: 1.05f,
             borderless: true,
             enableDepthShadow: true)
         {
-            Position = new Position(30, 1)
+            Position = new Position(40, 1)
         };
         if (!UiAnimationHelper.TryApplyBackgroundBlur(_nuvioTopPill, NuvioUiComponents.GlassBlurRadius))
         {
@@ -363,21 +363,21 @@ public sealed partial class PocMainShell : IDisposable
         // 60 FPS: frosted translucent charcoal pill without per-frame FBO blur pass
         _nuvioTopPillIconBg = new View
         {
-            Position = new Position(10, 10),
-            Size = new Size(46, 46),
+            Position = new Position(14, 14),
+            Size = new Size(62, 62),
             BackgroundColor = new Color(1f, 1f, 1f, 0.16f),
-            CornerRadius = NuvioThemeTokens.UniformRadius(23f)
+            CornerRadius = NuvioThemeTokens.UniformRadius(31f)
         };
-        _nuvioTopPillIcon = NuvioUiComponents.CreateMonochromeIcon("ic_nav_home.svg", 9f, 9f, 28f, Color.White);
+        _nuvioTopPillIcon = NuvioUiComponents.CreateMonochromeIcon("ic_nav_home.svg", 12f, 12f, 38f, Color.White);
         _nuvioTopPillIconBg.Add(_nuvioTopPillIcon);
         _nuvioTopPill.Add(_nuvioTopPillIconBg);
         _nuvioTopPillLabel = new TextLabel
         {
-            Position = new Position(68, 0),
-            Size = new Size(108, 66),
+            Position = new Position(92, 0),
+            Size = new Size(146, 90),
             Text = "Início",
             FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-            PixelSize = 27f,
+            PixelSize = 36f,
             TextColor = Color.White,
             VerticalAlignment = VerticalAlignment.Center,
             Ellipsis = false
