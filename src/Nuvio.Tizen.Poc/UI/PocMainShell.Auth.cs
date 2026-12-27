@@ -245,7 +245,6 @@ public sealed partial class PocMainShell
             });
 
             await RefreshCatalogsAsync().ConfigureAwait(false);
-            _ = EnrichContinueWatchingMetadataAsync();
             return null;
         }
         catch (Exception ex)
@@ -274,7 +273,15 @@ public sealed partial class PocMainShell
             {
                 loadTask = SwitchProfileAsync(profileId);
             }
-            else if (_currentCatalogRows.Count == 0)
+            else if (_startupLoadTask is { IsCompleted: false } startupTask)
+            {
+                loadTask = WaitThenEnsureProfileHomeLoadedAsync(startupTask, profileId);
+            }
+            else if (_activeHomeLoadTask is { IsCompleted: false } activeLoad)
+            {
+                loadTask = WaitThenEnsureProfileHomeLoadedAsync(activeLoad, profileId);
+            }
+            else if (!_homeFullLoadCompleted || _homeLoadedProfileId != profileId || _currentCatalogRows.Count == 0)
             {
                 loadTask = RefreshCatalogsAsync();
             }
@@ -283,8 +290,9 @@ public sealed partial class PocMainShell
                 loadTask = Task.CompletedTask;
             }
 
-            // Aguarda o carregamento da Home antes de abrir (com limite de 8s para nunca travar sem rede)
-            await Task.WhenAny(loadTask, Task.Delay(8000)).ConfigureAwait(false);
+            // Aguarda finalizar todo o carregamento do perfil (sync, catálogos, recomendações,
+            // Continue Watching, arte TMDB e pré-carregamento inicial) antes de abrir a Home.
+            await Task.WhenAny(loadTask, Task.Delay(30000)).ConfigureAwait(false);
         }
         catch
         {
@@ -299,9 +307,34 @@ public sealed partial class PocMainShell
         }
     }
 
+    private async Task WaitThenEnsureProfileHomeLoadedAsync(Task pendingTask, int profileId)
+    {
+        try
+        {
+            await pendingTask.ConfigureAwait(false);
+        }
+        catch
+        {
+            // Continua para validar se ainda falta carregar os catálogos do perfil.
+        }
+
+        if (_store.Current.ActiveProfileId == profileId &&
+            (!_homeFullLoadCompleted || _homeLoadedProfileId != profileId || _currentCatalogRows.Count == 0))
+        {
+            await RefreshCatalogsAsync().ConfigureAwait(false);
+        }
+    }
+
     public async Task SwitchProfileAsync(int profileId)
     {
         if (_store.Current.ActiveProfileId == profileId) return;
+        _homeFullLoadCompleted = false;
+        _homeLoadedProfileId = 0;
+        _currentCatalogRows = new List<CatalogRowData>();
+        _homeRecommendationsCache = null;
+        _enrichedHomeItems.Clear();
+        _verifiedNextUpKeys.Clear();
+
         _store.Update(s => s with
         {
             ActiveProfileId = profileId,
@@ -462,14 +495,15 @@ public sealed partial class PocMainShell
 
     private async Task InitializeStartupDataAsync()
     {
-        // Auto-sync Trakt/Simkl em segundo plano (paridade Nuvio Android)
+        // Auto-sync Trakt/Simkl em paralelo no boot (paridade Nuvio Android)
+        var trackingTasks = new List<Task>();
         if (_store.Current.TraktSession is { IsAuthenticated: true })
         {
-            _ = Task.Run(() => SyncTraktNowAsync(showToast: false));
+            trackingTasks.Add(Task.Run(() => SyncTraktNowAsync(showToast: false)));
         }
         if (_store.Current.SimklSession is { IsAuthenticated: true })
         {
-            _ = Task.Run(() => SyncSimklNowAsync(showToast: false));
+            trackingTasks.Add(Task.Run(() => SyncSimklNowAsync(showToast: false)));
         }
 
         if (_store.Current.AuthSession is { IsAuthenticated: true })
@@ -489,10 +523,20 @@ public sealed partial class PocMainShell
             {
                 await RefreshCatalogsAsync().ConfigureAwait(false);
             }
-            return;
+        }
+        else
+        {
+            await RefreshCatalogsAsync().ConfigureAwait(false);
         }
 
-        await RefreshCatalogsAsync().ConfigureAwait(false);
+        if (trackingTasks.Count > 0)
+        {
+            try
+            {
+                await Task.WhenAny(Task.WhenAll(trackingTasks), Task.Delay(4000)).ConfigureAwait(false);
+            }
+            catch { }
+        }
     }
 
     private async Task PollTvLoginLoopAsync(NuvioServerConfig server, DeviceLoginSession session, CancellationToken ct)

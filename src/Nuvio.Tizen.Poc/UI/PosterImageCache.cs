@@ -260,7 +260,7 @@ public sealed class PosterImageCache : IDisposable
     /// Downloads a batch of poster URLs into the local disk cache in parallel so they hit in 0ms on first paint.
     /// Respects <paramref name="ct"/> as a hard timeout bound without throwing on individual image failures.
     /// </summary>
-    public async Task PreloadBatchAsync(IEnumerable<string> rawUrls, int desiredWidth, CancellationToken ct)
+    public async Task PreloadBatchAsync(IEnumerable<string> rawUrls, int desiredWidth, CancellationToken ct, bool isBackdrop = false)
     {
         if (rawUrls is null) return;
 
@@ -271,7 +271,7 @@ public sealed class PosterImageCache : IDisposable
             if (string.IsNullOrWhiteSpace(rawUrl)) continue;
 
             var cleanRaw = rawUrl.Trim();
-            var url = OptimizeImageUrl(cleanRaw, isBackdrop: false, maxWidthHint: desiredWidth);
+            var url = OptimizeImageUrl(cleanRaw, isBackdrop: isBackdrop, maxWidthHint: desiredWidth);
             var key = GetUrlHash(url);
             if (_knownCachedFiles.ContainsKey(key)) continue;
 

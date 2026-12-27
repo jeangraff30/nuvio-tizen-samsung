@@ -26,14 +26,111 @@ namespace Nuvio.Tizen.Poc.UI;
 public sealed partial class PocMainShell
 {
 
-    private async Task RefreshCatalogsAsync()
+    private Task RefreshCatalogsAsync()
+    {
+        var task = RefreshCatalogsCoreAsync();
+        _activeHomeLoadTask = task;
+        return task;
+    }
+
+    private static Task PostToUiAndWaitAsync(Action action, CancellationToken ct)
+    {
+        var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        UiThreadDispatcher.Post(() =>
+        {
+            try
+            {
+                if (!ct.IsCancellationRequested)
+                {
+                    action();
+                }
+                tcs.TrySetResult(true);
+            }
+            catch (Exception ex)
+            {
+                tcs.TrySetException(ex);
+            }
+        });
+        return tcs.Task;
+    }
+
+    private async Task PreloadHomeInitialImagesAsync(List<CatalogRowData> rows, CancellationToken ct)
+    {
+        try
+        {
+            using var preloadCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            preloadCts.CancelAfter(TimeSpan.FromSeconds(3.5));
+            var pct = preloadCts.Token;
+
+            var backdropUrls = new List<string>();
+            var logoUrls = new List<string>();
+            var posterUrls = new List<string>();
+
+            foreach (var hero in _homeView.HeroSpotlights.Take(3))
+            {
+                if (!string.IsNullOrWhiteSpace(hero.Background)) backdropUrls.Add(hero.Background);
+                else if (!string.IsNullOrWhiteSpace(hero.Poster)) backdropUrls.Add(hero.Poster);
+                if (!string.IsNullOrWhiteSpace(hero.Logo)) logoUrls.Add(hero.Logo);
+            }
+
+            var stateSnapshot = _store.Current;
+            var cwCards = WatchProgressEntry.DeduplicateForContinueWatching(
+                stateSnapshot.WatchProgress,
+                maxCount: 8,
+                watchedItems: stateSnapshot.WatchedItems);
+            foreach (var cw in cwCards)
+            {
+                if (!string.IsNullOrWhiteSpace(cw.Backdrop)) backdropUrls.Add(cw.Backdrop);
+                else if (!string.IsNullOrWhiteSpace(cw.Poster)) posterUrls.Add(cw.Poster);
+            }
+
+            foreach (var row in rows.Take(2))
+            {
+                foreach (var it in row.Items.Take(8))
+                {
+                    if (!string.IsNullOrWhiteSpace(it.Poster)) posterUrls.Add(it.Poster);
+                }
+            }
+
+            var preloadTasks = new List<Task>(3);
+            if (backdropUrls.Count > 0)
+            {
+                preloadTasks.Add(_imageCache.PreloadBatchAsync(backdropUrls.Distinct(StringComparer.OrdinalIgnoreCase), 1280, pct, isBackdrop: true));
+            }
+            if (logoUrls.Count > 0)
+            {
+                preloadTasks.Add(_imageCache.PreloadBatchAsync(logoUrls.Distinct(StringComparer.OrdinalIgnoreCase), 500, pct, isBackdrop: true));
+            }
+            if (posterUrls.Count > 0)
+            {
+                preloadTasks.Add(_imageCache.PreloadBatchAsync(posterUrls.Distinct(StringComparer.OrdinalIgnoreCase), 216, pct, isBackdrop: false));
+            }
+
+            if (preloadTasks.Count > 0)
+            {
+                await Task.WhenAll(preloadTasks).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Bounded preload timeout expired.
+        }
+        catch
+        {
+            // Non-blocking startup image preload.
+        }
+    }
+
+    private async Task RefreshCatalogsCoreAsync()
     {
         var previous = Interlocked.Exchange(ref _catalogCts, new CancellationTokenSource());
         previous?.Cancel();
         previous?.Dispose();
         var ct = _catalogCts!.Token;
+        _homeFullLoadCompleted = false;
 
         var state = _store.Current;
+        int profileIdAtStart = state.ActiveProfileId;
         UiThreadDispatcher.Post(() =>
         {
             _homeView.SetLoadingMessage($"Carregando catálogos (Filmes e Séries) de {state.AddonUrls.Count} addons...");
@@ -109,10 +206,43 @@ public sealed partial class PocMainShell
                 }
             }
 
+            // Inicia recomendações nativas e enriquecimento do Continue Watching em paralelo aos catálogos
+            var cachedRecs = TryGetCachedHomeRecommendations();
+            Task<List<CatalogRowData>>? recTask = (_tmdb.IsConfigured && cachedRecs is null)
+                ? BuildHomeRecommendationRowsAsync(ct)
+                : null;
+            var cwEnrichTask = EnrichContinueWatchingMetadataAsync();
+
             using var catalogGate = new SemaphoreSlim(4, 4);
             var orderedSlots = new CatalogRowData?[selected.Count];
             int readyCount = 0;
             int firstPaintSent = 0;
+
+            void ApplyPublishedRowsOnUi(List<CatalogRowData> snapshot, bool isFinal)
+            {
+                if (ct.IsCancellationRequested) return;
+                PushHomeDataToUi(manifests.Count);
+                if (_welcomeLogin.Visibility)
+                {
+                    var wallUrls = CollectLoginWallPosterUrls(snapshot, 36);
+                    if (wallUrls.Count > 0) _welcomeLogin.UpdatePosterWallFromUrls(wallUrls);
+                }
+                if (isFinal)
+                {
+                    RefreshAccountView();
+                    RefreshAddonsManagerView();
+                }
+                SyncTopNavDownExit();
+                if (_dashboardContainer.Visibility &&
+                    _activeScreen is ActiveScreen.Home or ActiveScreen.Series or ActiveScreen.Movies &&
+                    !_splashOverlay.Visibility && !_player.IsInPlaybackMode && !_posterOptions.Visibility &&
+                    !_actionMenu.IsOpen && !_streamPopup.IsOpen &&
+                    !_profilePicker.Visibility && !_welcomeLogin.Visibility && !_nuvioSidebar.IsOpen)
+                {
+                    var focus = _homeView.GetResumeFocusView() ?? _homeView.GetPrimaryFocusView() ?? _nuvioTopPill;
+                    FocusManager.Instance.SetCurrentFocusView(focus);
+                }
+            }
 
             void PublishRowsToUi(List<CatalogRowData> snapshot, bool isFinal)
             {
@@ -135,7 +265,7 @@ public sealed partial class PocMainShell
                             UiThreadDispatcher.Post(() =>
                             {
                                 _waitingFirstLoginWall = false;
-                                if (_splashLottieFinished && _splashOverlay.Visibility && !_splashDismissing)
+                                if (_splashMinTimeElapsed && _splashOverlay.Visibility && !_splashDismissing)
                                 {
                                     DismissSplash();
                                 }
@@ -143,31 +273,7 @@ public sealed partial class PocMainShell
                         }
                     });
                 }
-                UiThreadDispatcher.Post(() =>
-                {
-                    if (ct.IsCancellationRequested) return;
-                    PushHomeDataToUi(manifests.Count);
-                    if (_welcomeLogin.Visibility)
-                    {
-                        var wallUrls = CollectLoginWallPosterUrls(snapshot, 36);
-                        if (wallUrls.Count > 0) _welcomeLogin.UpdatePosterWallFromUrls(wallUrls);
-                    }
-                    if (isFinal)
-                    {
-                        RefreshAccountView();
-                        RefreshAddonsManagerView();
-                    }
-                    SyncTopNavDownExit();
-                    if (_dashboardContainer.Visibility &&
-                        _activeScreen is ActiveScreen.Home or ActiveScreen.Series or ActiveScreen.Movies &&
-                        !_splashOverlay.Visibility && !_player.IsInPlaybackMode && !_posterOptions.Visibility &&
-                        !_actionMenu.IsOpen && !_streamPopup.IsOpen &&
-                        !_profilePicker.Visibility && !_welcomeLogin.Visibility && !_nuvioSidebar.IsOpen)
-                    {
-                        var focus = _homeView.GetResumeFocusView() ?? _homeView.GetPrimaryFocusView() ?? _nuvioTopPill;
-                        FocusManager.Instance.SetCurrentFocusView(focus);
-                    }
-                });
+                UiThreadDispatcher.Post(() => ApplyPublishedRowsOnUi(snapshot, isFinal));
             }
 
             var rowTasks = selected.Select(async (pair, idx) =>
@@ -204,8 +310,9 @@ public sealed partial class PocMainShell
                         Items = items
                     };
 
-                    // First paint rápido: exibe a Home assim que os primeiros 4 trilhos responderem
-                    if (Interlocked.Increment(ref readyCount) >= Math.Min(4, selected.Count) &&
+                    // First paint rápido apenas quando a Home já está aberta (fora da tela de perfis)
+                    if (!_profilePicker.Visibility &&
+                        Interlocked.Increment(ref readyCount) >= Math.Min(4, selected.Count) &&
                         Interlocked.CompareExchange(ref firstPaintSent, 1, 0) == 0 &&
                         selected.Count > 4)
                     {
@@ -230,10 +337,25 @@ public sealed partial class PocMainShell
             ct.ThrowIfCancellationRequested();
 
             var finalRows = orderedSlots.Where(r => r is not null).Cast<CatalogRowData>().ToList();
-            var cachedRecs = TryGetCachedHomeRecommendations();
-            if (cachedRecs is { Count: > 0 })
+            List<CatalogRowData>? recRows = cachedRecs;
+            if (recRows is null && recTask is not null)
             {
-                finalRows = MergeRecommendationRows(finalRows, cachedRecs);
+                try
+                {
+                    recRows = await recTask.ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch
+                {
+                    recRows = null;
+                }
+            }
+            if (recRows is { Count: > 0 })
+            {
+                finalRows = MergeRecommendationRows(finalRows, recRows);
             }
 
             // Cria o token de enriquecimento ANTES de publicar na UI, evitando cancelar RowEnrichmentRequested disparado por HydrateRowsAround(0)
@@ -243,24 +365,53 @@ public sealed partial class PocMainShell
             var enrichCt = _homeEnrichCts!.Token;
             _enrichedHomeItems.Clear();
 
-            PublishRowsToUi(finalRows, isFinal: true);
+            // Publica as fileiras finais e aguarda a UI thread popular HeroSpotlights antes de enriquecer arte
+            _currentCatalogRows = finalRows;
+            if (_waitingFirstLoginWall && Interlocked.CompareExchange(ref _firstLoginWallPreloadStarted, 1, 0) == 0)
+            {
+                PublishRowsToUi(finalRows, isFinal: true);
+            }
+            await PostToUiAndWaitAsync(() => ApplyPublishedRowsOnUi(finalRows, isFinal: true), ct).ConfigureAwait(false);
 
+            var postTasks = new List<Task>(2) { cwEnrichTask };
             if (_tmdb.IsConfigured)
             {
-                if (cachedRecs is null)
-                {
-                    _ = InjectHomeRecommendationsAsync(refreshGen, ct);
-                }
                 if (_store.Current.Settings.EnrichMetadataWithTmdbPtBr)
                 {
-                    _ = EnrichHomeArtworkAsync(finalRows, enrichCt);
+                    postTasks.Add(EnrichHomeArtworkAsync(finalRows, enrichCt));
                 }
             }
             else
             {
                 NuvioDiagnosticsLog.Write("TMDB", "TMDB API Key não configurada neste build — usando capas originais dos addons.");
             }
-            _ = EnrichContinueWatchingMetadataAsync();
+
+            try
+            {
+                await Task.WhenAll(postTasks).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch
+            {
+                // Continua com os dados já carregados se algum enriquecimento falhar.
+            }
+
+            ct.ThrowIfCancellationRequested();
+
+            // Pré-carrega arte do Hero, Continue Watching e primeiras fileiras antes de liberar a tela de perfis
+            await PreloadHomeInitialImagesAsync(finalRows, ct).ConfigureAwait(false);
+
+            // Garante que todos os updates enfileirados (ApplyEnrichedItemsInPlace / PushHomeDataToUi) já foram aplicados na UI thread
+            await PostToUiAndWaitAsync(() => { }, ct).ConfigureAwait(false);
+
+            if (refreshGen == Volatile.Read(ref _homeRefreshGen) && _store.Current.ActiveProfileId == profileIdAtStart)
+            {
+                _homeLoadedProfileId = profileIdAtStart;
+                _homeFullLoadCompleted = true;
+            }
         }
         catch (OperationCanceledException)
         {
@@ -564,45 +715,6 @@ public sealed partial class PocMainShell
         int insertAt = Math.Min(1, result.Count);
         result.InsertRange(insertAt, recRows);
         return result;
-    }
-
-    private async Task InjectHomeRecommendationsAsync(int refreshGen, CancellationToken ct)
-    {
-        try
-        {
-            var recRows = await BuildHomeRecommendationRowsAsync(ct).ConfigureAwait(false);
-            if (recRows.Count == 0 || ct.IsCancellationRequested || refreshGen != Volatile.Read(ref _homeRefreshGen)) return;
-
-            UiThreadDispatcher.Post(() =>
-            {
-                if (ct.IsCancellationRequested || refreshGen != Volatile.Read(ref _homeRefreshGen)) return;
-                _currentCatalogRows = MergeRecommendationRows(_currentCatalogRows, recRows);
-                PushHomeDataToUi(_loadedManifests.Count);
-            });
-
-            if (_tmdb.IsConfigured && _store.Current.Settings.EnrichMetadataWithTmdbPtBr)
-            {
-                var enrichCt = _homeEnrichCts?.Token ?? ct;
-                var recTargets = recRows
-                    .SelectMany(r => r.Items.Take(10))
-                    .Where(it => !string.IsNullOrWhiteSpace(it.Id) && !it.HasCompleteHomeArt)
-                    .GroupBy(it => it.Id, StringComparer.OrdinalIgnoreCase)
-                    .Select(g => g.First())
-                    .ToList();
-                if (recTargets.Count > 0)
-                {
-                    await EnrichItemsBatchAsync(recTargets, preloadHeroArt: false, enrichCt).ConfigureAwait(false);
-                }
-            }
-        }
-        catch (OperationCanceledException)
-        {
-            // Superseded by newer refresh.
-        }
-        catch
-        {
-            // Non-blocking background recommendations.
-        }
     }
 
     private async Task LoadMoreForRowAsync(CatalogRowData row)

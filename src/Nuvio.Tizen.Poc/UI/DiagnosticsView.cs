@@ -122,7 +122,7 @@ public sealed class DiagnosticsView : View
                 UseProxy = true,
                 Headers = new Dictionary<string, string> { ["X-Nuvio-Test"] = "Tizen9" }
             }));
-        var lottieCard = CreateActionCard(416f, "Replay Splash Lottie", "Testar res/splash.json", onReplaySplash);
+        var lottieCard = CreateActionCard(416f, "Replay Splash", "Testar tela inicial", onReplaySplash);
 
         actionsRow.Add(_lanToggleCard);
         actionsRow.Add(mp4Card);

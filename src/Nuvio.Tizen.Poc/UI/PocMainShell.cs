@@ -110,10 +110,15 @@ public sealed partial class PocMainShell : IDisposable
     private bool _playTransitionFadingIn;
     private readonly View _exitShield;
     private readonly View _splashOverlay;
-    private readonly LottieAnimationView? _lottieView;
+    private readonly View _splashSpinner;
+    private Animation? _splashSpinnerAnim;
     private bool _waitingFirstLoginWall;
-    private bool _splashLottieFinished;
+    private bool _splashMinTimeElapsed;
     private int _firstLoginWallPreloadStarted;
+    private Task? _startupLoadTask;
+    private Task? _activeHomeLoadTask;
+    private bool _homeFullLoadCompleted;
+    private int _homeLoadedProfileId;
 
     private readonly SemaphoreSlim _syncGate = new(1, 1);
     private readonly List<RemoteKeyRecord> _recentKeys = new();
@@ -166,6 +171,7 @@ public sealed partial class PocMainShell : IDisposable
     private bool _collectionsInitialLoaded;
     private bool _startupGateHandled;
     private bool _splashDismissing;
+    private global::Tizen.NUI.Timer? _splashMinTimer;
     private global::Tizen.NUI.Timer? _splashSafetyTimer;
     private global::Tizen.NUI.Timer? _dashboardFocusTimer;
     private global::Tizen.NUI.Timer? _exitShieldTimer;
@@ -298,7 +304,7 @@ public sealed partial class PocMainShell : IDisposable
         _exitDialog = new NuvioExitDialogOverlay();
         _streamPopup = new NuvioStreamPopupOverlay();
         _actionMenu = new NuvioActionMenuOverlay();
-        (_splashOverlay, _lottieView) = BuildSplashOverlay(resDir);
+        (_splashOverlay, _splashSpinner) = BuildSplashOverlay(resDir);
         _posterOptions = new PosterOptionsOverlay();
         _profilePicker = new ProfilePickerOverlay(resDir, _imageCache);
         _welcomeLogin = new WelcomeLoginChoiceOverlay(resDir, _imageCache);
@@ -803,7 +809,7 @@ public sealed partial class PocMainShell : IDisposable
         // Keep Home hidden behind Splash until the user picks a profile or login option (zero Profile #1 flicker!)
         _dashboardContainer.Hide();
         PlayInitialSplash();
-        _ = InitializeStartupDataAsync();
+        _startupLoadTask = InitializeStartupDataAsync();
     }
 
     private sealed record RecommendationSeed(string ContentId, string? ImdbId, string Type, string Name, long TimestampMs);
@@ -966,6 +972,8 @@ public sealed partial class PocMainShell : IDisposable
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
         _lanServer.StateChanged -= OnLanServerStateChanged;
+        StopSplashTimers();
+        StopSplashSpinner();
         try { _ambientIdleTimer.Stop(); _ambientIdleTimer.Dispose(); } catch { }
         CancelTvLoginPolling();
         _catalogCts?.Cancel();

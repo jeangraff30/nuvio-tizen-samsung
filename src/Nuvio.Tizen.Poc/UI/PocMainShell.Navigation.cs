@@ -75,6 +75,7 @@ public sealed partial class PocMainShell
 
         if (_profilePicker.Visibility)
         {
+            if (_profilePicker.IsLoadingSelection) return true;
             _profilePicker.Dismiss(() => RevealDashboardAndShowSection(ActiveScreen.Home));
             return true;
         }
@@ -839,8 +840,8 @@ public sealed partial class PocMainShell
         _accountView.UpdateState(state, _lanServer.GetStateSnapshot(), _pendingTvLogin, _tvLoginStatus);
         _welcomeLogin.UpdateLoginState(_pendingTvLogin, _tvLoginStatus);
 
-        // If background SyncNowAsync updated profile list or resolved avatar URLs while picker is open, refresh it cleanly
-        if (_profilePicker.Visibility && state.Profiles.Count > 0 &&
+        // If background SyncNowAsync updated profile list or resolved avatar URLs while picker is open (and not loading a chosen profile), refresh it cleanly
+        if (_profilePicker.Visibility && !_profilePicker.IsLoadingSelection && state.Profiles.Count > 0 &&
             !string.Equals(ProfilePickerOverlay.BuildProfilesSignature(state.Profiles), _profilePicker.DisplayedSignature, StringComparison.Ordinal))
         {
             _profilePicker.Open(state);
@@ -869,10 +870,41 @@ public sealed partial class PocMainShell
     private void RefreshLibraryView() =>
         _libraryView.UpdateItems(_store.Current.LibraryItems);
 
+    private void StopSplashSpinner()
+    {
+        var anim = _splashSpinnerAnim;
+        _splashSpinnerAnim = null;
+        if (anim is null) return;
+        try
+        {
+            anim.Stop();
+            anim.Dispose();
+        }
+        catch { }
+    }
+
+    private void StopSplashTimers()
+    {
+        try
+        {
+            _splashMinTimer?.Stop();
+            _splashMinTimer?.Dispose();
+            _splashMinTimer = null;
+        }
+        catch { }
+        try
+        {
+            _splashSafetyTimer?.Stop();
+            _splashSafetyTimer?.Dispose();
+            _splashSafetyTimer = null;
+        }
+        catch { }
+    }
+
     private void PlayInitialSplash()
     {
         _splashDismissing = false;
-        _splashLottieFinished = false;
+        _splashMinTimeElapsed = false;
         _firstLoginWallPreloadStarted = 0;
 
         bool isUnauthenticated = _store.Current.AuthSession is not { IsAuthenticated: true };
@@ -886,30 +918,28 @@ public sealed partial class PocMainShell
 
         _splashOverlay.Opacity = 1f;
         _splashOverlay.Show();
-        if (_lottieView is not null)
-        {
-            try
-            {
-                _lottieView.Stop();
-                _lottieView.Play();
-            }
-            catch
-            {
-                _waitingFirstLoginWall = false;
-                DismissSplash();
-                return;
-            }
-        }
+        StopSplashSpinner();
+        _splashSpinnerAnim = PlayerLoadingOverlay.StartSpinnerRotation(_splashSpinner);
 
-        try
+        StopSplashTimers();
+
+        var minTimer = new global::Tizen.NUI.Timer(1200u);
+        _splashMinTimer = minTimer;
+        minTimer.Tick += (_, _) =>
         {
-            _splashSafetyTimer?.Stop();
-            _splashSafetyTimer?.Dispose();
-        }
-        catch { }
+            if (ReferenceEquals(_splashMinTimer, minTimer)) _splashMinTimer = null;
+            _splashMinTimeElapsed = true;
+            try { minTimer.Stop(); minTimer.Dispose(); } catch { }
+            if (!_waitingFirstLoginWall)
+            {
+                DismissSplash();
+            }
+            return false;
+        };
+        minTimer.Start();
 
         // No primeiro login sem cache, estende o teto de segurança da splash para aguardar as capas do mural.
-        uint safetyMs = _waitingFirstLoginWall ? 7000u : 3600u;
+        uint safetyMs = _waitingFirstLoginWall ? 7000u : 3000u;
         var safetyTimer = new global::Tizen.NUI.Timer(safetyMs);
         _splashSafetyTimer = safetyTimer;
         safetyTimer.Tick += (_, _) =>
@@ -927,6 +957,7 @@ public sealed partial class PocMainShell
     {
         if (!_splashOverlay.Visibility || _splashDismissing) return;
         _splashDismissing = true;
+        StopSplashTimers();
 
         bool openingStartupGate = false;
         if (!_startupGateHandled && !_player.IsInPlaybackMode && !_posterOptions.Visibility)
@@ -960,6 +991,7 @@ public sealed partial class PocMainShell
 
         UiAnimationHelper.FadeOutAndHide(_splashOverlay, 240, () =>
         {
+            StopSplashSpinner();
             _splashDismissing = false;
             if (_player.IsInPlaybackMode || _posterOptions.Visibility) return;
 
@@ -1004,7 +1036,7 @@ public sealed partial class PocMainShell
         _diagView.SetStatus(message);
     }
 
-    private (View Overlay, LottieAnimationView? Lottie) BuildSplashOverlay(string resDir)
+    private (View Overlay, View Spinner) BuildSplashOverlay(string resDir)
     {
         var overlay = new View
         {
@@ -1013,43 +1045,31 @@ public sealed partial class PocMainShell
             BackgroundColor = NuvioThemeTokens.Background
         };
 
-        var splashJsonPath = System.IO.Path.Combine(resDir, "splash.json");
-        LottieAnimationView? lottie = null;
-        if (File.Exists(splashJsonPath))
+        const float logoWidth = 196f;
+        const float logoHeight = 216f;
+        const float spinnerSize = 52f;
+        const float gap = 44f;
+        float groupTop = (NuvioThemeTokens.ViewportHeight - (logoHeight + gap + spinnerSize)) / 2f;
+
+        var logoMarkPath = System.IO.Path.Combine(resDir, "images", "app_logo_mark.png");
+        if (File.Exists(logoMarkPath))
         {
-            lottie = new LottieAnimationView
+            overlay.Add(new ImageView
             {
-                Size = new Size(560, 560),
-                Position = new Position((NuvioThemeTokens.ViewportWidth - 560) / 2f, (NuvioThemeTokens.ViewportHeight - 560) / 2f),
-                URL = splashJsonPath,
-                LoopCount = 1
-            };
-            lottie.Finished += (_, _) =>
-            {
-                _splashLottieFinished = true;
-                if (!_waitingFirstLoginWall)
-                {
-                    DismissSplash();
-                }
-            };
-            overlay.Add(lottie);
-        }
-        else
-        {
-            overlay.Add(new TextLabel
-            {
-                Size = new Size(800, 120),
-                Position = new Position(560, 480),
-                Text = "NUVIO TV",
-                FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-                PixelSize = 64f,
-                TextColor = NuvioThemeTokens.TextPrimary,
-                HorizontalAlignment = HorizontalAlignment.Center,
-                VerticalAlignment = VerticalAlignment.Center
+                Size = new Size(logoWidth, logoHeight),
+                Position = new Position((NuvioThemeTokens.ViewportWidth - logoWidth) / 2f, groupTop),
+                ResourceUrl = logoMarkPath,
+                FittingMode = FittingModeType.ShrinkToFit
             });
         }
 
-        return (overlay, lottie);
+        var spinner = PlayerLoadingOverlay.CreateNuvioActivitySpinner(spinnerSize);
+        spinner.Position = new Position(
+            (NuvioThemeTokens.ViewportWidth - spinnerSize) / 2f,
+            groupTop + logoHeight + gap);
+        overlay.Add(spinner);
+
+        return (overlay, spinner);
     }
 
     private static string Truncate(string value, int max) =>

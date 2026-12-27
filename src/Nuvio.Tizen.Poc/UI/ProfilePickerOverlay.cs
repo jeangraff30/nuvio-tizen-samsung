@@ -27,6 +27,7 @@ public sealed class ProfilePickerOverlay : View
 
     public int DisplayedProfileCount => _displayedProfileCount;
     public string DisplayedSignature => _displayedSignature;
+    public bool IsLoadingSelection => _isLoadingSelection;
 
     public event Action<int>? ProfileChosen;
     public event Action? ManageAccountRequested;
