@@ -483,24 +483,28 @@ public sealed class SettingsView : View
             UpdateSettings(_settings with { AutoPlayBestSource = !_settings.AutoPlayBestSource }));
         AddPillRow(L.T("settings.auto_next"), _settings.AutoNextEpisode ? L.T("common.enabled") : L.T("common.disabled"), "sliders", showChevron: false, () =>
             UpdateSettings(_settings with { AutoNextEpisode = !_settings.AutoNextEpisode }));
-        string swLabel = !_settings.StillWatchingEnabled ? L.T("common.disabled") : $"{_settings.StillWatchingThreshold} eps";
+        int swMins = _settings.StillWatchingMinutes > 0 ? _settings.StillWatchingMinutes : 240;
+        string swLabel = !_settings.StillWatchingEnabled
+            ? L.T("common.disabled")
+            : (swMins >= 60 && swMins % 60 == 0 ? $"{swMins / 60}h" : $"{swMins} min");
         AddPillRow(L.T("settings.still_watching"), swLabel, "sliders", showChevron: true, () =>
         {
             OpenSubPicker(
                 L.T("settings.still_watching"),
                 "sliders",
-                _settings.StillWatchingEnabled ? _settings.StillWatchingThreshold.ToString() : "0",
+                _settings.StillWatchingEnabled ? swMins.ToString() : "0",
                 new[]
                 {
                     new PickerChoice(L.T("common.disabled"), "Off", "0"),
-                    new PickerChoice("2 eps", "2", "2"),
-                    new PickerChoice("3 eps", "3", "3"),
-                    new PickerChoice("5 eps", "5", "5")
+                    new PickerChoice("2 horas (Séries)", "120 min", "120"),
+                    new PickerChoice("3 horas (Séries)", "180 min", "180"),
+                    new PickerChoice("4 horas (Séries)", "240 min", "240"),
+                    new PickerChoice("6 horas (Séries)", "360 min", "360")
                 },
                 val =>
                 {
                     if (val == "0") UpdateSettings(_settings with { StillWatchingEnabled = false });
-                    else if (int.TryParse(val, out int n)) UpdateSettings(_settings with { StillWatchingEnabled = true, StillWatchingThreshold = n });
+                    else if (int.TryParse(val, out int mins)) UpdateSettings(_settings with { StillWatchingEnabled = true, StillWatchingMinutes = mins });
                 });
         });
         AddPillRow(L.T("settings.proxy_mode"), _settings.ForceLocalProxy ? "Proxy" : "Direct HW", "sliders", showChevron: false, () =>

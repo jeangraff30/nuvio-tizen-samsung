@@ -293,26 +293,10 @@ public sealed record WatchProgressEntry
                 // só emite card NextUp diretamente se houver resolver em memória confirmando o próximo episódio.
                 if (nextEpisodeResolver is null || wItems is null || wItems.Count == 0) continue;
 
-                int wFurthestS = -1;
-                int wFurthestE = -1;
-                long wFurthestTs = -1;
-                WatchedItemEntry? wBest = null;
-                foreach (var w in wItems)
-                {
-                    if (w.Season is not > 0 || w.Episode is not > 0) continue;
-                    int s = w.Season.Value;
-                    int ep = w.Episode.Value;
-                    if (s > wFurthestS || (s == wFurthestS && ep > wFurthestE) || (s == wFurthestS && ep == wFurthestE && w.WatchedAtMs > wFurthestTs))
-                    {
-                        wFurthestS = s;
-                        wFurthestE = ep;
-                        wFurthestTs = w.WatchedAtMs;
-                        wBest = w;
-                    }
-                }
-                if (wBest is null || wFurthestS <= 0 || wFurthestE <= 0) continue;
+                var (wSeedS, wSeedE, wSeedTs, _, wBest) = ResolveEffectiveCompletedSeed(null, wItems);
+                if (wBest is null || wSeedS <= 0 || wSeedE <= 0) continue;
 
-                var res = nextEpisodeResolver(key, wFurthestS, wFurthestE);
+                var res = nextEpisodeResolver(key, wSeedS, wSeedE);
                 if (!res.HasKnownCatalog || !res.HasNextEpisode || res.NextSeason <= 0 || res.NextEpisode <= 0) continue;
 
                 var cType = IsSeriesContentType(wBest.ContentType) ? wBest.ContentType : "series";
@@ -333,7 +317,7 @@ public sealed record WatchProgressEntry
                     EpisodeTitle = res.NextEpisodeTitle,
                     PositionMs = 0,
                     DurationMs = 0,
-                    LastWatchedMs = wFurthestTs,
+                    LastWatchedMs = wSeedTs,
                     NextAiredReleasedMs = res.NextReleasedMs,
                     IsNextUp = true
                 };
@@ -379,41 +363,8 @@ public sealed record WatchProgressEntry
                 continue;
             }
 
-            // Série: encontra o episódio concluído mais avançado (Season, Episode, LastWatchedMs)
-            int furthestS = -1;
-            int furthestE = -1;
-            long furthestTs = -1;
-            WatchProgressEntry? furthestProgTemplate = null;
-
-            foreach (var e in list)
-            {
-                if (!e.IsCompleted || e.Season is not > 0 || e.Episode is not > 0) continue;
-                int s = e.Season.Value;
-                int ep = e.Episode.Value;
-                if (s > furthestS || (s == furthestS && ep > furthestE) || (s == furthestS && ep == furthestE && e.LastWatchedMs > furthestTs))
-                {
-                    furthestS = s;
-                    furthestE = ep;
-                    furthestTs = e.LastWatchedMs;
-                    furthestProgTemplate = e;
-                }
-            }
-
-            if (wItems is not null)
-            {
-                foreach (var w in wItems)
-                {
-                    if (w.Season is not > 0 || w.Episode is not > 0) continue;
-                    int s = w.Season.Value;
-                    int ep = w.Episode.Value;
-                    if (s > furthestS || (s == furthestS && ep > furthestE) || (s == furthestS && ep == furthestE && w.WatchedAtMs > furthestTs))
-                    {
-                        furthestS = s;
-                        furthestE = ep;
-                        furthestTs = w.WatchedAtMs;
-                    }
-                }
-            }
+            // Série: resolve o episódio concluído efetivo (mais avançado OU rewatch mais recente, paridade Nuvio Android applyRewatchRunPositions)
+            var (seedS, seedE, seedTs, seedProgTemplate, _) = ResolveEffectiveCompletedSeed(list, wItems);
 
             var latestIp = list
                 .Where(e => !e.IsCompleted && e.PositionMs > 0 && e.Season is > 0 && e.Episode is > 0)
@@ -424,8 +375,8 @@ public sealed record WatchProgressEntry
             {
                 int ipS = latestIp.Season!.Value;
                 int ipE = latestIp.Episode!.Value;
-                bool isAheadOrSame = furthestS < 0 || ipS > furthestS || (ipS == furthestS && ipE >= furthestE);
-                bool activelyRewatchedAfter = furthestTs >= 0 && latestIp.LastWatchedMs > furthestTs;
+                bool isAheadOrSame = seedS < 0 || ipS > seedS || (ipS == seedS && ipE >= seedE);
+                bool activelyRewatchedAfter = seedTs >= 0 && latestIp.LastWatchedMs > seedTs;
 
                 if (isAheadOrSame || activelyRewatchedAfter)
                 {
@@ -435,9 +386,9 @@ public sealed record WatchProgressEntry
             }
 
             // Nenhum episódio em andamento válido mais recente -> avança para o Próximo Episódio (NextUp)
-            if (furthestS > 0 && furthestE > 0)
+            if (seedS > 0 && seedE > 0)
             {
-                var template = furthestProgTemplate ?? list.OrderByDescending(e => e.LastWatchedMs).First();
+                var template = seedProgTemplate ?? list.OrderByDescending(e => e.LastWatchedMs).First();
                 var richName = list
                     .Select(e => e.Name)
                     .FirstOrDefault(IsNonRawName)
@@ -453,13 +404,13 @@ public sealed record WatchProgressEntry
                 long? nextReleasedMs = null;
                 bool hasVerifiedNext = false;
 
-                // Paridade com Nuvio Android (`resolveNextUpVideoFromMeta`):
-                // NUNCA sintetiza `furthestE + 1` às cegas! Um card NextUp só é exibido quando o catálogo
+                // Paridade com Nuvio Android (`resolveNextUpVideoFromMeta` + `applyRewatchRunPositions`):
+                // NUNCA sintetiza `seedE + 1` às cegas! Um card NextUp só é exibido quando o catálogo
                 // real da série (via resolver em memória ou verificação persistida para o mesmo seed)
                 // confirma que existe um próximo episódio já lançado.
                 if (nextEpisodeResolver is not null)
                 {
-                    var res = nextEpisodeResolver(key, furthestS, furthestE);
+                    var res = nextEpisodeResolver(key, seedS, seedE);
                     if (res.HasKnownCatalog)
                     {
                         if (!res.HasNextEpisode)
@@ -479,8 +430,8 @@ public sealed record WatchProgressEntry
                 {
                     var verifiedEntry = list.FirstOrDefault(e =>
                         e.HasNextAiredEpisode.HasValue &&
-                        e.NextUpVerifiedSeason == furthestS &&
-                        e.NextUpVerifiedEpisode == furthestE);
+                        e.NextUpVerifiedSeason == seedS &&
+                        e.NextUpVerifiedEpisode == seedE);
 
                     if (verifiedEntry is not null &&
                         verifiedEntry.HasNextAiredEpisode == true &&
@@ -514,7 +465,7 @@ public sealed record WatchProgressEntry
                     EpisodeTitle = nextEpTitle,
                     PositionMs = 0,
                     DurationMs = 0,
-                    LastWatchedMs = Math.Max(furthestTs, template.LastWatchedMs),
+                    LastWatchedMs = Math.Max(seedTs, template.LastWatchedMs),
                     NextAiredReleasedMs = nextReleasedMs,
                     IsNextUp = true
                 });
@@ -531,6 +482,101 @@ public sealed record WatchProgressEntry
             .ThenByDescending(c => c.LastWatchedMs)
             .Take(maxCount)
             .ToList();
+    }
+
+    /// <summary>
+    /// Resolve o episódio concluído que serve de semente (NextUp) para uma série:
+    /// - Por padrão, usa o episódio mais avançado `(Season, Episode)` já assistido (evita voltar para trás por entradas antigas).
+    /// - Paridade Nuvio Android (`applyRewatchRunPositions`): se o usuário estiver REASSISTINDO uma série já concluída
+    ///   (isto é, o episódio concluído com timestamp MAIS RECENTE é estritamente mais novo que o episódio mais avançado,
+    ///   ex.: já tinha visto S01E12 meses atrás e acabou de concluir S01E01 hoje), a semente passa a ser o episódio
+    ///   reassistido (S01E01 -> NextUp oferece S01E02!).
+    /// </summary>
+    private static (int Season, int Episode, long TimestampMs, WatchProgressEntry? ProgTemplate, WatchedItemEntry? WatchedTemplate)
+        ResolveEffectiveCompletedSeed(IReadOnlyList<WatchProgressEntry>? progressList, IReadOnlyList<WatchedItemEntry>? watchedList)
+    {
+        int furthestS = -1, furthestE = -1;
+        long furthestTs = -1;
+        WatchProgressEntry? furthestProg = null;
+        WatchedItemEntry? furthestWatched = null;
+
+        int recentS = -1, recentE = -1;
+        long recentTs = -1;
+        WatchProgressEntry? recentProg = null;
+        WatchedItemEntry? recentWatched = null;
+
+        if (progressList is not null)
+        {
+            foreach (var e in progressList)
+            {
+                if (!e.IsCompleted || e.Season is not > 0 || e.Episode is not > 0) continue;
+                int s = e.Season.Value;
+                int ep = e.Episode.Value;
+                long ts = e.LastWatchedMs;
+
+                if (s > furthestS || (s == furthestS && ep > furthestE) || (s == furthestS && ep == furthestE && ts > furthestTs))
+                {
+                    furthestS = s;
+                    furthestE = ep;
+                    furthestTs = ts;
+                    furthestProg = e;
+                }
+
+                if (ts > recentTs || (ts == recentTs && (s > recentS || (s == recentS && ep > recentE))))
+                {
+                    recentS = s;
+                    recentE = ep;
+                    recentTs = ts;
+                    recentProg = e;
+                }
+            }
+        }
+
+        if (watchedList is not null)
+        {
+            foreach (var w in watchedList)
+            {
+                if (w.Season is not > 0 || w.Episode is not > 0) continue;
+                int s = w.Season.Value;
+                int ep = w.Episode.Value;
+                long ts = w.WatchedAtMs;
+
+                if (s > furthestS || (s == furthestS && ep > furthestE) || (s == furthestS && ep == furthestE && ts > furthestTs))
+                {
+                    furthestS = s;
+                    furthestE = ep;
+                    furthestTs = ts;
+                    furthestWatched = w;
+                }
+
+                if (ts > recentTs || (ts == recentTs && (s > recentS || (s == recentS && ep > recentE))))
+                {
+                    recentS = s;
+                    recentE = ep;
+                    recentTs = ts;
+                    recentWatched = w;
+                    // Se há um WatchProgressEntry do mesmo (s, ep), preserva-o como template
+                    if (progressList is not null)
+                    {
+                        var matchProg = progressList.FirstOrDefault(p => p.IsCompleted && p.Season == s && p.Episode == ep);
+                        if (matchProg is not null) recentProg = matchProg;
+                    }
+                }
+            }
+        }
+
+        // Rewatch ativo: um episódio anterior foi concluído ESTRITAMENTE DEPOIS do episódio mais avançado da série
+        bool isActiveRewatch = recentS > 0 && recentE > 0 &&
+                               furthestS > 0 && furthestE > 0 &&
+                               recentTs > furthestTs &&
+                               (recentS < furthestS || (recentS == furthestS && recentE < furthestE));
+
+        if (isActiveRewatch)
+        {
+            return (recentS, recentE, recentTs, recentProg ?? furthestProg, recentWatched ?? furthestWatched);
+        }
+
+        return (furthestS, furthestE, furthestTs, furthestProg, furthestWatched);
     }
 
     private static string NormalizeTitleForDedup(string? name)
@@ -659,26 +705,8 @@ public sealed record WatchProgressEntry
                 // Série existente apenas em WatchedItems (Supabase watched_items / Trakt / Simkl)
                 if (wEps is null || wEps.Count == 0) continue;
 
-                int wFurthestS = -1;
-                int wFurthestE = -1;
-                long wFurthestTs = -1;
-                WatchedItemEntry? wBest = null;
-
-                foreach (var w in wEps)
-                {
-                    if (w.Season is not > 0 || w.Episode is not > 0) continue;
-                    int s = w.Season.Value;
-                    int ep = w.Episode.Value;
-                    if (s > wFurthestS || (s == wFurthestS && ep > wFurthestE) || (s == wFurthestS && ep == wFurthestE && w.WatchedAtMs > wFurthestTs))
-                    {
-                        wFurthestS = s;
-                        wFurthestE = ep;
-                        wFurthestTs = w.WatchedAtMs;
-                        wBest = w;
-                    }
-                }
-
-                if (wBest is null || wFurthestS <= 0 || wFurthestE <= 0) continue;
+                var (wSeedS, wSeedE, wSeedTs, _, wBest) = ResolveEffectiveCompletedSeed(null, wEps);
+                if (wBest is null || wSeedS <= 0 || wSeedE <= 0) continue;
 
                 var cleanTitle = wEps
                     .Select(w => CleanWatchedSeriesName(w.Title, string.Empty))
@@ -688,16 +716,16 @@ public sealed record WatchProgressEntry
 
                 seeds.Add(new WatchProgressEntry
                 {
-                    ProgressKey = BuildProgressKey(key, wFurthestS, wFurthestE),
+                    ProgressKey = BuildProgressKey(key, wSeedS, wSeedE),
                     ContentId = key,
                     ContentType = cType,
-                    VideoId = $"{key}:{wFurthestS}:{wFurthestE}",
+                    VideoId = $"{key}:{wSeedS}:{wSeedE}",
                     Name = cleanTitle,
-                    Season = wFurthestS,
-                    Episode = wFurthestE,
+                    Season = wSeedS,
+                    Episode = wSeedE,
                     PositionMs = 1,
                     DurationMs = 1,
-                    LastWatchedMs = wFurthestTs
+                    LastWatchedMs = wSeedTs
                 });
                 continue;
             }
@@ -707,42 +735,8 @@ public sealed record WatchProgressEntry
                             (wEps is not null && wEps.Any(w => w.Season is > 0 && w.Episode is > 0));
             if (!isSeries) continue;
 
-            int furthestS = -1;
-            int furthestE = -1;
-            long furthestTs = -1;
-            WatchProgressEntry? furthestProgTemplate = null;
-
-            foreach (var e in list)
-            {
-                if (!e.IsCompleted || e.Season is not > 0 || e.Episode is not > 0) continue;
-                int s = e.Season.Value;
-                int ep = e.Episode.Value;
-                if (s > furthestS || (s == furthestS && ep > furthestE) || (s == furthestS && ep == furthestE && e.LastWatchedMs > furthestTs))
-                {
-                    furthestS = s;
-                    furthestE = ep;
-                    furthestTs = e.LastWatchedMs;
-                    furthestProgTemplate = e;
-                }
-            }
-
-            if (wEps is not null)
-            {
-                foreach (var w in wEps)
-                {
-                    if (w.Season is not > 0 || w.Episode is not > 0) continue;
-                    int s = w.Season.Value;
-                    int ep = w.Episode.Value;
-                    if (s > furthestS || (s == furthestS && ep > furthestE) || (s == furthestS && ep == furthestE && w.WatchedAtMs > furthestTs))
-                    {
-                        furthestS = s;
-                        furthestE = ep;
-                        furthestTs = w.WatchedAtMs;
-                    }
-                }
-            }
-
-            if (furthestS <= 0 || furthestE <= 0) continue;
+            var (seedS, seedE, seedTs, seedProgTemplate, _) = ResolveEffectiveCompletedSeed(list, wEps);
+            if (seedS <= 0 || seedE <= 0) continue;
 
             var latestIp = list
                 .Where(e => !e.IsCompleted && e.PositionMs > 0 && e.Season is > 0 && e.Episode is > 0)
@@ -753,25 +747,25 @@ public sealed record WatchProgressEntry
             {
                 int ipS = latestIp.Season!.Value;
                 int ipE = latestIp.Episode!.Value;
-                bool isAheadOrSame = ipS > furthestS || (ipS == furthestS && ipE >= furthestE);
-                bool activelyRewatchedAfter = furthestTs >= 0 && latestIp.LastWatchedMs > furthestTs;
+                bool isAheadOrSame = ipS > seedS || (ipS == seedS && ipE >= seedE);
+                bool activelyRewatchedAfter = seedTs >= 0 && latestIp.LastWatchedMs > seedTs;
                 if (isAheadOrSame || activelyRewatchedAfter)
                 {
                     continue;
                 }
             }
 
-            var template = furthestProgTemplate ?? list.OrderByDescending(e => e.LastWatchedMs).First();
+            var template = seedProgTemplate ?? list.OrderByDescending(e => e.LastWatchedMs).First();
             var verifiedEntry = list.FirstOrDefault(e =>
                 e.HasNextAiredEpisode.HasValue &&
-                e.NextUpVerifiedSeason == furthestS &&
-                e.NextUpVerifiedEpisode == furthestE);
+                e.NextUpVerifiedSeason == seedS &&
+                e.NextUpVerifiedEpisode == seedE);
 
             seeds.Add(template with
             {
-                Season = furthestS,
-                Episode = furthestE,
-                LastWatchedMs = Math.Max(furthestTs, template.LastWatchedMs),
+                Season = seedS,
+                Episode = seedE,
+                LastWatchedMs = Math.Max(seedTs, template.LastWatchedMs),
                 NextUpVerifiedSeason = verifiedEntry?.NextUpVerifiedSeason,
                 NextUpVerifiedEpisode = verifiedEntry?.NextUpVerifiedEpisode,
                 HasNextAiredEpisode = verifiedEntry?.HasNextAiredEpisode,
@@ -890,6 +884,7 @@ public sealed record AppUserSettings
     public bool AnimeSkipAutoSkipIntro { get; init; }
     public bool StillWatchingEnabled { get; init; } = true;
     public int StillWatchingThreshold { get; init; } = 3;
+    public int StillWatchingMinutes { get; init; } = 240;
     public bool SubtitleSdhFilter { get; init; }
     public bool SubtitleAutoSyncEnabled { get; init; } = true;
     public bool TraktScrobbleEnabled { get; init; } = true;

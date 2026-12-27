@@ -363,6 +363,7 @@ internal sealed class Program : NUIApplication
 
             if (_playerController is { IsInPlaybackMode: true })
             {
+                _shell?.NotifyPlayerUserActivity();
                 if (TryHandleHardwareMediaKey(keyName, key.LogicalKey ?? string.Empty, keyCode))
                 {
                     return;

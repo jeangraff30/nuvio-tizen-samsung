@@ -299,6 +299,8 @@ public sealed class PlayerPostPlayRecsOverlay : View
         }
 
         HighlightItem(items[0], animate: false);
+        Show();
+        RaiseToTop();
         UiAnimationHelper.FadeIn(this, 260);
         FocusManager.Instance.SetCurrentFocusView(_playBtn);
         StartIdleTimer();

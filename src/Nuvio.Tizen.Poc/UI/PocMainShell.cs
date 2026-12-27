@@ -220,6 +220,7 @@ public sealed partial class PocMainShell : IDisposable
 
     public bool IsPauseOverlayVisible => _playerOverlay.IsPauseOverlayVisible;
     public bool TryTriggerVisibleSkipIntro() => _playerOverlay.TryActivateSkipIntro();
+    public void NotifyPlayerUserActivity() => _playerOverlay.NotifyUserActivity();
 
     public void DismissPauseOverlayToHud() => _playerOverlay.DismissPauseOverlayToHud();
     public void ToggleStreamInfoOverlay() => _playerOverlay.ToggleStreamInfoOverlay();

@@ -1437,10 +1437,14 @@ public sealed partial class PocMainShell
                 .ToList();
 
             var nextWatched = prev.WatchedItems;
-            if (completedItem is not null &&
-                !prev.WatchedItems.Any(w => w.ContentId == completedItem.ContentId && w.Season == completedItem.Season && w.Episode == completedItem.Episode))
+            if (completedItem is not null)
             {
-                nextWatched = prev.WatchedItems.Prepend(completedItem).ToList();
+                // Atualiza WatchedAtMs mesmo se o episódio já estava em WatchedItems (rewatch de série já assistida -> NextUp avança!)
+                nextWatched = prev.WatchedItems
+                    .Where(w => !(string.Equals(w.ContentId, completedItem.ContentId, StringComparison.OrdinalIgnoreCase) &&
+                                  w.Season == completedItem.Season && w.Episode == completedItem.Episode))
+                    .Prepend(completedItem)
+                    .ToList();
             }
 
             return prev with { WatchProgress = nextProg, WatchedItems = nextWatched };
@@ -1564,11 +1568,12 @@ public sealed partial class PocMainShell
                 .Take(1000)
                 .ToList();
 
-            var nextWatched = prev.WatchedItems.Any(w =>
-                w.ContentId.Equals(contentId, StringComparison.OrdinalIgnoreCase) &&
-                w.Season == season && w.Episode == episode)
-                ? prev.WatchedItems
-                : prev.WatchedItems.Prepend(completedItem).ToList();
+            // Atualiza WatchedAtMs mesmo se o episódio já estava em WatchedItems (rewatch de série já assistida -> NextUp avança!)
+            var nextWatched = prev.WatchedItems
+                .Where(w => !(w.ContentId.Equals(contentId, StringComparison.OrdinalIgnoreCase) &&
+                              w.Season == season && w.Episode == episode))
+                .Prepend(completedItem)
+                .ToList();
 
             return prev with { WatchProgress = nextProg, WatchedItems = nextWatched };
         });

@@ -29,6 +29,8 @@ public sealed class PlayerStillWatchingOverlay : View
     private bool _isOpen;
     private int _remainingSec;
     private string _nextEpisodeSummary = string.Empty;
+    private bool _isMidEpisodePause;
+    private int _inactivityMinutes;
 
     public bool IsOpen => _isOpen;
 
@@ -177,10 +179,12 @@ public sealed class PlayerStillWatchingOverlay : View
         _exitBtn.Focusable = enabled;
     }
 
-    public void Open(string? nextEpisodeSummary, int countdownSeconds = DefaultCountdownSeconds)
+    public void Open(string? nextEpisodeSummary, int countdownSeconds = DefaultCountdownSeconds, bool isMidEpisodePause = false, int inactivityMinutes = 240)
     {
         _isOpen = true;
         _nextEpisodeSummary = (nextEpisodeSummary ?? string.Empty).Trim();
+        _isMidEpisodePause = isMidEpisodePause;
+        _inactivityMinutes = Math.Max(30, inactivityMinutes);
         _remainingSec = Math.Max(10, countdownSeconds);
         UpdateSubtitle();
 
@@ -190,6 +194,17 @@ public sealed class PlayerStillWatchingOverlay : View
         UiAnimationHelper.FadeIn(_scrim, 160);
         AnimateOpenScale();
         FocusManager.Instance.SetCurrentFocusView(_continueBtn);
+        // Re-assert focus on next UI tick in case any async player callback fired right before opening
+        UiThreadDispatcher.Post(() =>
+        {
+            if (!_isOpen) return;
+            var cur = FocusManager.Instance.GetCurrentFocusView();
+            if (!ReferenceEquals(cur, _continueBtn) && !ReferenceEquals(cur, _exitBtn))
+            {
+                RaiseToTop();
+                FocusManager.Instance.SetCurrentFocusView(_continueBtn);
+            }
+        });
 
         _countdownTimer.Stop();
         _countdownTimer.Start();
@@ -228,6 +243,14 @@ public sealed class PlayerStillWatchingOverlay : View
 
     private void UpdateSubtitle()
     {
+        if (_isMidEpisodePause)
+        {
+            string dur = _inactivityMinutes >= 60 && _inactivityMinutes % 60 == 0
+                ? $"{_inactivityMinutes / 60}h"
+                : $"{_inactivityMinutes} min";
+            _subtitleLbl.Text = $"Reprodução pausada após {dur} sem atividade · Saindo em {_remainingSec}s";
+            return;
+        }
         _subtitleLbl.Text = string.IsNullOrWhiteSpace(_nextEpisodeSummary)
             ? $"A reprodução foi pausada. Saindo do player em {_remainingSec}s."
             : $"Próximo: {_nextEpisodeSummary} · Saindo em {_remainingSec}s";

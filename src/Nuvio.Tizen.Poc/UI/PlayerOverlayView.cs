@@ -208,9 +208,12 @@ public sealed class PlayerOverlayView : View
     private bool _debugStatsVisible;
     private bool _autoNextEnabled = true;
     private bool _stillWatchingEnabled = true;
-    private int _stillWatchingThreshold = 3;
+    private int _stillWatchingMinutes = 240;
+    private bool _isSeriesPlayback;
+    private bool _stillWatchingMidEpisode;
+    private bool _preserveStillWatchingClockForNextEnter;
+    private long _lastUserActivityTicks = Environment.TickCount64;
     private bool _animeSkipAutoSkipIntro;
-    private int _consecutiveAutoPlayCount;
     private long _lastInteractionTicks;
     private int _postPlaySecondsLeft;
     private View? _lastPopoverTriggerBtn;
@@ -982,12 +985,22 @@ public sealed class PlayerOverlayView : View
         _stillWatchingOverlay = new PlayerStillWatchingOverlay();
         _stillWatchingOverlay.ContinueRequested += () =>
         {
-            _consecutiveAutoPlayCount = 0;
-            TriggerPlayNextEpisode(fromAutoPlay: false);
+            _lastUserActivityTicks = Environment.TickCount64;
+            bool wasMidEp = _stillWatchingMidEpisode;
+            _stillWatchingMidEpisode = false;
+            if (wasMidEp)
+            {
+                _player.Resume();
+            }
+            else
+            {
+                TriggerPlayNextEpisode(fromAutoPlay: false);
+            }
         };
         _stillWatchingOverlay.ExitRequested += () =>
         {
-            _consecutiveAutoPlayCount = 0;
+            _stillWatchingMidEpisode = false;
+            _lastUserActivityTicks = Environment.TickCount64;
             ReturnToDetailsRequested?.Invoke();
         };
         Add(_stillWatchingOverlay);
@@ -1059,6 +1072,11 @@ public sealed class PlayerOverlayView : View
             if (!_postPlayCard.Visibility) { _postPlayTimer.Stop(); return false; }
             if (_player.IsPlaying) _postPlayPipBackdrop.Hide();
             else _postPlayPipBackdrop.Show();
+            if (!_autoNextEnabled)
+            {
+                _postPlayTimer.Stop();
+                return false;
+            }
             _postPlaySecondsLeft--;
             if (_postPlaySecondsLeft <= 0)
             {
@@ -1079,7 +1097,7 @@ public sealed class PlayerOverlayView : View
         // Não exibir pílula OSD superior na troca de áudio/legenda automática
         _player.ManualPauseChanged += isPaused =>
         {
-            if (_shuttle.IsActive) return;
+            if (_shuttle.IsActive || _stillWatchingOverlay.IsOpen || _postPlayCard.Visibility || _postPlayRecsOverlay.Visibility) return;
             if (isPaused)
             {
                 ShowHud();
@@ -1135,7 +1153,14 @@ public sealed class PlayerOverlayView : View
         _watchedItems = watchedItems ?? Array.Empty<WatchedItemEntry>();
         _autoNextEnabled = settings.AutoNextEpisode;
         _stillWatchingEnabled = settings.StillWatchingEnabled;
-        _stillWatchingThreshold = Math.Max(1, settings.StillWatchingThreshold);
+        _stillWatchingMinutes = settings.StillWatchingMinutes > 0 ? settings.StillWatchingMinutes : 240;
+        _isSeriesPlayback = currentEp is not null && !request.IsTrailer;
+        _stillWatchingMidEpisode = false;
+        if (!_preserveStillWatchingClockForNextEnter)
+        {
+            _lastUserActivityTicks = Environment.TickCount64;
+        }
+        _preserveStillWatchingClockForNextEnter = false;
         _animeSkipAutoSkipIntro = settings.AnimeSkipAutoSkipIntro;
         _skipIntervals = request.SkipIntervals.Count > 0
             ? request.SkipIntervals.ToList()
@@ -1277,6 +1302,9 @@ public sealed class PlayerOverlayView : View
         _player.ClearPostPlayPipRect();
         _postPlayRecsOverlay.CloseImmediate();
         _stillWatchingOverlay.HideImmediate();
+        _stillWatchingMidEpisode = false;
+        _preserveStillWatchingClockForNextEnter = false;
+        _lastUserActivityTicks = Environment.TickCount64;
         _parentalGuideOverlay.ResetForNewPlayback();
         _loadingOverlay.Hide();
         _debugStatsOverlay.Hide();
@@ -1453,7 +1481,13 @@ public sealed class PlayerOverlayView : View
 
     public void ShowHud(bool allowWhileLoadingFading = false)
     {
-        if ((!allowWhileLoadingFading && _loadingOverlay.Visibility) || _postPlayRecsOverlay.Visibility) return;
+        if ((!allowWhileLoadingFading && _loadingOverlay.Visibility) ||
+            _postPlayRecsOverlay.Visibility ||
+            _postPlayCard.Visibility ||
+            _stillWatchingOverlay.IsOpen)
+        {
+            return;
+        }
         bool wasFullVisible = _hudVisible && !_seekOnlyHudActive && _hudContainer.Visibility && _hudContainer.Opacity > 0.9f;
         bool upgradingFromSeekOnly = _seekOnlyHudActive && _hudContainer.Visibility && _hudContainer.Opacity > 0.5f;
         _seekOnlyAutoHideTimer.Stop();
@@ -1533,7 +1567,7 @@ public sealed class PlayerOverlayView : View
 
     private void ShowSeekOnlyHud(bool focusScrubber)
     {
-        if (_loadingOverlay.Visibility || _postPlayRecsOverlay.Visibility || _postPlayCard.Visibility) return;
+        if (_loadingOverlay.Visibility || _postPlayRecsOverlay.Visibility || _postPlayCard.Visibility || _stillWatchingOverlay.IsOpen) return;
         bool wasVisible = _hudContainer.Visibility && _hudContainer.Opacity > 0.9f;
 
         if (_popover.IsOpen) _popover.Close(notifyCaller: false, immediate: true);
@@ -1648,9 +1682,15 @@ public sealed class PlayerOverlayView : View
         }
     }
 
+    public void NotifyUserActivity()
+    {
+        _lastUserActivityTicks = Environment.TickCount64;
+    }
+
     public void TouchInteraction()
     {
         _lastInteractionTicks = Environment.TickCount64;
+        _lastUserActivityTicks = _lastInteractionTicks;
         if (_hudVisible && !_hudTimer.IsRunning())
         {
             _hudTimer.Start();
@@ -1792,7 +1832,8 @@ public sealed class PlayerOverlayView : View
         }
         if (_stillWatchingOverlay.IsOpen)
         {
-            _consecutiveAutoPlayCount = 0;
+            _stillWatchingMidEpisode = false;
+            _lastUserActivityTicks = Environment.TickCount64;
             _stillWatchingOverlay.Close(notifyExit: true);
             return true;
         }
@@ -1858,12 +1899,48 @@ public sealed class PlayerOverlayView : View
 
         UpdateSkipIntervalVisibility(snap);
         UpdatePostPlayCountdownVisibility(snap);
+        CheckMidEpisodeStillWatching(snap);
+    }
+
+    private void CheckMidEpisodeStillWatching(PlayerTelemetrySnapshot snap)
+    {
+        if (!_isSeriesPlayback || !_stillWatchingEnabled || _stillWatchingMinutes <= 0) return;
+        if (!snap.HasVideoStarted || !_player.IsPlaying) return;
+        if (_stillWatchingOverlay.IsOpen || _postPlayCard.Visibility || _postPlayRecsOverlay.Visibility ||
+            _loadingOverlay.Visibility || _popover.IsOpen || _trayTab != TrayTab.None || _shuttle.IsActive)
+        {
+            return;
+        }
+
+        long thresholdMs = _stillWatchingMinutes * 60_000L;
+        if (Environment.TickCount64 - _lastUserActivityTicks < thresholdMs) return;
+
+        // Estilo Netflix (somente séries): pausa no meio do episódio após X horas sem nenhum clique no controle!
+        _stillWatchingMidEpisode = true;
+        _lastUserActivityTicks = Environment.TickCount64;
+        HideHud(immediate: true);
+        _stillWatchingOverlay.Open(
+            nextEpisodeSummary: null,
+            countdownSeconds: 60,
+            isMidEpisodePause: true,
+            inactivityMinutes: _stillWatchingMinutes);
+        _player.Pause();
     }
 
     public void ShowNextEpisodePrompt()
     {
-        if (_nextEpisode is null) return;
-        ShowPostPlayCard(_nextEpisode, countdownSec: _autoNextEnabled ? 8 : 15);
+        if (_nextEpisode is null || _stillWatchingOverlay.IsOpen) return;
+        if (_postPlayCard.Visibility)
+        {
+            _postPlayPipBackdrop.Show();
+            var cur = FocusManager.Instance.GetCurrentFocusView();
+            if (!ReferenceEquals(cur, _postPlayPlayBtn) && !ReferenceEquals(cur, _postPlayPipFrame))
+            {
+                FocusManager.Instance.SetCurrentFocusView(_postPlayPlayBtn);
+            }
+            return;
+        }
+        ShowPostPlayCard(_nextEpisode, countdownSec: _autoNextEnabled ? 8 : 0);
     }
 
     public void ShowPostPlayRecommendations(List<CatalogItem> recs)
@@ -3705,7 +3782,7 @@ public sealed class PlayerOverlayView : View
 
         if (shouldShow)
         {
-            ShowPostPlayCard(_nextEpisode, countdownSec: _autoNextEnabled ? 12 : 20);
+            ShowPostPlayCard(_nextEpisode, countdownSec: _autoNextEnabled ? 12 : 0);
         }
     }
 
@@ -3962,12 +4039,22 @@ public sealed class PlayerOverlayView : View
     private void ShowPostPlayCard(EpisodeItem nextEp, int countdownSec)
     {
         StopAllPostPlayTimers();
-        _postPlayTotalSeconds = Math.Max(1, countdownSec);
+        bool autoCountdown = _autoNextEnabled && countdownSec > 0;
+        _postPlayTotalSeconds = autoCountdown ? Math.Max(1, countdownSec) : 1;
         _postPlaySecondsLeft = _postPlayTotalSeconds;
         _postPlayEpLabel.Text = $"T{nextEp.Season}, E{nextEp.Episode} · {(string.IsNullOrWhiteSpace(nextEp.Title) ? $"Episódio {nextEp.Episode}" : nextEp.Title)}";
-        _postPlayCountdownLabel.Text = !string.IsNullOrWhiteSpace(_preloadedNextSourceLabel)
-            ? $"⚡ Pronto ({_preloadedNextSourceLabel}) · {_postPlaySecondsLeft}s"
-            : $"Próximo episódio em {_postPlaySecondsLeft}s";
+        if (!autoCountdown)
+        {
+            _postPlayCountdownLabel.Text = !string.IsNullOrWhiteSpace(_preloadedNextSourceLabel)
+                ? $"⚡ Pronto ({_preloadedNextSourceLabel})"
+                : "Próximo episódio disponível";
+        }
+        else
+        {
+            _postPlayCountdownLabel.Text = !string.IsNullOrWhiteSpace(_preloadedNextSourceLabel)
+                ? $"⚡ Pronto ({_preloadedNextSourceLabel}) · {_postPlaySecondsLeft}s"
+                : $"Próximo episódio em {_postPlaySecondsLeft}s";
+        }
         if (_player.IsPlaying) _postPlayPipBackdrop.Hide();
         else _postPlayPipBackdrop.Show();
         UpdatePostPlayRingIcon(_postPlaySecondsLeft, _postPlayTotalSeconds);
@@ -4040,6 +4127,7 @@ public sealed class PlayerOverlayView : View
 
         _postPlayCard.Show();
         _postPlayCard.RaiseToTop();
+        FocusManager.Instance.SetCurrentFocusView(_postPlayPlayBtn);
         HideLetterboxBars();
 
         // 3. Synchronized 480ms PiP entry animation (cubic-bezier(0.22, 1, 0.36, 1)):
@@ -4084,8 +4172,15 @@ public sealed class PlayerOverlayView : View
             {
                 _postPlayTransitioning = false;
                 DisposeTimerSafe(ref _postPlayPipAnimTimer);
-                FocusManager.Instance.SetCurrentFocusView(_postPlayPlayBtn);
-                _postPlayTimer.Start();
+                var curFocus = FocusManager.Instance.GetCurrentFocusView();
+                if (!ReferenceEquals(curFocus, _postPlayPipFrame))
+                {
+                    FocusManager.Instance.SetCurrentFocusView(_postPlayPlayBtn);
+                }
+                if (autoCountdown)
+                {
+                    _postPlayTimer.Start();
+                }
                 return false;
             }
             return true;
@@ -4172,6 +4267,16 @@ public sealed class PlayerOverlayView : View
         _postPlayDismissedForEpisode = true;
         _postPlayTimer.Stop();
         StopAllPostPlayTimers();
+
+        // Se o vídeo já chegou ao fim (EOF), voltar sai limpo para Detalhes em vez de expandir tela preta parada
+        if (!_player.IsPlaying && !_player.IsPaused)
+        {
+            _postPlayCard.Hide();
+            _player.ClearPostPlayPipRect();
+            ReturnToDetailsRequested?.Invoke();
+            return;
+        }
+
         _postPlayTransitioning = true;
         _postPlayExpanding = true;
         FocusManager.Instance.ClearFocus();
@@ -4259,20 +4364,25 @@ public sealed class PlayerOverlayView : View
 
         if (fromAutoPlay)
         {
-            _consecutiveAutoPlayCount++;
-            if (_stillWatchingEnabled && _consecutiveAutoPlayCount >= _stillWatchingThreshold)
+            long thresholdMs = _stillWatchingMinutes * 60_000L;
+            if (_isSeriesPlayback && _stillWatchingEnabled && _stillWatchingMinutes > 0 &&
+                (Environment.TickCount64 - _lastUserActivityTicks) >= thresholdMs)
             {
-                if (!_player.IsPaused) _player.TogglePlayPause();
-                HideHud();
+                _stillWatchingMidEpisode = false;
+                HideHud(immediate: true);
                 var nextSummary = $"T{_nextEpisode.Season:00}E{_nextEpisode.Episode:00}" +
                                   (!string.IsNullOrWhiteSpace(_nextEpisode.Title) ? $" · {_nextEpisode.Title}" : string.Empty);
-                _stillWatchingOverlay.Open(nextSummary, countdownSeconds: 60);
+                _stillWatchingOverlay.Open(nextSummary, countdownSeconds: 60, isMidEpisodePause: false, inactivityMinutes: _stillWatchingMinutes);
+                if (!_player.IsPaused) _player.Pause();
                 return;
             }
+            // Preserva o relógio de inatividade entre episódios que avançaram automaticamente sem clique
+            _preserveStillWatchingClockForNextEnter = true;
         }
         else
         {
-            _consecutiveAutoPlayCount = 0;
+            _lastUserActivityTicks = Environment.TickCount64;
+            _preserveStillWatchingClockForNextEnter = false;
         }
 
         if (PlayNextEpisodeRequested is not null)

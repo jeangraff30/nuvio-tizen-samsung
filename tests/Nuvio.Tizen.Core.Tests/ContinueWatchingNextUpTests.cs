@@ -383,4 +383,94 @@ public sealed class ContinueWatchingNextUpTests
         Assert.True(cw[0].IsNewReleasePromotion());
         Assert.Equal("tt9002", cw[1].ContentId);
     }
+
+    [Fact]
+    public void DeduplicateForContinueWatching_AdvancesNextUpWhenRewatchingAlreadyCompletedSeries()
+    {
+        // Série de 12 episódios já 100% assistida anteriormente (T=10_000..22_000)
+        var oldWatched = Enumerable.Range(1, 12)
+            .Select(ep => new WatchedItemEntry
+            {
+                ContentId = "tt8080",
+                ContentType = "series",
+                Title = $"Dark Matter — S01E{ep:00}",
+                Season = 1,
+                Episode = ep,
+                WatchedAtMs = 10_000 + ep * 1_000L
+            })
+            .ToList();
+
+        // Usuário decide reassistir S01E01 hoje (T=999_000 > T_S01E12) e conclui o episódio (atingiu limite de concluído)
+        var rewatchedEp1Progress = new WatchProgressEntry
+        {
+            ProgressKey = "tt8080_s1e1",
+            ContentId = "tt8080",
+            ContentType = "series",
+            VideoId = "tt8080:1:1",
+            Name = "Dark Matter",
+            Season = 1,
+            Episode = 1,
+            PositionMs = 2_600_000,
+            DurationMs = 2_700_000,
+            LastWatchedMs = 999_000,
+            NextUpVerifiedSeason = 1,
+            NextUpVerifiedEpisode = 1,
+            HasNextAiredEpisode = true,
+            NextAiredSeason = 1,
+            NextAiredEpisode = 2,
+            NextAiredVideoId = "tt8080:1:2",
+            NextAiredEpisodeTitle = "Trip of a Lifetime"
+        };
+        // WatchedItems atualizado com novo timestamp para S01E01
+        oldWatched[0] = oldWatched[0] with { WatchedAtMs = 999_000 };
+
+        var meta = new MetaDetail
+        {
+            Id = "tt8080",
+            Type = "series",
+            Name = "Dark Matter",
+            Videos = Enumerable.Range(1, 12)
+                .Select(e => new EpisodeItem { Id = $"tt8080:1:{e}", Season = 1, Episode = e, Released = "2024-05-01" })
+                .ToList()
+        };
+
+        var cw = WatchProgressEntry.DeduplicateForContinueWatching(
+            new[] { rewatchedEp1Progress },
+            watchedItems: oldWatched,
+            nextEpisodeResolver: (k, s, e) => k == "tt8080" ? meta.TryResolveNextAiredEpisode(s, e) : default);
+
+        // Deve oferecer S01E02 no Continue Assistindo (paridade Nuvio Android applyRewatchRunPositions)!
+        Assert.Single(cw);
+        Assert.True(cw[0].IsNextUp);
+        Assert.Equal(1, cw[0].Season);
+        Assert.Equal(2, cw[0].Episode);
+        Assert.Equal("tt8080:1:2", cw[0].VideoId);
+
+        // E ExtractCompletedSeriesSeeds também deve semear a partir do S01E01 reassistido
+        var seeds = WatchProgressEntry.ExtractCompletedSeriesSeeds(new[] { rewatchedEp1Progress }, oldWatched);
+        Assert.Single(seeds);
+        Assert.Equal(1, seeds[0].Season);
+        Assert.Equal(1, seeds[0].Episode);
+        Assert.Equal(999_000, seeds[0].LastWatchedMs);
+
+        // Quando reassistir até o último episódio (S01E12) novamente, não inventa E13!
+        var rewatchedFinale = rewatchedEp1Progress with
+        {
+            ProgressKey = "tt8080_s1e12",
+            VideoId = "tt8080:1:12",
+            Episode = 12,
+            LastWatchedMs = 1_500_000,
+            NextUpVerifiedEpisode = 12,
+            HasNextAiredEpisode = false,
+            NextAiredSeason = null,
+            NextAiredEpisode = null,
+            NextAiredVideoId = null
+        };
+        oldWatched[11] = oldWatched[11] with { WatchedAtMs = 1_500_000 };
+        var cwAfterFinale = WatchProgressEntry.DeduplicateForContinueWatching(
+            new[] { rewatchedEp1Progress, rewatchedFinale },
+            watchedItems: oldWatched,
+            nextEpisodeResolver: (k, s, e) => k == "tt8080" ? meta.TryResolveNextAiredEpisode(s, e) : default);
+        Assert.Empty(cwAfterFinale);
+    }
 }
