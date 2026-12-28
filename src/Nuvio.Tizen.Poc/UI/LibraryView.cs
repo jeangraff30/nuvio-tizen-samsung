@@ -16,18 +16,26 @@ public sealed class LibraryView : View
 {
     private const int Columns = 6;
     private const float CardW = 262f;
-    private const float CardH = 390f;
+    private const float CardH = 393f;
     private const float CardGap = 28f;
     // 6 * 262 + 5 * 28 = 1712 -> (1920 - 1712) / 2 = 104px simétricos nas duas laterais!
     private const float PaddingLeft = 104f;
 
+    private static readonly Color FilterActiveGlassBg = new(1f, 1f, 1f, 0.20f);
+    private static readonly Color FilterInactiveText = new(1f, 1f, 1f, 0.88f);
+    private static readonly Color FilterFocusedText = NuvioThemeTokens.FromHex("#111113");
+
     private readonly PosterImageCache _imageCache;
     private readonly NuvioFocusableCard _filterAllBtn;
+    private readonly View _filterAllBlurBg;
     private readonly TextLabel _filterAllLbl;
     private readonly NuvioFocusableCard _filterMoviesBtn;
+    private readonly View _filterMoviesBlurBg;
     private readonly TextLabel _filterMoviesLbl;
     private readonly NuvioFocusableCard _filterSeriesBtn;
+    private readonly View _filterSeriesBlurBg;
     private readonly TextLabel _filterSeriesLbl;
+    private readonly HashSet<string> _filterBlurApplied = new(StringComparer.OrdinalIgnoreCase);
     private readonly View _mdbListsRow;
     private readonly List<(NuvioFocusableCard Btn, TextLabel Lbl, string Key)> _mdbListPills = new();
     private readonly TextLabel _statusLabel;
@@ -58,23 +66,23 @@ public sealed class LibraryView : View
         BackgroundColor = NuvioThemeTokens.SlateBackground;
         ClippingMode = ClippingModeType.ClipToBoundingBox;
 
-        // Filtros em pílulas alinhados abaixo do pill flutuante "< Biblioteca" (sem repetir o título "Biblioteca")
+        // Filtros em pílulas estilo Temporadas do DetailView (Apple TV Liquid Glass)
         var filterRow = new View
         {
-            Position = new Position(PaddingLeft, 102),
-            Size = new Size(920, 52),
+            Position = new Position(PaddingLeft, 98),
+            Size = new Size(960, 62),
             Layout = new LinearLayout
             {
                 LinearOrientation = LinearLayout.Orientation.Horizontal,
-                CellPadding = new Size2D(16, 0),
+                CellPadding = new Size2D(18, 0),
                 VerticalAlignment = VerticalAlignment.Center
             }
         };
         Add(filterRow);
 
-        (_filterAllBtn, _filterAllLbl) = CreateFilterPill("Todos", "all");
-        (_filterMoviesBtn, _filterMoviesLbl) = CreateFilterPill("Filmes", "movie");
-        (_filterSeriesBtn, _filterSeriesLbl) = CreateFilterPill("Séries", "series");
+        (_filterAllBtn, _filterAllBlurBg, _filterAllLbl) = CreateFilterPill("Todos", "all");
+        (_filterMoviesBtn, _filterMoviesBlurBg, _filterMoviesLbl) = CreateFilterPill("Filmes", "movie");
+        (_filterSeriesBtn, _filterSeriesBlurBg, _filterSeriesLbl) = CreateFilterPill("Séries", "series");
         filterRow.Add(_filterAllBtn);
         filterRow.Add(_filterMoviesBtn);
         filterRow.Add(_filterSeriesBtn);
@@ -87,7 +95,7 @@ public sealed class LibraryView : View
 
         _mdbListsRow = new View
         {
-            Position = new Position(PaddingLeft, 162),
+            Position = new Position(PaddingLeft, 168),
             Size = new Size(1712, 46),
             BackgroundColor = Color.Transparent,
             ClippingMode = ClippingModeType.ClipToBoundingBox,
@@ -337,12 +345,13 @@ public sealed class LibraryView : View
             {
                 int col = idx - start;
                 var item = filtered[idx];
-                var (card, img) = CreateHomeStyleCard(item, rowIndex, col);
+                var posterUrl = ResolvePosterUrl(item);
+                var (card, img) = CreateHomeStyleCard(item, posterUrl, rowIndex, col);
                 card.Position = new Position(PaddingLeft + col * (CardW + CardGap), 22f);
                 if (col == 0) card.KeyEvent += OnLeftEdgeOpenSidebar;
                 rowPanel.Add(card);
                 rowCards.Add(card);
-                rowTargets.Add((img, item.Poster));
+                rowTargets.Add((img, posterUrl));
             }
 
             for (int c = 0; c < rowCards.Count; c++)
@@ -410,15 +419,49 @@ public sealed class LibraryView : View
         HydrateAroundRow(hydrateRow);
     }
 
-    private (NuvioFocusableCard Card, ImageView Img) CreateHomeStyleCard(LibraryItem item, int rowIndex, int colIndex)
+    private static string? ResolvePosterUrl(LibraryItem item)
+    {
+        if (!string.IsNullOrWhiteSpace(item.Poster))
+        {
+            var trimmed = item.Poster.Trim();
+            if (trimmed.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+                trimmed.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+            {
+                return trimmed;
+            }
+            if (trimmed.StartsWith("//", StringComparison.Ordinal))
+            {
+                return "https:" + trimmed;
+            }
+            if (trimmed.StartsWith("/", StringComparison.Ordinal))
+            {
+                return "https://image.tmdb.org/t/p/w500" + trimmed;
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(item.Id) &&
+            item.Id.StartsWith("tt", StringComparison.OrdinalIgnoreCase))
+        {
+            return $"https://images.metahub.space/poster/medium/{item.Id}/img";
+        }
+
+        return null;
+    }
+
+    private (NuvioFocusableCard Card, ImageView Img) CreateHomeStyleCard(LibraryItem item, string? posterUrl, int rowIndex, int colIndex)
     {
         var catalog = item.ToCatalogItem();
+        if (string.IsNullOrWhiteSpace(catalog.Poster) && !string.IsNullOrWhiteSpace(posterUrl))
+        {
+            catalog.Poster = posterUrl;
+        }
 
+        var cardBacking = NuvioThemeTokens.FromHex("#141418");
         var card = new NuvioFocusableCard(
             width: CardW,
             height: CardH,
-            normalBackground: NuvioThemeTokens.Surface,
-            focusedBackground: NuvioThemeTokens.Surface,
+            normalBackground: cardBacking,
+            focusedBackground: cardBacking,
             focusRingColor: Color.Transparent,
             cornerRadius: NuvioUiComponents.CardCornerRadius,
             focusedScale: 1.08f,
@@ -426,28 +469,30 @@ public sealed class LibraryView : View
             enableDepthShadow: true);
         NuvioUiComponents.ApplyRoundedCorners(card, NuvioUiComponents.CardCornerRadius);
 
+        // Recua 1.5px na base como na Home para o bottomScrim cobrir 100% da curva inferior
         var img = new ImageView
         {
             Position = new Position(0, 0),
-            Size = new Size(CardW, CardH),
-            FittingMode = FittingModeType.ScaleToFill
+            Size = new Size(CardW, CardH - 1.5f),
+            FittingMode = FittingModeType.ScaleToFill,
+            Opacity = 0f
         };
         NuvioUiComponents.ApplyRoundedCorners(img, NuvioUiComponents.CardCornerRadius);
         card.Add(img);
 
         var bottomScrim = PlayerVisualHelper.CreateVerticalGradient(
-            0f, 250f, CardW, 140f,
+            0f, 253f, CardW, 140f,
             NuvioThemeTokens.BottomRadius(NuvioUiComponents.CardCornerRadius),
             (0.0f, Color.Transparent),
-            (0.60f, NuvioThemeTokens.FromHex("#000000", 0.68f)),
-            (1.0f, NuvioThemeTokens.FromHex("#000000", 0.92f)));
+            (0.52f, NuvioThemeTokens.FromHex("#1A1D24", 0.28f)),
+            (1.0f, NuvioThemeTokens.FromHex("#14171E", 0.62f)));
         card.Add(bottomScrim);
 
-        if (string.IsNullOrWhiteSpace(item.Poster))
+        if (string.IsNullOrWhiteSpace(posterUrl))
         {
             var titleLbl = new TextLabel
             {
-                Position = new Position(16, 304),
+                Position = new Position(16, 308),
                 Size = new Size(CardW - 32f, 36),
                 Text = item.Name.ToUpperInvariant(),
                 FontFamily = NuvioThemeTokens.PrimaryFontFamily,
@@ -464,27 +509,31 @@ public sealed class LibraryView : View
 
         var catText = item.Type.Equals("series", StringComparison.OrdinalIgnoreCase) ? "Série" : "Filme";
         if (!string.IsNullOrWhiteSpace(item.ReleaseInfo)) catText = $"{catText} · {item.ReleaseInfo}";
+        var unfocusedCatColor = new Color(0.92f, 0.94f, 0.97f, 0.84f);
         var catLbl = new TextLabel
         {
-            Position = new Position(14, CardH - 36f),
-            Size = new Size(CardW - 28f, 24),
+            Position = new Position(14, 348),
+            Size = new Size(CardW - 28f, 32),
             Text = catText,
             FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-            PixelSize = 16f,
-            TextColor = new Color(1f, 1f, 1f, 0.85f),
+            PixelSize = 22f,
+            TextColor = unfocusedCatColor,
+            TextShadow = new TextShadow(new Color(0f, 0f, 0f, 0.34f), new Vector2(0f, 1.5f), 5f),
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center,
             Ellipsis = true
         };
-        NuvioUiComponents.ApplyFontWeight(catLbl, "semibold");
+        NuvioUiComponents.ApplyFontWeight(catLbl, "extraBold");
         card.Add(catLbl);
 
         card.FocusGained += (_, _) =>
         {
             _lastFocusedRow = rowIndex;
             _lastFocusedCol = colIndex;
+            catLbl.TextColor = Color.White;
             HydrateAroundRow(rowIndex);
         };
+        card.FocusLost += (_, _) => catLbl.TextColor = unfocusedCatColor;
         card.Activated += (_, _) => ItemActivated?.Invoke(catalog);
         card.LongPressed += (_, _) => ItemLongPressed?.Invoke(catalog);
         return (card, img);
@@ -499,43 +548,69 @@ public sealed class LibraryView : View
             {
                 if (!string.IsNullOrWhiteSpace(url))
                 {
-                    _imageCache.LoadInto(img, url, isBackdrop: false, desiredWidth: (int)CardW, desiredHeight: (int)CardH);
+                    _imageCache.LoadInto(img, url, isBackdrop: false, desiredWidth: (int)CardW, desiredHeight: (int)CardH, fadeInOnLoad: true);
                 }
             }
         }
     }
 
-    private (NuvioFocusableCard Btn, TextLabel Lbl) CreateFilterPill(string label, string key)
+    private (NuvioFocusableCard Btn, View BlurBg, TextLabel Lbl) CreateFilterPill(string label, string key)
     {
+        const float pillW = 162f;
+        const float pillH = 54f;
+        const float pillRadius = 27f;
+
         var btn = new NuvioFocusableCard(
-            width: 152f, height: 48f,
-            normalBackground: new Color(1f, 1f, 1f, 0.14f),
+            width: pillW,
+            height: pillH,
+            normalBackground: Color.Transparent,
             focusedBackground: Color.White,
             focusRingColor: Color.Transparent,
-            cornerRadius: 24f, focusedScale: 1.07f, borderless: true);
+            cornerRadius: pillRadius,
+            focusedScale: 1.05f,
+            borderless: true,
+            animateBackgroundFill: true,
+            focusAnimDurationMs: 170);
+
+        var blurBg = new View
+        {
+            Position = new Position(0, 0),
+            Size = new Size(pillW, pillH),
+            BackgroundColor = FilterActiveGlassBg,
+            CornerRadius = NuvioThemeTokens.UniformRadius(pillRadius),
+            CornerRadiusPolicy = VisualTransformPolicyType.Absolute
+        };
+        blurBg.Hide();
+        btn.Add(blurBg);
+
         var lbl = new TextLabel
         {
-            Size = new Size(152, 48),
+            Size = new Size(pillW, pillH),
             Text = label,
             FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-            PixelSize = 20f,
-            TextColor = Color.White,
+            PixelSize = 25f,
+            TextColor = FilterInactiveText,
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center
         };
-        NuvioUiComponents.ApplyFontWeight(lbl, "semibold");
+        NuvioUiComponents.ApplyFontWeight(lbl, "bold");
         btn.Add(lbl);
-        btn.FocusGained += (_, _) => lbl.TextColor = NuvioThemeTokens.FromHex("#1C1C1E");
+
+        btn.FocusGained += (_, _) =>
+        {
+            blurBg.Hide();
+            lbl.TextColor = FilterFocusedText;
+        };
         btn.FocusLost += (_, _) => UpdateFilterColors();
         btn.Activated += (_, _) => SelectFilter(key);
-        return (btn, lbl);
+        return (btn, blurBg, lbl);
     }
 
     private void UpdateFilterColors()
     {
-        ApplyPillState(_filterAllBtn, _filterAllLbl, _filter == "all");
-        ApplyPillState(_filterMoviesBtn, _filterMoviesLbl, _filter == "movie");
-        ApplyPillState(_filterSeriesBtn, _filterSeriesLbl, _filter == "series");
+        ApplyPillState("all", _filterAllBtn, _filterAllBlurBg, _filterAllLbl, _filter == "all");
+        ApplyPillState("movie", _filterMoviesBtn, _filterMoviesBlurBg, _filterMoviesLbl, _filter == "movie");
+        ApplyPillState("series", _filterSeriesBtn, _filterSeriesBlurBg, _filterSeriesLbl, _filter == "series");
     }
 
     private bool OnLeftEdgeOpenSidebar(object source, KeyEventArgs e)
@@ -549,12 +624,27 @@ public sealed class LibraryView : View
         return false;
     }
 
-    private static void ApplyPillState(NuvioFocusableCard btn, TextLabel lbl, bool active)
+    private void ApplyPillState(string key, NuvioFocusableCard btn, View blurBg, TextLabel lbl, bool active)
     {
         bool focused = ReferenceEquals(FocusManager.Instance.GetCurrentFocusView(), btn);
-        btn.BackgroundColor = focused
-            ? Color.White
-            : (active ? new Color(1f, 1f, 1f, 0.28f) : new Color(1f, 1f, 1f, 0.14f));
-        lbl.TextColor = focused ? NuvioThemeTokens.FromHex("#1C1C1E") : Color.White;
+        if (focused)
+        {
+            blurBg.Hide();
+            lbl.TextColor = FilterFocusedText;
+        }
+        else if (active)
+        {
+            if (_filterBlurApplied.Add(key))
+            {
+                UiAnimationHelper.TryApplyBackgroundBlur(blurBg, 22f);
+            }
+            blurBg.Show();
+            lbl.TextColor = Color.White;
+        }
+        else
+        {
+            blurBg.Hide();
+            lbl.TextColor = FilterInactiveText;
+        }
     }
 }

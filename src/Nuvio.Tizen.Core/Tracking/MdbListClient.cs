@@ -565,7 +565,7 @@ public sealed class MdbListClient
 
         var watchedTask = GetAuthedAsync(session, "/sync/watched?append_to_response=poster&limit=1000", ct);
         var playbackTask = GetAuthedAsync(session, "/sync/playback", ct);
-        var watchlistTask = GetAuthedAsync(session, "/watchlist/items?limit=1000&unified=true", ct);
+        var watchlistTask = GetAuthedAsync(session, "/watchlist/items?limit=1000&unified=true&append_to_response=poster", ct);
 
         await Task.WhenAll(watchedTask, playbackTask, watchlistTask).ConfigureAwait(false);
 
@@ -689,7 +689,7 @@ public sealed class MdbListClient
                                 ContentType = "movie",
                                 VideoId = id,
                                 Name = Str(movieObj, "title"),
-                                Poster = StrNullable(movieObj, "poster"),
+                                Poster = NormalizePosterUrl(StrNullable(movieObj, "poster"), id),
                                 PositionMs = posMs,
                                 DurationMs = durMs,
                                 LastWatchedMs = ts,
@@ -714,7 +714,7 @@ public sealed class MdbListClient
                                 VideoId = $"{showId}:{sNum}:{eNum}",
                                 Name = showObj is not null ? Str(showObj, "title") : string.Empty,
                                 EpisodeTitle = Str(epObj, "title"),
-                                Poster = showObj is not null ? StrNullable(showObj, "poster") : null,
+                                Poster = NormalizePosterUrl(showObj is not null ? StrNullable(showObj, "poster") : null, showId),
                                 Season = sNum,
                                 Episode = eNum,
                                 PositionMs = posMs,
@@ -769,7 +769,7 @@ public sealed class MdbListClient
                         Id = id,
                         Type = isSeries ? "series" : "movie",
                         Name = Str(mediaObj, "title"),
-                        Poster = StrNullable(mediaObj, "poster"),
+                        Poster = NormalizePosterUrl(StrNullable(mediaObj, "poster"), id),
                         AddedAtMs = ParseIsoMs(Str(entry, "listed_at") is { Length: > 0 } la ? la : Str(entry, "added_at"))
                     });
                 }
@@ -1025,13 +1025,42 @@ public sealed class MdbListClient
                     Id = id,
                     Type = isSeries ? "series" : "movie",
                     Name = Str(mediaObj, "title"),
-                    Poster = StrNullable(mediaObj, "poster"),
+                    Poster = NormalizePosterUrl(StrNullable(mediaObj, "poster"), id),
                     AddedAtMs = ParseIsoMs(Str(entry, "listed_at") is { Length: > 0 } la ? la : Str(entry, "added_at"))
                 });
             }
         }
         catch { }
         return list;
+    }
+
+    private static string? NormalizePosterUrl(string? rawPoster, string? contentId)
+    {
+        if (!string.IsNullOrWhiteSpace(rawPoster))
+        {
+            var trimmed = rawPoster.Trim();
+            if (trimmed.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+                trimmed.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+            {
+                return trimmed;
+            }
+            if (trimmed.StartsWith("//", StringComparison.Ordinal))
+            {
+                return "https:" + trimmed;
+            }
+            if (trimmed.StartsWith("/", StringComparison.Ordinal))
+            {
+                return "https://image.tmdb.org/t/p/w500" + trimmed;
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(contentId) &&
+            contentId.StartsWith("tt", StringComparison.OrdinalIgnoreCase))
+        {
+            return $"https://images.metahub.space/poster/medium/{contentId}/img";
+        }
+
+        return null;
     }
 
     public async Task<bool> SetWatchedAsync(
