@@ -98,6 +98,7 @@ public sealed class DetailView : View
     public event Action<MetaDetail, EpisodeItem>? EpisodeFocused;
     public event Action<MetaDetail, int>? SeasonLongPressed;
     public event Action<MetaDetail, EpisodeItem>? EpisodeLongPressed;
+    public event Action<MetaDetail, EpisodeItem?>? PlayLongPressed;
     public event Action<MetaDetail, TrailerVideoItem>? TrailerPlayRequested;
     public event Action<MetaDetail>? ToggleLibraryRequested;
     public event Action<MetaDetail, EpisodeItem?>? ToggleWatchedRequested;
@@ -1218,6 +1219,11 @@ public sealed class DetailView : View
             var targetEp = isSeries ? (PickFeaturedEpisode(meta) ?? featuredEp) : null;
             if (isSeries && targetEp is not null) PlayEpisodeRequested?.Invoke(meta, targetEp);
             else PlayMovieRequested?.Invoke(meta);
+        };
+        playBtn.LongPressed += (_, _) =>
+        {
+            var targetEp = isSeries ? (PickFeaturedEpisode(meta) ?? featuredEp) : null;
+            PlayLongPressed?.Invoke(meta, targetEp);
         };
         section.Add(playBtn);
         heroBtns.Add(playBtn);

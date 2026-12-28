@@ -1064,6 +1064,55 @@ public sealed partial class PocMainShell
         _actionMenu.Open($"TEMPORADA {season} · {seasonEps.Count} EPISÓDIOS", meta.Name, actions);
     }
 
+    private void OpenPlayButtonActionMenu(MetaDetail meta, EpisodeItem? ep)
+    {
+        if (ep is not null)
+        {
+            OpenEpisodeActionMenu(meta, ep);
+            return;
+        }
+
+        var contentId = !string.IsNullOrWhiteSpace(meta.ImdbId) ? meta.ImdbId! : meta.Id;
+        var progKey = WatchProgressEntry.BuildProgressKey(contentId, null, null);
+        var altProgKey = WatchProgressEntry.BuildProgressKey(meta.Id, null, null);
+        var existingProg = _store.Current.WatchProgress.FirstOrDefault(w =>
+            string.Equals(w.ProgressKey, progKey, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(w.ProgressKey, altProgKey, StringComparison.OrdinalIgnoreCase));
+
+        bool isWatched = IsContentWatched(contentId) || IsContentWatched(meta.Id) || (existingProg?.IsCompleted == true);
+        bool inLibrary = _store.Current.LibraryItems.Any(i =>
+            i.Id.Equals(contentId, StringComparison.OrdinalIgnoreCase) ||
+            i.Id.Equals(meta.Id, StringComparison.OrdinalIgnoreCase));
+
+        var actions = new List<NuvioActionMenuOverlay.MenuAction>
+        {
+            new("Reproduzir", "ic_nuvio_play.svg", () => _ = OpenStreamPickerAsync(meta, null, forceManualPicker: false)),
+            new("Escolher fonte", "ic_player_source.svg", () => _ = OpenStreamPickerAsync(meta, null, forceManualPicker: true)),
+            new(isWatched ? "Marcar como não assistido" : "Marcar como assistido", "ic_nuvio_check.svg", () => _ = ToggleWatchedAsync(meta, null)),
+            new(inLibrary ? "Remover da Biblioteca" : "Adicionar à Biblioteca", inLibrary ? "ic_nuvio_check.svg" : "ic_nuvio_plus.svg", () => _ = ToggleLibraryForMetaAsync(meta))
+        };
+
+        if (existingProg is { IsCompleted: false })
+        {
+            var keyToRemove = existingProg.ProgressKey;
+            actions.Add(new NuvioActionMenuOverlay.MenuAction(
+                "Remover de Continue Assistindo",
+                "ic_player_close.svg",
+                () => _ = RemoveContinueWatchingAsync(keyToRemove),
+                IsDestructive: true));
+        }
+
+        actions.Add(new NuvioActionMenuOverlay.MenuAction(
+            "Fechar",
+            "ic_player_close.svg",
+            () => { }));
+
+        var subtitle = !string.IsNullOrWhiteSpace(meta.ReleaseInfo)
+            ? $"Filme · {meta.ReleaseInfo}"
+            : "Filme";
+        _actionMenu.Open(meta.Name, subtitle, actions);
+    }
+
     private void OpenEpisodeActionMenu(MetaDetail meta, EpisodeItem ep)
     {
         var contentId = !string.IsNullOrWhiteSpace(meta.ImdbId) ? meta.ImdbId! : meta.Id;

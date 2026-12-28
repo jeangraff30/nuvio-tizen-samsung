@@ -185,6 +185,7 @@ public sealed class HomeCatalogView : View
     private string _activeFilter = "all";
     private string _lastHeroUrl = string.Empty;
     private string _lastDataSignature = string.Empty;
+    private string _lastCatalogRowsSignature = string.Empty;
     private View? _topPillTarget;
     private HeroScrollStage _heroStage = HeroScrollStage.Expanded;
     private bool _heroCollapsed;
@@ -641,6 +642,7 @@ public sealed class HomeCatalogView : View
         if (IsInlineTrailerActiveOrLoading) InlineTrailerCancelRequested?.Invoke(false);
         _activeFilter = filter;
         _lastDataSignature = string.Empty;
+        _lastCatalogRowsSignature = string.Empty;
         ResetScrollToTop();
         RebuildVisibleRows();
     }
@@ -714,7 +716,30 @@ public sealed class HomeCatalogView : View
             UpdateHeroLibraryIcon();
             return;
         }
+
+        // Fast path ao voltar do player ou marcar assistido: se os catálogos não mudaram e a fileira 0 já é
+        // Continue Assistindo, atualiza SOMENTE a fileira 0 in-place (sem destruir Hero nem os demais catálogos!).
+        var catalogRowsSig = BuildCatalogRowsSignature(rows);
+        if (string.Equals(catalogRowsSig, _lastCatalogRowsSignature, StringComparison.Ordinal) &&
+            _rowBindings.Count > 0 &&
+            string.Equals(_rowBindings[0].Key, "continue_watching", StringComparison.Ordinal))
+        {
+            var filteredCw = WatchProgressEntry.DeduplicateForContinueWatching(
+                _continueWatching,
+                w => MatchesFilter(w.ContentType),
+                maxCount: 20,
+                watchedItems: _watchedItems);
+            if (filteredCw.Count > 0)
+            {
+                _lastDataSignature = sig;
+                UpdateHeroLibraryIcon();
+                UpdateContinueWatchingRowInPlace(filteredCw);
+                return;
+            }
+        }
+
         _lastDataSignature = sig;
+        _lastCatalogRowsSignature = catalogRowsSig;
         RebuildVisibleRows();
     }
 
@@ -1003,6 +1028,7 @@ public sealed class HomeCatalogView : View
         combined.AddRange(uniqueNew);
         _allCatalogRows = combined;
         _lastDataSignature = BuildDataSignature(_allCatalogRows, _continueWatching, _watchedContentIds);
+        _lastCatalogRowsSignature = BuildCatalogRowsSignature(_allCatalogRows);
 
         int firstAddedRowIdx = -1;
         foreach (var row in uniqueNew)
@@ -1251,6 +1277,74 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
 
         _rowsList.AddEntry(container, containerH, focusChildren.ToArray());
         _rowBindings.Add(new RowBinding("continue_watching", null, scrollRow, targets, HydratedStartCard: -1, HydratedEndCard: -1, LoadMoreSent: true, IsRankedTop10: false, FocusScale: focusScale));
+    }
+
+    private void UpdateContinueWatchingRowInPlace(List<WatchProgressEntry> items)
+    {
+        if (_rowBindings.Count == 0 || !string.Equals(_rowBindings[0].Key, "continue_watching", StringComparison.Ordinal)) return;
+        var oldBinding = _rowBindings[0];
+        var scrollRow = oldBinding.ScrollRow;
+
+        foreach (var (oldImg, _, _, _, _) in oldBinding.ImageTargets)
+        {
+            _thematicCardByPosterImg.Remove(oldImg);
+            _imageCache.ReleaseFrom(oldImg, resetOpacityToZero: true);
+        }
+
+        bool wasFocusedOnCw = !_lastFocusWasHero && _lastFocusedRowIdx == 0;
+        int prevCol = Math.Max(0, _lastFocusedColIdx);
+
+        scrollRow.ClearItems();
+        var targets = new List<(ImageView, string?, bool, int, int)>();
+        var focusChildren = new List<View>();
+        int count = Math.Min(20, items.Count);
+        for (int i = 0; i < count; i++)
+        {
+            var tileCard = BuildContinueWatchingTile(items[i], i == 0, rowIdx: 0, colIdx: i, targets);
+            scrollRow.AddItem(tileCard);
+            focusChildren.Add(tileCard);
+        }
+
+        _rowsList.ObserveEntryFocusChildren(0, focusChildren);
+        _rowBindings[0] = oldBinding with
+        {
+            ImageTargets = targets,
+            HydratedStartCard = -1,
+            HydratedEndCard = -1
+        };
+
+        var firstRowItem = scrollRow.FirstItem;
+        _heroPlayBtn.DownFocusableView = firstRowItem;
+        _heroLibBtn.DownFocusableView = firstRowItem;
+        _heroInfoBtn.DownFocusableView = firstRowItem;
+        _heroTrailerBtn.DownFocusableView = firstRowItem;
+        _heroNextBtn.DownFocusableView = firstRowItem;
+
+        var row1First = _rowBindings.Count > 1 ? _rowBindings[1].ScrollRow.FirstItem : null;
+        scrollRow.BindVerticalNeighbors(_heroPlayBtn, row1First);
+        if (_rowBindings.Count > 1)
+        {
+            var row2First = _rowBindings.Count > 2 ? _rowBindings[2].ScrollRow.FirstItem : null;
+            _rowBindings[1].ScrollRow.BindVerticalNeighbors(firstRowItem, row2First);
+        }
+
+        if (wasFocusedOnCw && scrollRow.Items.Count > 0)
+        {
+            int targetCol = Math.Clamp(prevCol, 0, scrollRow.Items.Count - 1);
+            _lastFocusedColIdx = targetCol;
+            _lastFocusedView = scrollRow.Items[targetCol];
+            scrollRow.ScrollToIndex(targetCol, animate: false);
+            if (Visibility)
+            {
+                var cur = FocusManager.Instance.GetCurrentFocusView();
+                if (cur is null || cur.GetParent() is null)
+                {
+                    FocusManager.Instance.SetCurrentFocusView(_lastFocusedView);
+                }
+            }
+        }
+
+        SyncRowVisibleImages(0);
     }
 
     private NuvioFocusableCard BuildContinueWatchingTile(
@@ -3125,6 +3219,9 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
             }
         }
     }
+
+    private string BuildCatalogRowsSignature(IReadOnlyList<CatalogRowData> rows) =>
+        $"{_activeFilter}#{string.Join("|", rows.Select(r => $"{r.Key}:{r.Items.Count}:{(r.IsLandscapeRow ? 1 : 0)}"))}";
 
     private string BuildDataSignature(
         IReadOnlyList<CatalogRowData> rows,

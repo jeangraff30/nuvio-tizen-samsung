@@ -267,6 +267,16 @@ public sealed class NuvioVerticalList : View
         }
     }
 
+    public void ObserveEntryFocusChildren(int entryIndex, IEnumerable<View> children)
+    {
+        if (entryIndex < 0 || entryIndex >= _entries.Count) return;
+        int idx = entryIndex;
+        foreach (var target in children)
+        {
+            target.FocusGained += (_, _) => ScrollToIndex(idx);
+        }
+    }
+
     public void ScrollToIndex(int index, float? topPadding = null, bool animate = true)
     {
         if (index < 0 || index >= _entries.Count) return;

@@ -519,6 +519,7 @@ public sealed partial class PocMainShell : IDisposable
         _detailView.CastMemberActivated += member => _ = OpenPersonDetailAsync(member);
         _detailView.SeasonLongPressed += OpenSeasonActionMenu;
         _detailView.EpisodeLongPressed += OpenEpisodeActionMenu;
+        _detailView.PlayLongPressed += OpenPlayButtonActionMenu;
         _detailView.TrailerPlayRequested += (meta, tr) => _ = PlayTrailerAsync(meta, tr);
 
         _personDetailView = new PersonDetailView(_imageCache);
