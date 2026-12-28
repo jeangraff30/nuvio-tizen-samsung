@@ -259,6 +259,7 @@ public sealed class TizenPlayerController : IDisposable
 
     public bool IsSeekInFlight => _isSeekInFlight;
     public bool IsRemotePartySeekInFlight => _isRemotePartySeekInFlight;
+    public bool IsInitialLoading => _isInPlaybackMode && !_hasVideoStarted;
     public bool IsBufferingOnly => _hasVideoStarted && _bufferingPercent > 0 && _bufferingPercent < 100;
     public bool IsSeekingOrBuffering => _isSeekInFlight || IsBufferingOnly;
 

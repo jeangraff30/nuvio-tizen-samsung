@@ -5,6 +5,7 @@ using Nuvio.Tizen.Core.Localization;
 using Nuvio.Tizen.Core.Diagnostics;
 using Nuvio.Tizen.Core.Metadata;
 using Nuvio.Tizen.Core.Models;
+using Nuvio.Tizen.Core.Party;
 using Nuvio.Tizen.Core.Proxy;
 using Nuvio.Tizen.Core.Storage;
 using Nuvio.Tizen.Poc.Player;
@@ -262,8 +263,22 @@ public sealed partial class PocMainShell
     {
         DismissSplashIfVisible();
         var s = _store.Current.Settings;
+        long effectiveResumeMs = request.ResumePositionMs;
+        if (!request.IsTrailer &&
+            effectiveResumeMs <= 0 &&
+            !string.IsNullOrWhiteSpace(request.ContentId) &&
+            !string.IsNullOrWhiteSpace(request.ContentType))
+        {
+            var mediaKey = PartyCodeHelper.BuildMediaKey(request.ContentType, request.ContentId, request.Season, request.Episode);
+            if (ResolvePartyResumePositionMs(mediaKey) is { } partyResumeMs && partyResumeMs > 0)
+            {
+                effectiveResumeMs = partyResumeMs;
+            }
+        }
+
         var enrichedReq = request with
         {
+            ResumePositionMs = effectiveResumeMs,
             UseProxy = request.UseProxy || s.ForceLocalProxy,
             PreferredAudioLanguage = string.IsNullOrWhiteSpace(request.PreferredAudioLanguage) ? s.PreferredAudioLanguage : request.PreferredAudioLanguage,
             PreferredSubtitleLanguage = string.IsNullOrWhiteSpace(request.PreferredSubtitleLanguage) ? s.PreferredSubtitleLanguage : request.PreferredSubtitleLanguage,

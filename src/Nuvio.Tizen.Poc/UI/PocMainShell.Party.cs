@@ -62,7 +62,7 @@ public sealed partial class PocMainShell
         _partyManager.StateChanged += OnPartyStateChanged;
         _partyManager.EventReceived += OnPartyEventReceived;
         _partyManager.NoticeReceived += OnPartyNoticeReceived;
-        _partyManager.AvailabilityChanged += _ => RefreshWatchPartyUi();
+        _partyManager.AvailabilityChanged += _ => UiThreadDispatcher.Post(RefreshWatchPartyUi);
 
         // Wire full-screen WatchPartyView
         _watchPartyView.PreviewRequested += (code, ct) => _partyManager.PreviewAsync(code, ct);
@@ -461,6 +461,9 @@ public sealed partial class PocMainShell
     {
         bool wasBehind = false;
         PartyStream? lastShared = null;
+        StreamPlaybackRequest? cachedReq = null;
+        PartyMedia? cachedMedia = null;
+        PartyStream? cachedStream = null;
 
         try
         {
@@ -473,12 +476,22 @@ public sealed partial class PocMainShell
 
                 if (!_player.IsInPlaybackMode)
                 {
+                    cachedReq = null;
+                    cachedMedia = null;
+                    cachedStream = null;
                     manager.SetLocalStatus(PartyMemberStatus.Browsing, null);
                     ClearPartyRateNudge();
                     continue;
                 }
 
-                var media = BuildCurrentPlayerPartyMedia();
+                var currentReq = _activePlaybackRequest;
+                if (!ReferenceEquals(currentReq, cachedReq))
+                {
+                    cachedReq = currentReq;
+                    cachedMedia = BuildCurrentPlayerPartyMedia();
+                    cachedStream = cachedMedia is not null ? BuildCurrentPlayerPartyStream(cachedMedia.Key) : null;
+                }
+                var media = cachedMedia;
                 if (media is null) continue;
                 var key = media.Key;
 
@@ -496,7 +509,7 @@ public sealed partial class PocMainShell
                 }
 
                 // Stream sharing sync (host only)
-                var currentShared = party.IsHost && party.Sharing ? BuildCurrentPlayerPartyStream(key) : null;
+                var currentShared = party.IsHost && party.Sharing ? cachedStream : null;
                 if (!Equals(currentShared, lastShared))
                 {
                     lastShared = currentShared;
@@ -508,7 +521,8 @@ public sealed partial class PocMainShell
 
                 long posMs = Math.Max(0L, _player.LastPositionMs);
                 long durMs = Math.Max(0L, _player.DurationMs);
-                bool loading = _player.IsSeekingOrBuffering;
+                bool initialLoading = _player.IsInitialLoading;
+                bool loading = initialLoading || _player.IsSeekingOrBuffering;
                 bool networkBuffering = _player.IsBufferingOnly;
                 var pb = manager.CurrentPlayback;
 
@@ -520,6 +534,11 @@ public sealed partial class PocMainShell
                 if (behindGap.HasValue)
                 {
                     status = PartyMemberStatus.Behind;
+                }
+                else if (initialLoading)
+                {
+                    _partyBufferingSinceTicks = 0;
+                    status = PartyMemberStatus.Loading;
                 }
                 else if (networkBuffering && !_player.IsRemotePartySeekInFlight)
                 {
@@ -811,7 +830,9 @@ public sealed partial class PocMainShell
             Logo = req.LogoUrl ?? _currentMeta?.Logo,
             Source = new PartySource
             {
-                Name = req.StreamName
+                Name = req.StreamName,
+                AddonId = req.StreamAddonName,
+                VideoSize = req.FileSizeBytes
             }
         };
     }
@@ -827,7 +848,8 @@ public sealed partial class PocMainShell
             Headers = req.Headers is not null ? new Dictionary<string, string>(req.Headers) : new Dictionary<string, string>(),
             Name = req.StreamName,
             Description = req.StreamDescription,
-            AddonName = req.StreamAddonName ?? string.Empty
+            AddonName = req.StreamAddonName ?? string.Empty,
+            VideoSize = req.FileSizeBytes
         };
     }
 

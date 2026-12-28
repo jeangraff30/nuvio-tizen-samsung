@@ -82,6 +82,7 @@ public sealed partial class PocMainShell
             CancelTvLoginPolling();
             _pendingTvLogin = null;
             _tvLoginStatus = $"Servidor atualizado: {nextConfig.BackendUrl}";
+            if (_partyManager is not null) _ = _partyManager.StopForSignOutAsync();
 
             _store.Update(s => s with
             {
@@ -401,6 +402,7 @@ public sealed partial class PocMainShell
         CancelTvLoginPolling();
         _pendingTvLogin = null;
         _tvLoginStatus = "Desconectado. Addons padrão restaurados.";
+        if (_partyManager is not null) _ = _partyManager.StopForSignOutAsync();
 
         _store.Update(s => s with
         {

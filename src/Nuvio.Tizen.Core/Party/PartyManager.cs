@@ -28,6 +28,7 @@ public sealed class PartyManager : IAsyncDisposable
     private readonly Func<(NuvioServerConfig Server, NuvioAuthSession? Session)> _authProvider;
     private readonly Func<PartyIdentity> _identityProvider;
     private readonly SemaphoreSlim _gate = new(1, 1);
+    private readonly object _stateLock = new();
     private readonly PartyClock _clock = new();
 
     private PartyUiState _state = new();
@@ -146,6 +147,20 @@ public sealed class PartyManager : IAsyncDisposable
         }
     }
 
+    public async Task StopForSignOutAsync()
+    {
+        await _gate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            if (_state.Party is null) return;
+            await StopSessionInternalAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
     public async Task EndAsync()
     {
         await _gate.WaitAsync().ConfigureAwait(false);
@@ -235,18 +250,28 @@ public sealed class PartyManager : IAsyncDisposable
 
     public void SetLocalStatus(PartyMemberStatus status, string? mediaKey, long? behindMs = null)
     {
-        var party = _state.Party;
-        if (party is null) return;
-        var next = new PartyPresence
+        ActiveParty? party;
+        PartyPresence next;
+        CancellationTokenSource cts;
+        lock (_stateLock)
         {
-            MemberId = party.MemberId,
-            StatusRaw = PartyPresence.SerializeStatus(status),
-            MediaKey = mediaKey,
-            BehindMs = behindMs
-        };
-        if (Equals(next, _localPresence)) return;
-        _localPresence = next;
-        if (status == PartyMemberStatus.Ready) _ignoredWaiting.Remove(party.MemberId);
+            party = _state.Party;
+            if (party is null) return;
+            next = new PartyPresence
+            {
+                MemberId = party.MemberId,
+                StatusRaw = PartyPresence.SerializeStatus(status),
+                MediaKey = mediaKey,
+                BehindMs = behindMs
+            };
+            if (Equals(next, _localPresence)) return;
+            _localPresence = next;
+            if (status == PartyMemberStatus.Ready) _ignoredWaiting.Remove(party.MemberId);
+            try { _presenceCts?.Cancel(); _presenceCts?.Dispose(); } catch { }
+            cts = new CancellationTokenSource();
+            _presenceCts = cts;
+        }
+
         UpdateParty(p =>
         {
             var dict = new Dictionary<string, PartyPresence>(p.Presence, StringComparer.Ordinal)
@@ -256,17 +281,15 @@ public sealed class PartyManager : IAsyncDisposable
             return p with { Presence = dict };
         });
 
-        try { _presenceCts?.Cancel(); _presenceCts?.Dispose(); } catch { }
-        var cts = new CancellationTokenSource();
-        _presenceCts = cts;
         _ = Task.Run(async () =>
         {
             try
             {
                 await Task.Delay(250, cts.Token).ConfigureAwait(false);
-                if (_channel is not null)
+                var ch = _channel;
+                if (ch is not null)
                 {
-                    await _channel.SendBroadcastAsync("status", EncodeObject(next), cts.Token).ConfigureAwait(false);
+                    await ch.SendBroadcastAsync("status", EncodeObject(next), cts.Token).ConfigureAwait(false);
                 }
             }
             catch { }
@@ -466,7 +489,10 @@ public sealed class PartyManager : IAsyncDisposable
                 var statusObj = Decode<PartyPresence>(payload);
                 if (statusObj is not null && !string.Equals(statusObj.MemberId, party.MemberId, StringComparison.Ordinal))
                 {
-                    if (statusObj.Status == PartyMemberStatus.Ready) _ignoredWaiting.Remove(statusObj.MemberId);
+                    if (statusObj.Status == PartyMemberStatus.Ready)
+                    {
+                        lock (_stateLock) { _ignoredWaiting.Remove(statusObj.MemberId); }
+                    }
                     UpdateParty(p =>
                     {
                         var dict = new Dictionary<string, PartyPresence>(p.Presence, StringComparer.Ordinal)
@@ -512,7 +538,7 @@ public sealed class PartyManager : IAsyncDisposable
                 var newMedia = Decode<PartyMedia>(mediaNode);
                 if (newMedia is null) return;
                 var pbNode = payload["playback"];
-                var newPb = pbNode is not null && pbNode is not JsonValue { } ? Decode<PartyPlayback>(pbNode) : null;
+                var newPb = pbNode is JsonObject ? Decode<PartyPlayback>(pbNode) : null;
                 ApplyMedia(newMedia, newPb);
                 break;
 
@@ -530,24 +556,35 @@ public sealed class PartyManager : IAsyncDisposable
         var party = _state.Party;
         if (party is null) return;
 
-        var dict = new Dictionary<string, PartyPresence>(party.Presence, StringComparer.Ordinal);
         bool anyLeft = false;
-        foreach (var key in leaves)
+        var readyIds = new List<string>();
+        UpdateParty(p =>
         {
-            if (string.Equals(key, party.MemberId, StringComparison.Ordinal) || joins.ContainsKey(key)) continue;
-            if (dict.Remove(key)) anyLeft = true;
-        }
+            var dict = new Dictionary<string, PartyPresence>(p.Presence, StringComparer.Ordinal);
+            foreach (var key in leaves)
+            {
+                if (string.Equals(key, p.MemberId, StringComparison.Ordinal) || joins.ContainsKey(key)) continue;
+                if (dict.Remove(key)) anyLeft = true;
+            }
 
-        foreach (var kv in joins)
+            foreach (var kv in joins)
+            {
+                if (string.Equals(kv.Key, p.MemberId, StringComparison.Ordinal) || dict.ContainsKey(kv.Key)) continue;
+                var decoded = Decode<PartyPresence>(kv.Value) ?? new PartyPresence { MemberId = kv.Key };
+                var normalized = decoded with { MemberId = kv.Key };
+                dict[kv.Key] = normalized;
+                if (normalized.Status == PartyMemberStatus.Ready) readyIds.Add(kv.Key);
+            }
+            return p with { Presence = dict };
+        });
+
+        if (readyIds.Count > 0)
         {
-            if (string.Equals(kv.Key, party.MemberId, StringComparison.Ordinal) || dict.ContainsKey(kv.Key)) continue;
-            var decoded = Decode<PartyPresence>(kv.Value) ?? new PartyPresence { MemberId = kv.Key };
-            var normalized = decoded with { MemberId = kv.Key };
-            dict[kv.Key] = normalized;
-            if (normalized.Status == PartyMemberStatus.Ready) _ignoredWaiting.Remove(kv.Key);
+            lock (_stateLock)
+            {
+                foreach (var id in readyIds) _ignoredWaiting.Remove(id);
+            }
         }
-
-        UpdateParty(p => p with { Presence = dict });
         if (anyLeft)
         {
             _ = Task.Run(() => RequestStateAsync(party));
@@ -589,7 +626,7 @@ public sealed class PartyManager : IAsyncDisposable
                 HostMemberId = !string.IsNullOrEmpty(hostMemberId) ? hostMemberId : p.HostMemberId
             };
         });
-        _ignoredWaiting.Remove(memberId);
+        lock (_stateLock) { _ignoredWaiting.Remove(memberId); }
         if (!string.IsNullOrEmpty(name))
         {
             EventReceived?.Invoke(new PartyEvent.MemberLeft(name));
@@ -674,8 +711,11 @@ public sealed class PartyManager : IAsyncDisposable
             {
                 SetSharedStream(null);
             }
-            _ignoredWaiting.Clear();
-            _waitStartedTicks = null;
+            lock (_stateLock)
+            {
+                _ignoredWaiting.Clear();
+                _waitStartedTicks = null;
+            }
             EventReceived?.Invoke(new PartyEvent.MediaChanged(media));
         }
         else if (playback is not null)
@@ -686,23 +726,29 @@ public sealed class PartyManager : IAsyncDisposable
 
     private void AcceptPlayback(PartyPlayback candidate)
     {
-        var party = _state.Party;
-        if (party is null) return;
-        if (candidate.MediaKey is not null && !string.Equals(candidate.MediaKey, party.Media.Key, StringComparison.Ordinal)) return;
-        if (party.HostOnly && !string.Equals(candidate.MemberId, party.HostMemberId, StringComparison.Ordinal)) return;
-        var current = _playback;
-        if (!PartySync.IsNewer(candidate, current)) return;
-
-        if (current is not null && current.Paused && !candidate.Paused)
+        ActiveParty? party;
+        PartyPlayback? current;
+        lock (_stateLock)
         {
-            _resumedAtTicks = Stopwatch.GetTimestamp();
-            if (current.Waiting)
+            party = _state.Party;
+            if (party is null) return;
+            if (candidate.MediaKey is not null && !string.Equals(candidate.MediaKey, party.Media.Key, StringComparison.Ordinal)) return;
+            if (party.HostOnly && !string.Equals(candidate.MemberId, party.HostMemberId, StringComparison.Ordinal)) return;
+            current = _playback;
+            if (!PartySync.IsNewer(candidate, current)) return;
+
+            if (current is not null && current.Paused && !candidate.Paused)
             {
-                foreach (var id in PartySync.WaitingMemberIds(party, new HashSet<string>())) _ignoredWaiting.Add(id);
+                _resumedAtTicks = Stopwatch.GetTimestamp();
+                if (current.Waiting)
+                {
+                    foreach (var id in PartySync.WaitingMemberIds(party, new HashSet<string>())) _ignoredWaiting.Add(id);
+                }
             }
+            _playback = candidate;
         }
 
-        SetPlayback(candidate);
+        PlaybackChanged?.Invoke(candidate);
         if (string.Equals(candidate.MemberId, party.MemberId, StringComparison.Ordinal)) return;
         var action = PartySync.ActionOf(current, candidate);
         if (!action.HasValue) return;
@@ -713,23 +759,30 @@ public sealed class PartyManager : IAsyncDisposable
 
     private async Task PublishInternalAsync(bool paused, long positionMs, float rate, bool waiting, long at)
     {
-        var party = _state.Party;
-        if (party is null || !party.CanControl) return;
-        var current = _playback;
-        var next = NextPlayback(party, paused, positionMs, rate, waiting, party.Media.Key, at);
-        if (current is not null && current.Paused && !paused)
+        PartyPlayback next;
+        lock (_stateLock)
         {
-            _resumedAtTicks = Stopwatch.GetTimestamp();
-            if (current.Waiting && !waiting)
+            var party = _state.Party;
+            if (party is null || !party.CanControl) return;
+            var current = _playback;
+            next = NextPlayback(party, paused, positionMs, rate, waiting, party.Media.Key, at);
+            if (current is not null && current.Paused && !paused)
             {
-                foreach (var id in PartySync.WaitingMemberIds(party, new HashSet<string>())) _ignoredWaiting.Add(id);
+                _resumedAtTicks = Stopwatch.GetTimestamp();
+                if (current.Waiting && !waiting)
+                {
+                    foreach (var id in PartySync.WaitingMemberIds(party, new HashSet<string>())) _ignoredWaiting.Add(id);
+                }
             }
+            if (!waiting) _waitStartedTicks = null;
+            _playback = next;
         }
-        if (!waiting) _waitStartedTicks = null;
-        SetPlayback(next);
-        if (_channel is not null)
+
+        PlaybackChanged?.Invoke(next);
+        var ch = _channel;
+        if (ch is not null)
         {
-            try { await _channel.SendBroadcastAsync("state", EncodeObject(next)).ConfigureAwait(false); } catch { }
+            try { await ch.SendBroadcastAsync("state", EncodeObject(next)).ConfigureAwait(false); } catch { }
         }
         SchedulePersist();
     }
@@ -821,29 +874,45 @@ public sealed class PartyManager : IAsyncDisposable
                     _waitStartedTicks = null;
                     continue;
                 }
-                var playback = _playback;
-                if (playback is null) continue;
-                if (playback.MediaKey is not null && !string.Equals(playback.MediaKey, party.Media.Key, StringComparison.Ordinal)) continue;
-
-                var waiting = PartySync.WaitingMemberIds(party, _ignoredWaiting);
-                if (!playback.Paused)
+                PartyPlayback? playback;
+                List<string> waiting;
+                bool shouldPauseForWait = false;
+                bool shouldResumeFromWait = false;
+                lock (_stateLock)
                 {
-                    bool graceOver = !_resumedAtTicks.HasValue || ElapsedSince(_resumedAtTicks.Value) > ResumeGrace;
-                    if (waiting.Count > 0 && graceOver)
+                    playback = _playback;
+                    if (playback is null) continue;
+                    if (playback.MediaKey is not null && !string.Equals(playback.MediaKey, party.Media.Key, StringComparison.Ordinal)) continue;
+
+                    waiting = PartySync.WaitingMemberIds(party, _ignoredWaiting);
+                    if (!playback.Paused)
                     {
-                        var pos = PartySync.ExpectedPositionMs(playback, _clock.NowMs());
-                        await PublishInternalAsync(paused: true, positionMs: pos, rate: playback.Rate, waiting: true, at: _clock.NowMs()).ConfigureAwait(false);
-                        _waitStartedTicks = Stopwatch.GetTimestamp();
+                        bool graceOver = !_resumedAtTicks.HasValue || ElapsedSince(_resumedAtTicks.Value) > ResumeGrace;
+                        if (waiting.Count > 0 && graceOver)
+                        {
+                            shouldPauseForWait = true;
+                            _waitStartedTicks = Stopwatch.GetTimestamp();
+                        }
+                    }
+                    else if (playback.Waiting)
+                    {
+                        _waitStartedTicks ??= Stopwatch.GetTimestamp();
+                        if (waiting.Count == 0 || ElapsedSince(_waitStartedTicks.Value) > WaitLimit)
+                        {
+                            foreach (var id in waiting) _ignoredWaiting.Add(id);
+                            shouldResumeFromWait = true;
+                        }
                     }
                 }
-                else if (playback.Waiting)
+
+                if (shouldPauseForWait)
                 {
-                    _waitStartedTicks ??= Stopwatch.GetTimestamp();
-                    if (waiting.Count == 0 || ElapsedSince(_waitStartedTicks.Value) > WaitLimit)
-                    {
-                        foreach (var id in waiting) _ignoredWaiting.Add(id);
-                        await PublishInternalAsync(paused: false, positionMs: playback.PositionMs, rate: playback.Rate, waiting: false, at: _clock.NowMs()).ConfigureAwait(false);
-                    }
+                    var pos = PartySync.ExpectedPositionMs(playback, _clock.NowMs());
+                    await PublishInternalAsync(paused: true, positionMs: pos, rate: playback.Rate, waiting: true, at: _clock.NowMs()).ConfigureAwait(false);
+                }
+                else if (shouldResumeFromWait)
+                {
+                    await PublishInternalAsync(paused: false, positionMs: playback.PositionMs, rate: playback.Rate, waiting: false, at: _clock.NowMs()).ConfigureAwait(false);
                 }
             }
             catch (OperationCanceledException) { break; }
@@ -985,26 +1054,32 @@ public sealed class PartyManager : IAsyncDisposable
 
     private void UpdateParty(Func<ActiveParty, ActiveParty> transform)
     {
-        var current = _state.Party;
-        if (current is null) return;
-        SetState(_state with { Party = transform(current) });
+        PartyUiState next;
+        lock (_stateLock)
+        {
+            var current = _state.Party;
+            if (current is null) return;
+            next = _state with { Party = transform(current) };
+            _state = next;
+        }
+        StateChanged?.Invoke(next);
     }
 
     private void SetState(PartyUiState next)
     {
-        _state = next;
+        lock (_stateLock) { _state = next; }
         StateChanged?.Invoke(next);
     }
 
     private void SetPlayback(PartyPlayback? next)
     {
-        _playback = next;
+        lock (_stateLock) { _playback = next; }
         PlaybackChanged?.Invoke(next);
     }
 
     private void SetSharedStream(PartyStream? next)
     {
-        _sharedStream = next;
+        lock (_stateLock) { _sharedStream = next; }
         SharedStreamChanged?.Invoke(next);
     }
 

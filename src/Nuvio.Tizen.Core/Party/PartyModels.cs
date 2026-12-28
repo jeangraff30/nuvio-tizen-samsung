@@ -115,6 +115,56 @@ public sealed record PartyStream
 
     [JsonPropertyName("clear_keys")]
     public string? ClearKeys { get; init; }
+
+    public bool Equals(PartyStream? other)
+    {
+        if (ReferenceEquals(this, other)) return true;
+        if (other is null) return false;
+        return string.Equals(MediaKey, other.MediaKey, StringComparison.Ordinal) &&
+               string.Equals(Url, other.Url, StringComparison.Ordinal) &&
+               string.Equals(Name, other.Name, StringComparison.Ordinal) &&
+               string.Equals(Description, other.Description, StringComparison.Ordinal) &&
+               string.Equals(AddonName, other.AddonName, StringComparison.Ordinal) &&
+               string.Equals(AddonId, other.AddonId, StringComparison.Ordinal) &&
+               string.Equals(AddonLogo, other.AddonLogo, StringComparison.Ordinal) &&
+               string.Equals(Filename, other.Filename, StringComparison.Ordinal) &&
+               VideoSize == other.VideoSize &&
+               string.Equals(BingeGroup, other.BingeGroup, StringComparison.Ordinal) &&
+               string.Equals(StreamType, other.StreamType, StringComparison.Ordinal) &&
+               string.Equals(ClearKeys, other.ClearKeys, StringComparison.Ordinal) &&
+               DictionaryEquals(Headers, other.Headers) &&
+               DictionaryEquals(ResponseHeaders, other.ResponseHeaders);
+    }
+
+    public override int GetHashCode()
+    {
+        var hc = new HashCode();
+        hc.Add(MediaKey, StringComparer.Ordinal);
+        hc.Add(Url, StringComparer.Ordinal);
+        hc.Add(Name, StringComparer.Ordinal);
+        hc.Add(AddonName, StringComparer.Ordinal);
+        hc.Add(VideoSize);
+        hc.Add(Headers.Count);
+        hc.Add(ResponseHeaders.Count);
+        return hc.ToHashCode();
+    }
+
+    private static bool DictionaryEquals(Dictionary<string, string>? a, Dictionary<string, string>? b)
+    {
+        if (ReferenceEquals(a, b)) return true;
+        int countA = a?.Count ?? 0;
+        int countB = b?.Count ?? 0;
+        if (countA != countB) return false;
+        if (countA == 0) return true;
+        foreach (var kv in a!)
+        {
+            if (!b!.TryGetValue(kv.Key, out var val) || !string.Equals(kv.Value, val, StringComparison.Ordinal))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
 }
 
 public sealed record PartyPlayback

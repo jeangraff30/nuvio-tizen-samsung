@@ -22,6 +22,7 @@ internal sealed class PartyRealtimeChannel : IAsyncDisposable
     private Task? _runTask;
     private int _refCounter;
     private volatile bool _subscribed;
+    private string? _lastAccessToken;
 
     public bool IsConnected => _subscribed && _ws?.State == WebSocketState.Open;
 
@@ -107,6 +108,7 @@ internal sealed class PartyRealtimeChannel : IAsyncDisposable
                 await ws.ConnectAsync(new Uri(wsUrl), ct).ConfigureAwait(false);
                 backoffMs = 1000;
 
+                _lastAccessToken = accessToken;
                 await SendJoinAsync(accessToken, ct).ConfigureAwait(false);
 
                 hbCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -193,6 +195,23 @@ internal sealed class PartyRealtimeChannel : IAsyncDisposable
                     ["ref"] = NextRef()
                 };
                 await SendRawAsync(hb.ToJsonString(), ct).ConfigureAwait(false);
+
+                if (_subscribed)
+                {
+                    var (_, _, latestToken) = _credentialsProvider();
+                    if (!string.IsNullOrWhiteSpace(latestToken) && !string.Equals(latestToken, _lastAccessToken, StringComparison.Ordinal))
+                    {
+                        _lastAccessToken = latestToken;
+                        var tokenMsg = new JsonObject
+                        {
+                            ["topic"] = _topic,
+                            ["event"] = "access_token",
+                            ["payload"] = new JsonObject { ["access_token"] = latestToken },
+                            ["ref"] = NextRef()
+                        };
+                        await SendRawAsync(tokenMsg.ToJsonString(), ct).ConfigureAwait(false);
+                    }
+                }
             }
             catch (OperationCanceledException) { break; }
             catch { break; }
@@ -248,6 +267,10 @@ internal sealed class PartyRealtimeChannel : IAsyncDisposable
                 else if (string.Equals(status, "error", StringComparison.OrdinalIgnoreCase))
                 {
                     NuvioDiagnosticsLog.Write("PARTY_WS", $"phx_reply error: {payload?.ToJsonString()}");
+                    if (!_subscribed)
+                    {
+                        try { _ws?.Abort(); } catch { }
+                    }
                 }
                 return;
             }
@@ -325,7 +348,7 @@ internal sealed class PartyRealtimeChannel : IAsyncDisposable
     }
 
     private static JsonObject CloneJsonObject(JsonObject obj) =>
-        JsonNode.Parse(obj.ToJsonString())?.AsObject() ?? new JsonObject();
+        obj.Parent is null ? obj : (JsonNode.Parse(obj.ToJsonString())?.AsObject() ?? new JsonObject());
 
     private async Task SendRawAsync(string text, CancellationToken ct)
     {
