@@ -39,11 +39,19 @@ public sealed class MdbListClient
 {
     private const string BaseUrl = "https://api.mdblist.com";
     private const int RatingsCacheTtlMinutes = 30;
-    private const int RatingsCacheMaxEntries = 256;
+    private const int DiskCacheTtlHours = 24;
+    private const int RatingsCacheMaxEntries = 500;
+    private const int BatchChunkSize = 20;
     private const int MinWriteIntervalMs = 500;
+
+    private sealed record DiskRatingEntry(long CachedAtUnixSec, MdbListRatings Ratings);
+
+    private static readonly JsonSerializerOptions DiskCacheJsonOptions = new(JsonSerializerDefaults.Web);
 
     private readonly HttpClient _http;
     private readonly string _clientId;
+    private readonly string? _diskCachePath;
+    private readonly object _diskLock = new();
     private readonly SemaphoreSlim _refreshLock = new(1, 1);
     private readonly SemaphoreSlim _writeLock = new(1, 1);
     private long _lastWriteTicks;
@@ -57,10 +65,23 @@ public sealed class MdbListClient
     private readonly ConcurrentDictionary<string, (DateTimeOffset CachedAt, MdbListRatings Ratings)> _ratingsCache =
         new(StringComparer.OrdinalIgnoreCase);
 
-    public MdbListClient(HttpClient httpClient, string clientId)
+    public MdbListClient(HttpClient httpClient, string clientId, string? cacheDirectory = null)
     {
         _http = httpClient;
         _clientId = (clientId ?? string.Empty).Trim();
+        if (!string.IsNullOrWhiteSpace(cacheDirectory))
+        {
+            try
+            {
+                Directory.CreateDirectory(cacheDirectory);
+                _diskCachePath = Path.Combine(cacheDirectory, "mdblist_ratings_cache.json");
+                LoadDiskCache();
+            }
+            catch
+            {
+                _diskCachePath = null;
+            }
+        }
     }
 
     public bool IsConfigured => !string.IsNullOrWhiteSpace(_clientId);
@@ -341,11 +362,8 @@ public sealed class MdbListClient
             var parsed = ParseRatingsResponse(body);
             if (parsed is null || !parsed.HasAnyRating) return null;
 
-            if (_ratingsCache.Count >= RatingsCacheMaxEntries)
-            {
-                _ratingsCache.Clear();
-            }
-            _ratingsCache[cacheKey] = (DateTimeOffset.UtcNow, parsed);
+            StoreRatingCache(cacheKey, parsed);
+            SaveDiskCacheAsync();
             return parsed;
         }
         catch (OperationCanceledException)
@@ -359,7 +377,185 @@ public sealed class MdbListClient
         }
     }
 
-    public void ClearRatingsCache() => _ratingsCache.Clear();
+    /// <summary>Busca ratings em lote (POST /{provider}/{mediaType}/, chunks de 20) em paridade com MdbListRatingsClient.getMediaBatch.</summary>
+    public async Task<Dictionary<string, MdbListRatings>> GetRatingsBatchAsync(
+        IEnumerable<(string Id, string Type)> items,
+        MdbListAuthSession? session,
+        string? apiKey,
+        CancellationToken ct = default)
+    {
+        var result = new Dictionary<string, MdbListRatings>(StringComparer.OrdinalIgnoreCase);
+        var bearer = session is { IsAuthenticated: true } ? session.AccessToken : string.Empty;
+        var key = (apiKey ?? string.Empty).Trim();
+        if (string.IsNullOrWhiteSpace(bearer) && string.IsNullOrWhiteSpace(key)) return result;
+
+        var toFetch = new List<(string OriginalId, string Provider, string MediaType, string NormalizedId, string CacheKey)>();
+        foreach (var (rawId, rawType) in items)
+        {
+            if (string.IsNullOrWhiteSpace(rawId) || result.ContainsKey(rawId)) continue;
+            if (!TryResolveRatingTarget(rawId, rawType, out var provider, out var resolvedType, out var normalizedId)) continue;
+            var cacheKey = $"{provider}:{resolvedType}:{normalizedId}";
+            if (_ratingsCache.TryGetValue(cacheKey, out var cached) &&
+                (DateTimeOffset.UtcNow - cached.CachedAt).TotalMinutes < RatingsCacheTtlMinutes)
+            {
+                result[rawId] = cached.Ratings;
+                continue;
+            }
+            toFetch.Add((rawId, provider, resolvedType, normalizedId, cacheKey));
+        }
+
+        if (toFetch.Count == 0) return result;
+        bool diskDirty = false;
+
+        foreach (var group in toFetch.GroupBy(x => (x.Provider, x.MediaType)))
+        {
+            var list = group.ToList();
+            for (int i = 0; i < list.Count; i += BatchChunkSize)
+            {
+                ct.ThrowIfCancellationRequested();
+                var chunk = list.Skip(i).Take(BatchChunkSize).ToList();
+                if (chunk.Count == 1)
+                {
+                    var one = chunk[0];
+                    var r = await GetRatingsAsync(one.OriginalId, one.MediaType == "movie" ? "movie" : "series", session, apiKey, ct).ConfigureAwait(false);
+                    if (r is not null) result[one.OriginalId] = r;
+                    continue;
+                }
+
+                try
+                {
+                    var url = $"{BaseUrl}/{group.Key.Provider}/{group.Key.MediaType}/?append_to_response=keyword";
+                    if (string.IsNullOrWhiteSpace(bearer))
+                    {
+                        url += $"&apikey={Uri.EscapeDataString(key)}";
+                    }
+
+                    var idsArr = new JsonArray();
+                    foreach (var entry in chunk) idsArr.Add(entry.NormalizedId);
+                    var bodyJson = new JsonObject { ["ids"] = idsArr }.ToJsonString();
+
+                    using var req = new HttpRequestMessage(HttpMethod.Post, url);
+                    req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+                    if (!string.IsNullOrWhiteSpace(bearer))
+                    {
+                        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", bearer);
+                    }
+                    req.Content = new StringContent(bodyJson, Encoding.UTF8, "application/json");
+
+                    using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
+                    if (!resp.IsSuccessStatusCode) continue;
+                    var respBody = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+                    if (JsonNode.Parse(respBody) is not JsonArray arr) continue;
+
+                    var byNorm = new Dictionary<string, MdbListRatings>(StringComparer.OrdinalIgnoreCase);
+                    foreach (var obj in arr.OfType<JsonObject>())
+                    {
+                        var parsed = ParseRatingsObject(obj);
+                        if (parsed is null || !parsed.HasAnyRating) continue;
+                        var respId = ResolveResponseId(obj, group.Key.Provider);
+                        if (!string.IsNullOrWhiteSpace(respId)) byNorm[respId] = parsed;
+                    }
+
+                    foreach (var entry in chunk)
+                    {
+                        if (byNorm.TryGetValue(entry.NormalizedId, out var r))
+                        {
+                            StoreRatingCache(entry.CacheKey, r);
+                            result[entry.OriginalId] = r;
+                            diskDirty = true;
+                        }
+                    }
+                }
+                catch (OperationCanceledException) { throw; }
+                catch (Exception ex)
+                {
+                    NuvioDiagnosticsLog.Write("MDBLIST", $"batch ratings erro: {ex.Message}");
+                }
+            }
+        }
+
+        if (diskDirty) SaveDiskCacheAsync();
+        return result;
+    }
+
+    public void ClearRatingsCache()
+    {
+        _ratingsCache.Clear();
+        if (!string.IsNullOrWhiteSpace(_diskCachePath))
+        {
+            lock (_diskLock)
+            {
+                try { if (File.Exists(_diskCachePath)) File.Delete(_diskCachePath); } catch { }
+            }
+        }
+    }
+
+    private void StoreRatingCache(string cacheKey, MdbListRatings ratings)
+    {
+        if (_ratingsCache.Count >= RatingsCacheMaxEntries)
+        {
+            var oldest = _ratingsCache.OrderBy(kv => kv.Value.CachedAt).Take(100).Select(kv => kv.Key).ToList();
+            foreach (var k in oldest) _ratingsCache.TryRemove(k, out _);
+        }
+        _ratingsCache[cacheKey] = (DateTimeOffset.UtcNow, ratings);
+    }
+
+    private void LoadDiskCache()
+    {
+        if (string.IsNullOrWhiteSpace(_diskCachePath) || !File.Exists(_diskCachePath)) return;
+        try
+        {
+            var json = File.ReadAllText(_diskCachePath);
+            var entries = JsonSerializer.Deserialize<Dictionary<string, DiskRatingEntry>>(json, DiskCacheJsonOptions);
+            if (entries is null) return;
+            var cutoff = DateTimeOffset.UtcNow.AddHours(-DiskCacheTtlHours).ToUnixTimeSeconds();
+            foreach (var kv in entries)
+            {
+                if (kv.Value.CachedAtUnixSec >= cutoff && kv.Value.Ratings.HasAnyRating)
+                {
+                    _ratingsCache[kv.Key] = (DateTimeOffset.FromUnixTimeSeconds(kv.Value.CachedAtUnixSec), kv.Value.Ratings);
+                }
+            }
+        }
+        catch { }
+    }
+
+    private void SaveDiskCacheAsync()
+    {
+        if (string.IsNullOrWhiteSpace(_diskCachePath)) return;
+        _ = Task.Run(() =>
+        {
+            lock (_diskLock)
+            {
+                try
+                {
+                    var cutoff = DateTimeOffset.UtcNow.AddHours(-DiskCacheTtlHours);
+                    var snapshot = _ratingsCache
+                        .Where(kv => kv.Value.CachedAt >= cutoff && kv.Value.Ratings.HasAnyRating)
+                        .OrderByDescending(kv => kv.Value.CachedAt)
+                        .Take(RatingsCacheMaxEntries)
+                        .ToDictionary(kv => kv.Key, kv => new DiskRatingEntry(kv.Value.CachedAt.ToUnixTimeSeconds(), kv.Value.Ratings));
+                    var tmp = _diskCachePath + ".tmp";
+                    File.WriteAllText(tmp, JsonSerializer.Serialize(snapshot, DiskCacheJsonOptions));
+                    File.Move(tmp, _diskCachePath, overwrite: true);
+                }
+                catch { }
+            }
+        });
+    }
+
+    private static string ResolveResponseId(JsonObject obj, string provider)
+    {
+        var ids = obj["ids"] as JsonObject ?? obj;
+        return provider switch
+        {
+            "imdb" => Str(ids, "imdb") is { Length: > 0 } im ? im : Str(obj, "imdbid"),
+            "tmdb" => (Int(ids, "tmdb", 0) is > 0 and var tm ? tm : Int(obj, "tmdbid", 0)) is > 0 and var tm2 ? tm2.ToString(CultureInfo.InvariantCulture) : string.Empty,
+            "tvdb" => (Int(ids, "tvdb", 0) is > 0 and var tv ? tv : Int(obj, "tvdbid", 0)) is > 0 and var tv2 ? tv2.ToString(CultureInfo.InvariantCulture) : string.Empty,
+            "mal" => (Int(ids, "mal", 0) is > 0 and var ml ? ml : Int(obj, "malid", 0)) is > 0 and var ml2 ? ml2.ToString(CultureInfo.InvariantCulture) : string.Empty,
+            _ => string.Empty
+        };
+    }
 
     public async Task<TrackingSyncSnapshot> PullSyncSnapshotAsync(MdbListAuthSession session, CancellationToken ct = default)
     {
@@ -654,6 +850,190 @@ public sealed class MdbListClient
                (normAction == "stop" && status == HttpStatusCode.Conflict);
     }
 
+    /// <summary>Remove progresso do Continue Assistindo no MDBList (POST /scrobble/clear, 404 tratado como sucesso).</summary>
+    public async Task<bool> ClearPlaybackAsync(
+        MdbListAuthSession session,
+        string contentId,
+        string contentType,
+        int? season = null,
+        int? episode = null,
+        CancellationToken ct = default)
+    {
+        if (!session.IsAuthenticated || string.IsNullOrWhiteSpace(contentId)) return false;
+        var ids = BuildIdsObject(contentId);
+        if (ids.Count == 0) return false;
+
+        var payload = new JsonObject();
+        bool isEpisode = contentType.Equals("series", StringComparison.OrdinalIgnoreCase) && season is > 0 && episode is > 0;
+        if (isEpisode)
+        {
+            payload["show"] = new JsonObject { ["ids"] = ids };
+            payload["episode"] = new JsonObject { ["season"] = season!.Value, ["number"] = episode!.Value };
+        }
+        else
+        {
+            payload["movie"] = new JsonObject { ["ids"] = ids };
+        }
+
+        var status = await PostAuthedStatusAsync(session, "/scrobble/clear", payload.ToJsonString(), ct).ConfigureAwait(false);
+        return status is HttpStatusCode.OK or HttpStatusCode.Created or HttpStatusCode.NoContent or HttpStatusCode.NotFound;
+    }
+
+    /// <summary>Sincroniza listas pessoais, dinâmicas, externas e curtidas do MDBList (paridade com MdbListLibraryRemote).</summary>
+    public async Task<List<MdbListLibraryList>> PullUserListsAsync(
+        MdbListAuthSession session,
+        IReadOnlySet<string>? hiddenListKeys = null,
+        CancellationToken ct = default)
+    {
+        var result = new List<MdbListLibraryList>();
+        if (!session.IsAuthenticated) return result;
+
+        var userListsTask = GetAuthedAsync(session, "/lists/user?unified=false&sort=ranked", ct);
+        var externalListsTask = GetAuthedAsync(session, "/external/lists/user", ct);
+        var likedListsTask = GetAuthedAsync(session, "/lists/liked?limit=100&offset=0", ct);
+        await Task.WhenAll(userListsTask, externalListsTask, likedListsTask).ConfigureAwait(false);
+
+        var descriptors = new List<(string Key, long Id, string Name, string Kind, string? Desc, string ItemsPath)>();
+        var seenKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        // 1. Personal & Dynamic lists (/lists/user)
+        if (!string.IsNullOrWhiteSpace(userListsTask.Result))
+        {
+            try
+            {
+                if (JsonNode.Parse(userListsTask.Result) is JsonArray arr)
+                {
+                    foreach (var row in arr.OfType<JsonObject>())
+                    {
+                        long id = Long(row, "id", 0);
+                        var name = Str(row, "name").Trim();
+                        if (id <= 0 || string.IsNullOrWhiteSpace(name)) continue;
+                        bool isDyn = Bool(row, "dynamic") || Str(row, "type").Equals("dynamic", StringComparison.OrdinalIgnoreCase);
+                        string kind = isDyn ? "dynamic" : "personal";
+                        string key = isDyn ? $"mdblist:dynamic:{id}" : $"mdblist:list:{id}";
+                        if (seenKeys.Add(key))
+                        {
+                            descriptors.Add((key, id, name, kind, StrNullable(row, "description"), $"/lists/{id}/items?limit=1000&unified=true&append_to_response=poster,description,genres"));
+                        }
+                    }
+                }
+            }
+            catch (Exception ex) { NuvioDiagnosticsLog.Write("MDBLIST", $"parse /lists/user erro: {ex.Message}"); }
+        }
+
+        // 2. External lists (/external/lists/user)
+        if (!string.IsNullOrWhiteSpace(externalListsTask.Result))
+        {
+            try
+            {
+                if (JsonNode.Parse(externalListsTask.Result) is JsonArray arr)
+                {
+                    foreach (var row in arr.OfType<JsonObject>())
+                    {
+                        long id = Long(row, "id", 0);
+                        var name = Str(row, "name").Trim();
+                        if (id <= 0 || string.IsNullOrWhiteSpace(name)) continue;
+                        string key = $"mdblist:external:{id}";
+                        if (seenKeys.Add(key))
+                        {
+                            descriptors.Add((key, id, name, "external", StrNullable(row, "source"), $"/external/lists/{id}/items?limit=1000&unified=true&append_to_response=poster,description,genres"));
+                        }
+                    }
+                }
+            }
+            catch (Exception ex) { NuvioDiagnosticsLog.Write("MDBLIST", $"parse /external/lists/user erro: {ex.Message}"); }
+        }
+
+        // 3. Liked lists (/lists/liked)
+        if (!string.IsNullOrWhiteSpace(likedListsTask.Result))
+        {
+            try
+            {
+                if (JsonNode.Parse(likedListsTask.Result) is JsonObject obj && obj["lists"] is JsonArray arr)
+                {
+                    foreach (var row in arr.OfType<JsonObject>())
+                    {
+                        long id = Long(row, "id", 0);
+                        var name = Str(row, "name").Trim();
+                        if (id <= 0 || string.IsNullOrWhiteSpace(name)) continue;
+                        string key = $"mdblist:liked:{id}";
+                        if (seenKeys.Add(key))
+                        {
+                            descriptors.Add((key, id, name, "liked", StrNullable(row, "description"), $"/lists/{id}/items?limit=1000&unified=true&append_to_response=poster,description,genres"));
+                        }
+                    }
+                }
+            }
+            catch (Exception ex) { NuvioDiagnosticsLog.Write("MDBLIST", $"parse /lists/liked erro: {ex.Message}"); }
+        }
+
+        foreach (var d in descriptors.Take(20))
+        {
+            ct.ThrowIfCancellationRequested();
+            var listItems = new List<LibraryItem>();
+            if (hiddenListKeys is null || !hiddenListKeys.Contains(d.Key))
+            {
+                var body = await GetAuthedAsync(session, d.ItemsPath, ct).ConfigureAwait(false);
+                if (!string.IsNullOrWhiteSpace(body))
+                {
+                    listItems = ParseLibraryItemsList(body);
+                }
+            }
+            result.Add(new MdbListLibraryList
+            {
+                Key = d.Key,
+                Id = d.Id,
+                Name = d.Name,
+                Kind = d.Kind,
+                Description = d.Desc,
+                Items = listItems
+            });
+        }
+
+        return result;
+    }
+
+    private static List<LibraryItem> ParseLibraryItemsList(string body)
+    {
+        var list = new List<LibraryItem>();
+        try
+        {
+            var node = JsonNode.Parse(body);
+            var entries = new List<JsonObject>();
+            if (node is JsonArray arr) entries.AddRange(arr.OfType<JsonObject>());
+            else if (node is JsonObject obj)
+            {
+                if (obj["items"] is JsonArray unifiedArr) entries.AddRange(unifiedArr.OfType<JsonObject>());
+                if (obj["movies"] is JsonArray movArr) entries.AddRange(movArr.OfType<JsonObject>());
+                if (obj["shows"] is JsonArray shArr) entries.AddRange(shArr.OfType<JsonObject>());
+            }
+
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var entry in entries)
+            {
+                var mediaObj = entry["movie"] as JsonObject ?? entry["show"] as JsonObject ?? entry;
+                var id = ExtractBestContentId(mediaObj);
+                if (string.IsNullOrWhiteSpace(id) || !seen.Add(id)) continue;
+                var rawType = Str(entry, "mediatype");
+                if (string.IsNullOrWhiteSpace(rawType)) rawType = Str(entry, "type");
+                if (string.IsNullOrWhiteSpace(rawType)) rawType = entry["show"] is JsonObject ? "show" : "movie";
+                bool isSeries = rawType.Equals("show", StringComparison.OrdinalIgnoreCase) ||
+                                rawType.Equals("series", StringComparison.OrdinalIgnoreCase) ||
+                                rawType.Equals("tv", StringComparison.OrdinalIgnoreCase);
+                list.Add(new LibraryItem
+                {
+                    Id = id,
+                    Type = isSeries ? "series" : "movie",
+                    Name = Str(mediaObj, "title"),
+                    Poster = StrNullable(mediaObj, "poster"),
+                    AddedAtMs = ParseIsoMs(Str(entry, "listed_at") is { Length: > 0 } la ? la : Str(entry, "added_at"))
+                });
+            }
+        }
+        catch { }
+        return list;
+    }
+
     public async Task<bool> SetWatchedAsync(
         MdbListAuthSession session,
         bool watched,
@@ -857,7 +1237,11 @@ public sealed class MdbListClient
     {
         if (string.IsNullOrWhiteSpace(body)) return null;
         if (JsonNode.Parse(body) is not JsonObject root) return null;
+        return ParseRatingsObject(root);
+    }
 
+    private static MdbListRatings? ParseRatingsObject(JsonObject root)
+    {
         double? imdb = null;
         int? trakt = null;
         int? tmdb = null;

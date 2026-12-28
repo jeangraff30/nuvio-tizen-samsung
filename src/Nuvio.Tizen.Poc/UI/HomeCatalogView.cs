@@ -147,6 +147,9 @@ public sealed class HomeCatalogView : View
     private readonly View _heroMetaRow;
     private readonly TextLabel _heroMeta;
     private View? _heroAgeBadge;
+    private View? _heroMdbListStrip;
+    private readonly Dictionary<string, MdbListRatings> _mdbListHeroRatings = new(StringComparer.OrdinalIgnoreCase);
+    private AppUserSettings _mdbListSettings = new();
     private readonly TextLabel _heroOverview;
     private string? _heroAccentUrl;
 
@@ -340,7 +343,7 @@ public sealed class HomeCatalogView : View
         _heroMetaRow = new View
         {
             Position = new Position(68, 556),
-            Size = new Size(880, 40),
+            Size = new Size(1280, 40),
             BackgroundColor = Color.Transparent,
             ClippingMode = ClippingModeType.ClipToBoundingBox,
             Layout = new LinearLayout
@@ -2380,12 +2383,15 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
             _heroTitle.Show();
         }
 
+        MdbListRatings? heroRatings = TryGetHeroMdbListRatings(item);
+        bool showMdbListHero = _mdbListSettings.MdbListEnabled && _mdbListSettings.MdbListShowOnHero && heroRatings is { HasAnyRating: true };
+
         var parts = new List<string> { item.Type.Equals("series", StringComparison.OrdinalIgnoreCase) ? "Série" : "Filme" };
         if (item.Genres is { Count: > 0 })
         {
             parts.AddRange(item.Genres.Where(g => !string.IsNullOrWhiteSpace(g)).Take(2).Select(g => g.Trim()));
         }
-        else if (!string.IsNullOrWhiteSpace(item.ImdbRating))
+        else if (!showMdbListHero && !string.IsNullOrWhiteSpace(item.ImdbRating))
         {
             parts.Add($"★ {item.ImdbRating.Trim()}");
         }
@@ -2401,16 +2407,73 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
             catch { }
             _heroAgeBadge = null;
         }
+        if (_heroMdbListStrip is not null)
+        {
+            try
+            {
+                _heroMetaRow.Remove(_heroMdbListStrip);
+                _heroMdbListStrip.Dispose();
+            }
+            catch { }
+            _heroMdbListStrip = null;
+        }
         if (!string.IsNullOrWhiteSpace(item.Certification))
         {
             _heroAgeBadge = NuvioUiComponents.CreateAgeRatingBadge(item.Certification, x: 0f, y: 0f, height: 28f);
             _heroMetaRow.Add(_heroAgeBadge);
+        }
+        if (showMdbListHero)
+        {
+            _heroMdbListStrip = new View
+            {
+                WidthSpecification = LayoutParamPolicies.WrapContent,
+                SizeHeight = 30f,
+                BackgroundColor = Color.Transparent,
+                Layout = new LinearLayout
+                {
+                    LinearOrientation = LinearLayout.Orientation.Horizontal,
+                    CellPadding = new Size2D(7, 0),
+                    VerticalAlignment = VerticalAlignment.Center
+                }
+            };
+            if (NuvioUiComponents.PopulateMdbListRatingsStrip(_heroMdbListStrip, heroRatings, _mdbListSettings, compact: true) > 0)
+            {
+                _heroMetaRow.Add(_heroMdbListStrip);
+            }
+            else
+            {
+                _heroMdbListStrip.Dispose();
+                _heroMdbListStrip = null;
+            }
         }
 
         _heroOverview.Text = item.Description ?? string.Empty;
         ApplyHeroFrostedTextTheme(item);
 
         UpdateHeroLibraryIcon();
+    }
+
+    public void SetMdbListHeroRatings(IReadOnlyDictionary<string, MdbListRatings>? ratingsMap, AppUserSettings settings)
+    {
+        _mdbListSettings = settings;
+        if (ratingsMap is not null)
+        {
+            foreach (var kv in ratingsMap)
+            {
+                if (kv.Value.HasAnyRating) _mdbListHeroRatings[kv.Key] = kv.Value;
+            }
+        }
+        if (_heroItems.Count > 0 && _heroIndex >= 0 && _heroIndex < _heroItems.Count)
+        {
+            ApplyHeroTextContent(_heroItems[_heroIndex]);
+        }
+    }
+
+    private MdbListRatings? TryGetHeroMdbListRatings(CatalogItem item)
+    {
+        if (!string.IsNullOrWhiteSpace(item.Id) && _mdbListHeroRatings.TryGetValue(item.Id, out var r1)) return r1;
+        if (!string.IsNullOrWhiteSpace(item.ImdbId) && _mdbListHeroRatings.TryGetValue(item.ImdbId, out var r2)) return r2;
+        return null;
     }
 
     private void ApplyHeroFrostedTextTheme(CatalogItem item)

@@ -18,6 +18,7 @@ public sealed class LanControlCallbacks
     public Func<string, Task<string?>>? AddAddonAsync { get; init; }
     public Func<string, Task>? RemoveAddonAsync { get; init; }
     public Action<string>? SearchRequested { get; init; }
+    public Func<string, Task<(bool Ok, string Message)>>? SaveMdbListApiKeyAsync { get; init; }
 }
 
 public sealed record LanServerStateSnapshot(
@@ -515,6 +516,21 @@ public sealed class LanControlServer : IDisposable
                 return;
             }
 
+            if (method == "POST" && path == "/api/mdblist/apikey")
+            {
+                if (_callbacks.SaveMdbListApiKeyAsync is null)
+                {
+                    await WriteJsonErrorAsync(stream, 501, "MDBList indisponível nesta versão", ct).ConfigureAwait(false);
+                    return;
+                }
+                var obj = JsonNode.Parse(req.Value.Body)?.AsObject();
+                var apiKey = (obj?["apiKey"]?.GetValue<string>() ?? string.Empty).Trim();
+                var (ok, message) = await _callbacks.SaveMdbListApiKeyAsync(apiKey).ConfigureAwait(false);
+                var json = JsonSerializer.Serialize(new { ok, message }, JsonOptions);
+                await WriteResponseAsync(stream, ok ? 200 : 400, ok ? "OK" : "Bad Request", "application/json", json, ct).ConfigureAwait(false);
+                return;
+            }
+
             await WriteResponseAsync(stream, 404, "Not Found", "application/json", """{"error":"Not found"}""", ct).ConfigureAwait(false);
         }
         catch (Exception ex)
@@ -899,6 +915,13 @@ public sealed class LanControlServer : IDisposable
         <div id="syncMsg" class="msg"></div>
       </div>
       <div class="card">
+        <h3 style="margin:0 0 6px">MDBList API Key</h3>
+        <p class="sub" style="margin-bottom:8px">Cole sua API Key do MDBList para validar e ativar notas multi-fonte (ou deixe vazio para limpar).</p>
+        <input id="mdbApiKey" type="password" placeholder="Cole a API Key do MDBList" />
+        <button onclick="saveMdbListKey()">Validar e Salvar</button>
+        <div id="mdbMsg" class="msg"></div>
+      </div>
+      <div class="card">
         <h3 style="margin:0 0 6px">Telemetria</h3>
         <pre id="telemetry">Carregando...</pre>
       </div>
@@ -1009,6 +1032,19 @@ public sealed class LanControlServer : IDisposable
       msg.className = d.ok ? 'msg ok' : 'msg err';
       msg.textContent = d.ok ? 'Sincronizado!' : (d.error || 'Erro');
       refreshAll();
+    }
+
+    async function saveMdbListKey() {
+      const apiKey = document.getElementById('mdbApiKey').value.trim();
+      const msg = document.getElementById('mdbMsg');
+      msg.className = 'msg';
+      msg.textContent = 'Validando...';
+      const r = await apiFetch('/api/mdblist/apikey', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ apiKey }) });
+      if (!r) return;
+      const d = await r.json().catch(() => ({}));
+      msg.className = d.ok ? 'msg ok' : 'msg err';
+      msg.textContent = d.message || (d.ok ? 'Salvo!' : (d.error || 'Erro'));
+      if (d.ok) document.getElementById('mdbApiKey').value = '';
     }
 
     function escapeHtml(s) {

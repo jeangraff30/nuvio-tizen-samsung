@@ -450,14 +450,39 @@ public sealed partial class PocMainShell
 
     private void OnUserSettingsChanged(AppUserSettings next)
     {
-        var prevLang = _store.Current.Settings.AppLanguage;
-        _store.Update(prev => prev with { Settings = next });
+        var prev = _store.Current.Settings;
+        var prevLang = prev.AppLanguage;
+        _store.Update(p => p with { Settings = next });
         NuvioThemeTokens.ApplyAccentTheme(next.AccentTheme);
         if (!string.Equals(prevLang, next.AppLanguage, StringComparison.OrdinalIgnoreCase))
         {
             L.SetLanguage(next.AppLanguage);
             _nuvioSidebar.RefreshLocalizedLabels();
             UpdateNuvioTopPillLabel();
+        }
+        bool mdbListVisualChanged =
+            prev.MdbListEnabled != next.MdbListEnabled ||
+            prev.MdbListShowOnHero != next.MdbListShowOnHero ||
+            prev.MdbListShowImdb != next.MdbListShowImdb ||
+            prev.MdbListShowTrakt != next.MdbListShowTrakt ||
+            prev.MdbListShowTmdb != next.MdbListShowTmdb ||
+            prev.MdbListShowTomatoes != next.MdbListShowTomatoes ||
+            prev.MdbListShowAudience != next.MdbListShowAudience ||
+            prev.MdbListShowLetterboxd != next.MdbListShowLetterboxd ||
+            prev.MdbListShowMetacritic != next.MdbListShowMetacritic ||
+            prev.MdbListShowMal != next.MdbListShowMal ||
+            !prev.MdbListRatingOrder.SequenceEqual(next.MdbListRatingOrder, StringComparer.OrdinalIgnoreCase);
+        if (mdbListVisualChanged)
+        {
+            _homeView.SetMdbListHeroRatings(null, next);
+            if (next.MdbListEnabled && next.MdbListShowOnHero)
+            {
+                _ = PrefetchHomeHeroMdbListRatingsAsync();
+            }
+        }
+        if (!prev.MdbListHiddenListKeys.SequenceEqual(next.MdbListHiddenListKeys, StringComparer.OrdinalIgnoreCase))
+        {
+            RefreshLibraryView();
         }
     }
 
@@ -543,6 +568,7 @@ public sealed partial class PocMainShell
                 break;
             case ActiveScreen.Library:
                 SetOnlyVisible(_libraryView);
+                _libraryView.UpdateMdbListLists(_store.Current.MdbListLists, _store.Current.Settings.MdbListHiddenListKeys, renderNow: false);
                 _libraryView.UpdateItems(_store.Current.LibraryItems, renderNow: true);
                 _libraryView.EnsureRendered();
                 break;
@@ -816,6 +842,7 @@ public sealed partial class PocMainShell
             .Select(l => l.Id)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         _homeView.SetData(_currentCatalogRows, state.WatchProgress, watchedIds, libraryIds, state.WatchedItems);
+        _ = PrefetchHomeHeroMdbListRatingsAsync();
 
         var exploreRecs = _currentCatalogRows
             .SelectMany(r => r.Items.Take(8))
@@ -867,8 +894,12 @@ public sealed partial class PocMainShell
     private void RefreshAddonsManagerView() =>
         _addonsManagerView.BindAddons(_store.Current, _loadedManifests);
 
-    private void RefreshLibraryView() =>
-        _libraryView.UpdateItems(_store.Current.LibraryItems);
+    private void RefreshLibraryView()
+    {
+        var st = _store.Current;
+        _libraryView.UpdateMdbListLists(st.MdbListLists, st.Settings.MdbListHiddenListKeys, renderNow: false);
+        _libraryView.UpdateItems(st.LibraryItems);
+    }
 
     private void StopSplashSpinner()
     {

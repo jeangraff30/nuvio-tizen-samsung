@@ -45,6 +45,7 @@ public sealed class SettingsView : View
     private bool _simklConfigured;
     private bool _mdbListConfigured;
     private bool _mdbListEnvApiKeyConfigured;
+    private IReadOnlyList<MdbListLibraryList> _mdbListLists = Array.Empty<MdbListLibraryList>();
     private bool _animeSkipEnvClientConfigured;
     private LanServerStateSnapshot? _lanServerState;
     private DebridKeys _debridKeys = new();
@@ -251,7 +252,8 @@ public sealed class SettingsView : View
         bool premiumizeAuthConfigured = false,
         MdbListAuthSession? mdbListSession = null,
         bool mdbListConfigured = false,
-        bool mdbListEnvApiKeyConfigured = false)
+        bool mdbListEnvApiKeyConfigured = false,
+        IReadOnlyList<MdbListLibraryList>? mdbListLists = null)
     {
         _settings = settings;
         _traktSession = traktSession;
@@ -261,6 +263,7 @@ public sealed class SettingsView : View
         _simklConfigured = simklConfigured;
         _mdbListConfigured = mdbListConfigured;
         _mdbListEnvApiKeyConfigured = mdbListEnvApiKeyConfigured;
+        if (mdbListLists is not null) _mdbListLists = mdbListLists;
         _animeSkipEnvClientConfigured = animeSkipEnvClientConfigured;
         if (lanServerState is not null) _lanServerState = lanServerState;
         if (debridKeys is not null) _debridKeys = debridKeys;
@@ -503,6 +506,12 @@ public sealed class SettingsView : View
                     choices.Add(new PickerChoice("Conectar conta MDBList", "Autenticar via código QR / OAuth para sync e scrobble", "connect"));
                 }
                 choices.Add(new PickerChoice(_settings.MdbListEnabled ? "Ratings MDBList: Ativado" : "Ratings MDBList: Desativado", "Exibir notas multi-fonte na tela de detalhes", "toggle_enabled"));
+                choices.Add(new PickerChoice(_settings.MdbListShowOnHero ? "Exibir notas no Hero (Home): Ativado" : "Exibir notas no Hero (Home): Desativado", "Mostrar notas MDBList no destaque principal da Home", "toggle_hero"));
+                choices.Add(new PickerChoice("Ordem das notas", "Escolher qual fonte aparece primeiro", "rating_order"));
+                if (_mdbListLists.Count > 0)
+                {
+                    choices.Add(new PickerChoice($"Listas na Biblioteca ({_mdbListLists.Count})", "Mostrar ou ocultar listas personalizadas, dinâmicas e curtidas", "manage_lists"));
+                }
                 choices.Add(new PickerChoice($"IMDb: {(_settings.MdbListShowImdb ? "Ativado" : "Desativado")}", "Exibir nota IMDb", "toggle_imdb"));
                 choices.Add(new PickerChoice($"Trakt: {(_settings.MdbListShowTrakt ? "Ativado" : "Desativado")}", "Exibir nota Trakt", "toggle_trakt"));
                 choices.Add(new PickerChoice($"TMDb: {(_settings.MdbListShowTmdb ? "Ativado" : "Desativado")}", "Exibir nota TMDb", "toggle_tmdb"));
@@ -529,6 +538,9 @@ public sealed class SettingsView : View
                             case "disconnect": MdbListDisconnectRequested?.Invoke(); break;
                             case "toggle_scrobble": UpdateSettings(_settings with { MdbListScrobbleEnabled = !_settings.MdbListScrobbleEnabled }); break;
                             case "toggle_enabled": UpdateSettings(_settings with { MdbListEnabled = !_settings.MdbListEnabled }); break;
+                            case "toggle_hero": UpdateSettings(_settings with { MdbListShowOnHero = !_settings.MdbListShowOnHero }); break;
+                            case "rating_order": OpenMdbListRatingOrderPicker(); break;
+                            case "manage_lists": OpenMdbListListsVisibilityPicker(); break;
                             case "toggle_imdb": UpdateSettings(_settings with { MdbListShowImdb = !_settings.MdbListShowImdb }); break;
                             case "toggle_trakt": UpdateSettings(_settings with { MdbListShowTrakt = !_settings.MdbListShowTrakt }); break;
                             case "toggle_tmdb": UpdateSettings(_settings with { MdbListShowTmdb = !_settings.MdbListShowTmdb }); break;
@@ -819,7 +831,7 @@ public sealed class SettingsView : View
                 _subPickerContainer.Hide();
                 _mainContainer.Show();
                 onSelect(val);
-                RestoreFocusToSavedRow();
+                if (!_inSubPicker) RestoreFocusToSavedRow();
             };
 
             _subPickerCards.Add(card);
@@ -1195,6 +1207,109 @@ public sealed class SettingsView : View
         "#FFFF00" => "Amarelo",
         "#38BDF8" => "Azul Claro",
         _ => "Branco"
+    };
+
+    private void OpenMdbListRatingOrderPicker()
+    {
+        var order = _settings.GetEffectiveMdbListRatingOrder();
+        var choices = new List<PickerChoice>(order.Count + 1);
+        for (int i = 0; i < order.Count; i++)
+        {    
+            var key = order[i];
+            string label = FormatMdbListProviderName(key);
+            string sub = i == 0
+                ? "1º na fila (já está no topo)"
+                : $"{i + 1}º na fila — pressione OK para mover para 1º";
+            choices.Add(new PickerChoice($"{i + 1}º · {label}", sub, key));
+        }
+        choices.Add(new PickerChoice("Restaurar ordem padrão", "IMDb, Trakt, TMDb, Tomatoes, Audience, Letterboxd, Metacritic, MAL", "__reset__"));
+
+        OpenSubPicker(
+            "Ordem das Notas MDBList",
+            "sliders",
+            order.Count > 0 ? order[0] : string.Empty,
+            choices,
+            val =>
+            {
+                if (val == "__reset__")
+                {
+                    UpdateSettings(_settings with { MdbListRatingOrder = new List<string>() });
+                    SetStatus("Ordem das notas MDBList restaurada para o padrão.");
+                    return;
+                }
+                var nextOrder = _settings.GetEffectiveMdbListRatingOrder();
+                nextOrder.RemoveAll(x => string.Equals(x, val, StringComparison.OrdinalIgnoreCase));
+                nextOrder.Insert(0, val);
+                UpdateSettings(_settings with { MdbListRatingOrder = nextOrder });
+                SetStatus($"{FormatMdbListProviderName(val)} movido para 1º nas notas MDBList.");
+                OpenMdbListRatingOrderPicker();
+            });
+    }
+
+    private void OpenMdbListListsVisibilityPicker()
+    {
+        if (_mdbListLists.Count == 0)
+        {
+            SetStatus("Nenhuma lista MDBList sincronizada ainda. Use 'Sincronizar agora'.");
+            return;
+        }
+
+        var hidden = new HashSet<string>(_settings.MdbListHiddenListKeys ?? new List<string>(), StringComparer.OrdinalIgnoreCase);
+        var choices = new List<PickerChoice>(_mdbListLists.Count);
+        foreach (var list in _mdbListLists)
+        {
+            bool isHidden = hidden.Contains(list.Key);
+            string kindLabel = list.Kind switch
+            {
+                "dynamic" => "Dinâmica",
+                "external" => "Externa",
+                "liked" => "Curtida",
+                _ => "Pessoal"
+            };
+            string status = isHidden ? "Oculta" : "Visível";
+            choices.Add(new PickerChoice(
+                $"{list.Title} ({list.Items.Count})",
+                $"{kindLabel} · {status} — pressione OK para alternar",
+                list.Key));
+        }
+
+        OpenSubPicker(
+            "Listas MDBList na Biblioteca",
+            "user",
+            string.Empty,
+            choices,
+            key =>
+            {
+                var nextHidden = new HashSet<string>(_settings.MdbListHiddenListKeys ?? new List<string>(), StringComparer.OrdinalIgnoreCase);
+                bool nowHidden;
+                if (nextHidden.Contains(key))
+                {
+                    nextHidden.Remove(key);
+                    nowHidden = false;
+                }
+                else
+                {
+                    nextHidden.Add(key);
+                    nowHidden = true;
+                }
+                UpdateSettings(_settings with { MdbListHiddenListKeys = nextHidden.ToList() });
+                var title = _mdbListLists.FirstOrDefault(l => string.Equals(l.Key, key, StringComparison.OrdinalIgnoreCase))?.Title ?? key;
+                SetStatus($"Lista '{title}' {(nowHidden ? "ocultada" : "exibida")} na Biblioteca.");
+                OpenMdbListListsVisibilityPicker();
+            });
+    }
+
+    private static string FormatMdbListProviderName(string key) => (key ?? string.Empty).Trim().ToLowerInvariant() switch
+    {
+        "imdb" => "IMDb",
+        "trakt" => "Trakt",
+        "tmdb" => "TMDb",
+        "tomatoes" => "Rotten Tomatoes",
+        "audience" => "Audience (Popcorn)",
+        "letterboxd" => "Letterboxd",
+        "metacritic" => "Metacritic",
+        "mal" => "MyAnimeList",
+        _ => key
     };
 
     private static string FormatAccent(string accent) => accent switch

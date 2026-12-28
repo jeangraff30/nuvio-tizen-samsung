@@ -265,9 +265,10 @@ public sealed partial class PocMainShell : IDisposable
         _isEmulator = isEmulator;
 
         var trackingHttp = new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
+        var cacheDir = global::Tizen.Applications.Application.Current.DirectoryInfo.Cache;
         _trakt = new TraktClient(trackingHttp, NuvioBuildConfig.TraktClientId, NuvioBuildConfig.TraktClientSecret);
         _simkl = new SimklClient(trackingHttp, NuvioBuildConfig.SimklClientId, NuvioBuildConfig.SimklClientSecret);
-        _mdbList = new MdbListClient(trackingHttp, NuvioBuildConfig.MdbListClientId);
+        _mdbList = new MdbListClient(trackingHttp, NuvioBuildConfig.MdbListClientId, cacheDir);
 
         L.SetLanguage(_store.Current.Settings.AppLanguage);
         NuvioThemeTokens.ApplyAccentTheme(_store.Current.Settings.AccentTheme);

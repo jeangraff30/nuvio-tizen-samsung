@@ -1405,6 +1405,11 @@ public sealed partial class PocMainShell
                 catch { /* ignore */ }
             }
         }
+
+        if (targetEntry is not null)
+        {
+            _ = ClearMdbListPlaybackAsync(targetEntry.ContentId, targetEntry.ContentType, targetEntry.Season, targetEntry.Episode);
+        }
     }
 
     private async Task OpenPersonDetailAsync(CastMemberItem member)

@@ -57,7 +57,8 @@ public sealed partial class PocMainShell
             premiumizeAuthConfigured: !string.IsNullOrWhiteSpace(NuvioBuildConfig.PremiumizeClientId),
             mdbListSession: st.MdbListSession,
             mdbListConfigured: _mdbList.IsConfigured,
-            mdbListEnvApiKeyConfigured: !string.IsNullOrWhiteSpace(NuvioBuildConfig.MdbListApiKey));
+            mdbListEnvApiKeyConfigured: !string.IsNullOrWhiteSpace(NuvioBuildConfig.MdbListApiKey),
+            mdbListLists: st.MdbListLists);
     }
 
     private async Task StartDebridDeviceAuthFlowAsync(string providerId)
@@ -505,17 +506,23 @@ public sealed partial class PocMainShell
 
         var snap = await _mdbList.PullSyncSnapshotAsync(session).ConfigureAwait(false);
         var (addedWatched, addedLib, addedPb) = MergeTrackingSnapshot(snap);
-        NuvioDiagnosticsLog.Write("MDBLIST", $"MDBList sync: +{addedWatched} assistidos, +{addedLib} biblioteca, +{addedPb} em andamento");
+        var lists = await _mdbList.PullUserListsAsync(session).ConfigureAwait(false);
+        if (lists.Count > 0 || _store.Current.MdbListLists.Count > 0)
+        {
+            _store.Update(s => s with { MdbListLists = lists });
+        }
+        NuvioDiagnosticsLog.Write("MDBLIST", $"MDBList sync: +{addedWatched} assistidos, +{addedLib} biblioteca, +{addedPb} em andamento, {lists.Count} listas");
         if (addedPb > 0 || addedWatched > 0) _ = EnrichContinueWatchingMetadataAsync();
-        if (showToast || addedPb > 0 || addedWatched > 0 || addedLib > 0)
+        if (showToast || addedPb > 0 || addedWatched > 0 || addedLib > 0 || lists.Count > 0)
         {
             UiThreadDispatcher.Post(() =>
             {
                 PushHomeDataToUi(_loadedManifests.Count);
                 RefreshLibraryView();
+                BindSettingsViewState();
                 if (showToast)
                 {
-                    _settingsView.SetStatus($"MDBList sincronizado: +{addedWatched} assistidos, +{addedLib} biblioteca, +{addedPb} em andamento.");
+                    _settingsView.SetStatus($"MDBList sincronizado: +{addedWatched} assistidos, +{addedLib} biblioteca, +{addedPb} em andamento, {lists.Count} listas.");
                 }
             });
         }
@@ -524,14 +531,127 @@ public sealed partial class PocMainShell
     private async Task DisconnectMdbListAsync()
     {
         var cur = _store.Current.MdbListSession;
-        _store.Update(s => s with { MdbListSession = null });
+        _store.Update(s => s with { MdbListSession = null, MdbListLists = new List<MdbListLibraryList>() });
         _mdbList.ClearRatingsCache();
         await _mdbList.RevokeAsync(cur).ConfigureAwait(false);
         UiThreadDispatcher.Post(() =>
         {
             BindSettingsViewState();
+            RefreshLibraryView();
             _settingsView.SetStatus("MDBList desconectado.");
         });
+    }
+
+    private async Task ClearMdbListPlaybackAsync(string contentId, string contentType, int? season, int? episode)
+    {
+        try
+        {
+            var mdbSess = _store.Current.MdbListSession;
+            if (mdbSess is not { IsAuthenticated: true }) return;
+            var valid = await _mdbList.EnsureValidSessionAsync(mdbSess).ConfigureAwait(false);
+            if (valid is null) return;
+            if (!ReferenceEquals(valid, mdbSess)) _store.Update(s => s with { MdbListSession = valid });
+            bool ok = await _mdbList.ClearPlaybackAsync(valid, contentId, contentType, season, episode).ConfigureAwait(false);
+            NuvioDiagnosticsLog.Write("MDBLIST", $"ClearPlayback {contentId} (S{season}E{episode}) -> {(ok ? "OK" : "FAIL")}");
+        }
+        catch (Exception ex)
+        {
+            NuvioDiagnosticsLog.Write("MDBLIST", $"ClearPlayback exceção: {ex.Message}");
+        }
+    }
+
+    public async Task<(bool Ok, string Message)> SaveMdbListApiKeyFromLanAsync(string apiKey)
+    {
+        var trimmed = (apiKey ?? string.Empty).Trim();
+        if (string.IsNullOrWhiteSpace(trimmed))
+        {
+            _store.Update(s => s with { Settings = s.Settings with { MdbListApiKey = string.Empty } });
+            _mdbList.ClearRatingsCache();
+            UiThreadDispatcher.Post(() =>
+            {
+                BindSettingsViewState();
+                _homeView.SetMdbListHeroRatings(null, _store.Current.Settings);
+                _settingsView.SetStatus("MDBList API Key removida.");
+            });
+            return (true, "API Key do MDBList removida.");
+        }
+
+        var (valid, username, isSupporter) = await _mdbList.ValidateApiKeyAsync(trimmed).ConfigureAwait(false);
+        if (!valid)
+        {
+            return (false, "API Key do MDBList inválida. Verifique a chave em mdblist.com/preferences.");
+        }
+
+        _store.Update(s => s with { Settings = s.Settings with { MdbListApiKey = trimmed, MdbListEnabled = true } });
+        _mdbList.ClearRatingsCache();
+        UiThreadDispatcher.Post(() =>
+        {
+            BindSettingsViewState();
+            _ = PrefetchHomeHeroMdbListRatingsAsync();
+            _settingsView.SetStatus($"MDBList API Key validada{(string.IsNullOrWhiteSpace(username) ? "" : $" (@{username})")}.");
+        });
+        string tier = isSupporter ? " (Supporter)" : string.Empty;
+        return (true, $"MDBList conectado via API Key{(string.IsNullOrWhiteSpace(username) ? "" : $" (@{username})")}{tier}.");
+    }
+
+    private async Task PrefetchHomeHeroMdbListRatingsAsync()
+    {
+        try
+        {
+            var state = _store.Current;
+            var settings = state.Settings;
+            if (!settings.MdbListEnabled || !settings.MdbListShowOnHero)
+            {
+                UiThreadDispatcher.Post(() => _homeView.SetMdbListHeroRatings(null, settings));
+                return;
+            }
+
+            var mdbSess = state.MdbListSession;
+            var apiKey = ResolveMdbListApiKey(settings);
+            if (mdbSess is not { IsAuthenticated: true } && string.IsNullOrWhiteSpace(apiKey)) return;
+
+            if (mdbSess is { IsAuthenticated: true })
+            {
+                var valid = await _mdbList.EnsureValidSessionAsync(mdbSess).ConfigureAwait(false);
+                if (valid is not null && !ReferenceEquals(valid, mdbSess))
+                {
+                    _store.Update(s => s with { MdbListSession = valid });
+                }
+                mdbSess = valid;
+            }
+
+            var heroTargets = _currentCatalogRows
+                .SelectMany(r => r.Items.Take(5))
+                .Where(i => !string.IsNullOrWhiteSpace(i.Id))
+                .GroupBy(i => i.Id, StringComparer.OrdinalIgnoreCase)
+                .Select(g => g.First())
+                .Take(20)
+                .Select(i => (Id: !string.IsNullOrWhiteSpace(i.ImdbId) ? i.ImdbId : i.Id, Type: string.IsNullOrWhiteSpace(i.Type) ? "movie" : i.Type))
+                .ToList();
+            if (heroTargets.Count == 0) return;
+
+            var batch = await _mdbList.GetRatingsBatchAsync(heroTargets, mdbSess, apiKey).ConfigureAwait(false);
+            if (batch.Count == 0) return;
+
+            // Também indexa pelo CatalogItem.Id caso o target tenha usado ImdbId
+            var indexed = new Dictionary<string, MdbListRatings>(batch, StringComparer.OrdinalIgnoreCase);
+            foreach (var row in _currentCatalogRows)
+            {
+                foreach (var item in row.Items.Take(5))
+                {
+                    if (!string.IsNullOrWhiteSpace(item.ImdbId) && batch.TryGetValue(item.ImdbId, out var r) && !string.IsNullOrWhiteSpace(item.Id))
+                    {
+                        indexed[item.Id] = r;
+                    }
+                }
+            }
+
+            UiThreadDispatcher.Post(() => _homeView.SetMdbListHeroRatings(indexed, _store.Current.Settings));
+        }
+        catch (Exception ex)
+        {
+            NuvioDiagnosticsLog.Write("MDBLIST", $"PrefetchHomeHeroMdbListRatings exceção: {ex.Message}");
+        }
     }
 
     private async Task SendTrackingScrobbleAsync(string action, StreamPlaybackRequest req, double progressPercent)

@@ -97,7 +97,11 @@ internal sealed class Program : NUIApplication
             RemoveAddonAsync = url =>
                 _shell is not null ? _shell.RemoveAddonAsync(url) : Task.CompletedTask,
             SearchRequested = query =>
-                UiThreadDispatcher.Post(() => _shell?.TriggerRemoteSearch(query))
+                UiThreadDispatcher.Post(() => _shell?.TriggerRemoteSearch(query)),
+            SaveMdbListApiKeyAsync = key =>
+                _shell is not null
+                    ? _shell.SaveMdbListApiKeyFromLanAsync(key)
+                    : Task.FromResult((false, "App ainda inicializando."))
         };
 
         // Segurança: desligado por padrão na inicialização (zero portas abertas na LAN).

@@ -28,6 +28,8 @@ public sealed class LibraryView : View
     private readonly TextLabel _filterMoviesLbl;
     private readonly NuvioFocusableCard _filterSeriesBtn;
     private readonly TextLabel _filterSeriesLbl;
+    private readonly View _mdbListsRow;
+    private readonly List<(NuvioFocusableCard Btn, TextLabel Lbl, string Key)> _mdbListPills = new();
     private readonly TextLabel _statusLabel;
     private readonly NuvioVerticalList _gridList;
 
@@ -35,6 +37,8 @@ public sealed class LibraryView : View
     private readonly List<List<(ImageView Img, string? Url)>> _rowImageTargets = new();
     private readonly HashSet<int> _hydratedRows = new();
     private IReadOnlyList<LibraryItem> _allItems = Array.Empty<LibraryItem>();
+    private IReadOnlyList<MdbListLibraryList> _mdbLists = Array.Empty<MdbListLibraryList>();
+    private string _activeSourceKey = "library";
     private string _filter = "all";
     private View? _topNavReturnTarget;
     private bool _gridDirty = true;
@@ -80,6 +84,22 @@ public sealed class LibraryView : View
         _filterMoviesBtn.LeftFocusableView = _filterAllBtn;
         _filterMoviesBtn.RightFocusableView = _filterSeriesBtn;
         _filterSeriesBtn.LeftFocusableView = _filterMoviesBtn;
+
+        _mdbListsRow = new View
+        {
+            Position = new Position(PaddingLeft, 162),
+            Size = new Size(1712, 46),
+            BackgroundColor = Color.Transparent,
+            ClippingMode = ClippingModeType.ClipToBoundingBox,
+            Layout = new LinearLayout
+            {
+                LinearOrientation = LinearLayout.Orientation.Horizontal,
+                CellPadding = new Size2D(12, 0),
+                VerticalAlignment = VerticalAlignment.Center
+            }
+        };
+        _mdbListsRow.Hide();
+        Add(_mdbListsRow);
 
         _statusLabel = new TextLabel
         {
@@ -135,6 +155,117 @@ public sealed class LibraryView : View
         }
     }
 
+    public void UpdateMdbListLists(IReadOnlyList<MdbListLibraryList> lists, IReadOnlyList<string>? hiddenKeys = null, bool renderNow = false)
+    {
+        var hidden = hiddenKeys is { Count: > 0 }
+            ? new HashSet<string>(hiddenKeys, StringComparer.OrdinalIgnoreCase)
+            : null;
+        _mdbLists = lists
+            .Where(l => hidden is null || !hidden.Contains(l.Key))
+            .ToList();
+        if (_activeSourceKey != "library" && !_mdbLists.Any(l => string.Equals(l.Key, _activeSourceKey, StringComparison.OrdinalIgnoreCase)))
+        {
+            _activeSourceKey = "library";
+        }
+        RebuildMdbListPills();
+        _gridDirty = true;
+        if (renderNow || Visibility)
+        {
+            RebuildGrid();
+        }
+    }
+
+    private void RebuildMdbListPills()
+    {
+        foreach (var (btn, _, _) in _mdbListPills)
+        {
+            _mdbListsRow.Remove(btn);
+            btn.Dispose();
+        }
+        _mdbListPills.Clear();
+
+        if (_mdbLists.Count == 0)
+        {
+            _mdbListsRow.Hide();
+            _gridList.Position = new Position(0, 174);
+            _gridList.Size = new Size(NuvioThemeTokens.ViewportWidth, NuvioThemeTokens.ViewportHeight - 174f);
+            return;
+        }
+
+        _mdbListsRow.Show();
+        _gridList.Position = new Position(0, 224);
+        _gridList.Size = new Size(NuvioThemeTokens.ViewportWidth, NuvioThemeTokens.ViewportHeight - 224f);
+
+        var entries = new List<(string Key, string Label)> { ("library", "Minha Biblioteca") };
+        foreach (var l in _mdbLists.Take(8))
+        {
+            entries.Add((l.Key, l.Name));
+        }
+
+        for (int i = 0; i < entries.Count; i++)
+        {
+            var (key, label) = entries[i];
+            float pillW = Math.Clamp(label.Length * 11.5f + 38f, 128f, 280f);
+            var btn = new NuvioFocusableCard(
+                width: pillW,
+                height: 40f,
+                normalBackground: new Color(1f, 1f, 1f, 0.12f),
+                focusedBackground: Color.White,
+                focusRingColor: Color.Transparent,
+                cornerRadius: 20f,
+                focusedScale: 1.05f,
+                borderless: true,
+                enableDepthShadow: false,
+                animateBackgroundFill: true);
+            var lbl = new TextLabel
+            {
+                Size = new Size(pillW, 40f),
+                Text = label,
+                FontFamily = NuvioThemeTokens.PrimaryFontFamily,
+                PixelSize = 18.5f,
+                TextColor = Color.White,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+                Ellipsis = true
+            };
+            NuvioUiComponents.ApplyFontWeight(lbl, "bold");
+            btn.Add(lbl);
+            var capturedKey = key;
+            btn.FocusGained += (_, _) => lbl.TextColor = NuvioThemeTokens.FromHex("#111113");
+            btn.FocusLost += (_, _) => lbl.TextColor = _activeSourceKey == capturedKey ? Color.White : new Color(1f, 1f, 1f, 0.78f);
+            btn.Activated += (_, _) =>
+            {
+                _activeSourceKey = capturedKey;
+                UpdateMdbListPillColors();
+                RebuildGrid();
+            };
+            if (i == 0) btn.KeyEvent += OnLeftEdgeOpenSidebar;
+            btn.UpFocusableView = _filterAllBtn;
+            _mdbListsRow.Add(btn);
+            _mdbListPills.Add((btn, lbl, key));
+        }
+
+        for (int i = 0; i < _mdbListPills.Count; i++)
+        {
+            if (i > 0) _mdbListPills[i].Btn.LeftFocusableView = _mdbListPills[i - 1].Btn;
+            if (i + 1 < _mdbListPills.Count) _mdbListPills[i].Btn.RightFocusableView = _mdbListPills[i + 1].Btn;
+        }
+        UpdateMdbListPillColors();
+    }
+
+    private void UpdateMdbListPillColors()
+    {
+        foreach (var (btn, lbl, key) in _mdbListPills)
+        {
+            bool active = string.Equals(_activeSourceKey, key, StringComparison.OrdinalIgnoreCase);
+            btn.UpdateNormalBackground(active ? new Color(1f, 1f, 1f, 0.28f) : new Color(1f, 1f, 1f, 0.11f));
+            if (!btn.HasFocus())
+            {
+                lbl.TextColor = active ? Color.White : new Color(1f, 1f, 1f, 0.78f);
+            }
+        }
+    }
+
     public void EnsureRendered()
     {
         if (_gridDirty)
@@ -158,7 +289,11 @@ public sealed class LibraryView : View
         _rowImageTargets.Clear();
         _hydratedRows.Clear();
 
-        var filtered = _allItems
+        IReadOnlyList<LibraryItem> sourceItems = _activeSourceKey == "library"
+            ? _allItems
+            : (_mdbLists.FirstOrDefault(l => string.Equals(l.Key, _activeSourceKey, StringComparison.OrdinalIgnoreCase))?.Items ?? (IReadOnlyList<LibraryItem>)Array.Empty<LibraryItem>());
+
+        var filtered = sourceItems
             .Where(i => _filter == "all" || i.Type.Equals(_filter, StringComparison.OrdinalIgnoreCase))
             .ToList();
 
@@ -222,12 +357,13 @@ public sealed class LibraryView : View
         }
 
         // Navegação vertical entre linhas e filtros
+        View topRowUpTarget = _mdbListPills.Count > 0 ? _mdbListPills[0].Btn : _filterAllBtn;
         for (int r = 0; r < _gridCards.Count; r++)
         {
             for (int c = 0; c < _gridCards[r].Count; c++)
             {
                 _gridCards[r][c].UpFocusableView = r == 0
-                    ? _filterAllBtn
+                    ? topRowUpTarget
                     : _gridCards[r - 1][Math.Min(c, _gridCards[r - 1].Count - 1)];
 
                 if (r + 1 < _gridCards.Count)
@@ -237,11 +373,19 @@ public sealed class LibraryView : View
             }
         }
 
-        if (_gridCards.Count > 0 && _gridCards[0].Count > 0)
+        View? filterDownTarget = _mdbListPills.Count > 0
+            ? _mdbListPills[0].Btn
+            : (_gridCards.Count > 0 && _gridCards[0].Count > 0 ? _gridCards[0][0] : null);
+        _filterAllBtn.DownFocusableView = filterDownTarget;
+        _filterMoviesBtn.DownFocusableView = filterDownTarget;
+        _filterSeriesBtn.DownFocusableView = filterDownTarget;
+        if (_mdbListPills.Count > 0)
         {
-            _filterAllBtn.DownFocusableView = _gridCards[0][0];
-            _filterMoviesBtn.DownFocusableView = _gridCards[0][0];
-            _filterSeriesBtn.DownFocusableView = _gridCards[0][0];
+            View? gridFirst = _gridCards.Count > 0 && _gridCards[0].Count > 0 ? _gridCards[0][0] : null;
+            foreach (var (btn, _, _) in _mdbListPills)
+            {
+                btn.DownFocusableView = gridFirst;
+            }
         }
 
         int hydrateRow = 0;

@@ -1,3 +1,5 @@
+using System.Globalization;
+using Nuvio.Tizen.Core.Models;
 using Nuvio.Tizen.Poc.Theme;
 using Tizen.NUI;
 using Tizen.NUI.BaseComponents;
@@ -750,5 +752,132 @@ public static class NuvioUiComponents
         }
 
         return (host, width, ApplyFocus);
+    }
+
+    /// <summary>Populates a horizontal strip with Apple TV Liquid Glass MDBList rating pills using official SVG/PNG icons.</summary>
+    public static int PopulateMdbListRatingsStrip(View container, MdbListRatings? ratings, AppUserSettings settings, bool compact = false)
+    {
+        while (container.ChildCount > 0)
+        {
+            var ch = container.GetChildAt(0);
+            container.Remove(ch);
+            ch.Dispose();
+        }
+
+        if (!settings.MdbListEnabled || ratings is null || !ratings.HasAnyRating)
+        {
+            return 0;
+        }
+
+        int count = 0;
+        float pillH = compact ? 28f : 31f;
+        float iconH = compact ? 16f : 18f;
+        float fontPx = compact ? 16.5f : 17.5f;
+
+        foreach (var provider in settings.GetEffectiveMdbListRatingOrder())
+        {
+            string? iconFile = null;
+            float iconW = iconH;
+            string? scoreText = null;
+
+            switch (provider)
+            {
+                case "imdb" when settings.MdbListShowImdb && ratings.Imdb is > 0:
+                    iconFile = "imdb_logo_2016.svg";
+                    iconW = compact ? 28f : 32f;
+                    scoreText = ratings.Imdb.Value.ToString("0.0", CultureInfo.InvariantCulture);
+                    break;
+                case "trakt" when settings.MdbListShowTrakt && ratings.Trakt is > 0:
+                    iconFile = "mdblist_trakt.svg";
+                    scoreText = $"{ratings.Trakt.Value}%";
+                    break;
+                case "tmdb" when settings.MdbListShowTmdb && ratings.Tmdb is > 0:
+                    iconFile = "mdblist_tmdb.svg";
+                    iconW = compact ? 22f : 25f;
+                    scoreText = $"{ratings.Tmdb.Value}%";
+                    break;
+                case "tomatoes" when settings.MdbListShowTomatoes && ratings.Tomatoes is > 0:
+                    iconFile = ratings.TomatoesCertified
+                        ? "mdblist_tomatoes_certified.svg"
+                        : (ratings.Tomatoes.Value < 60 ? "mdblist_tomatoes_rotten.svg" : "mdblist_tomatoes.svg");
+                    scoreText = $"{ratings.Tomatoes.Value}%";
+                    break;
+                case "audience" when settings.MdbListShowAudience && ratings.Audience is > 0:
+                    iconFile = ratings.AudienceCertified
+                        ? "mdblist_audience_verified_hot.png"
+                        : (ratings.Audience.Value < 60 ? "mdblist_audience_stale.png" : "mdblist_audience.png");
+                    scoreText = $"{ratings.Audience.Value}%";
+                    break;
+                case "letterboxd" when settings.MdbListShowLetterboxd && ratings.Letterboxd is > 0:
+                    iconFile = "mdblist_letterboxd.svg";
+                    iconW = compact ? 22f : 24f;
+                    scoreText = ratings.Letterboxd.Value.ToString("0.0", CultureInfo.InvariantCulture);
+                    break;
+                case "metacritic" when settings.MdbListShowMetacritic && ratings.Metacritic is > 0:
+                    iconFile = "mdblist_metacritic.png";
+                    scoreText = ratings.Metacritic.Value.ToString(CultureInfo.InvariantCulture);
+                    break;
+                case "mal" when settings.MdbListShowMal && ratings.Mal is > 0:
+                    iconFile = "mdblist_mal.svg";
+                    iconW = compact ? 22f : 24f;
+                    scoreText = ratings.Mal.Value.ToString("0.0", CultureInfo.InvariantCulture);
+                    break;
+            }
+
+            if (iconFile is null || scoreText is null) continue;
+            container.Add(CreateMdbListGlassPill(iconFile, iconW, iconH, scoreText, pillH, fontPx));
+            count++;
+        }
+
+        return count;
+    }
+
+    private static View CreateMdbListGlassPill(string iconFile, float iconW, float iconH, string scoreText, float pillH, float fontPx)
+    {
+        float padL = 9f;
+        float gap = 6f;
+        float padR = 10f;
+        float scoreW = MathF.Ceiling(EstimateBoldTextWidth(scoreText, fontPx)) + 4f;
+        float totalW = padL + iconW + gap + scoreW + padR;
+
+        var pill = new View
+        {
+            Size = new Size(totalW, pillH),
+            BackgroundColor = new Color(0.10f, 0.11f, 0.15f, 0.58f),
+            CornerRadius = NuvioThemeTokens.UniformRadius(pillH * 0.5f),
+            CornerRadiusPolicy = VisualTransformPolicyType.Absolute,
+            BorderlineWidth = 1.0f,
+            BorderlineColor = new Color(1f, 1f, 1f, 0.18f)
+        };
+
+        var iconPath = IconPath(iconFile);
+        var icon = new ImageView
+        {
+            Position = new Position(padL, (pillH - iconH) * 0.5f),
+            Size = new Size(iconW, iconH),
+            ResourceUrl = iconPath,
+            FittingMode = FittingModeType.ShrinkToFit,
+            DesiredWidth = (int)MathF.Ceiling(iconW * 2f),
+            DesiredHeight = (int)MathF.Ceiling(iconH * 2f)
+        };
+        pill.Add(icon);
+
+        var valLbl = new TextLabel
+        {
+            Position = new Position(padL + iconW + gap, 0f),
+            Size = new Size(scoreW, pillH),
+            Text = scoreText,
+            FontFamily = NuvioThemeTokens.PrimaryFontFamily,
+            PixelSize = fontPx,
+            TextColor = new Color(1f, 1f, 1f, 0.96f),
+            TextShadow = new TextShadow(new Color(0f, 0f, 0f, 0.35f), new Vector2(0f, 1f), 3f),
+            VerticalAlignment = VerticalAlignment.Center,
+            MultiLine = false,
+            Ellipsis = false
+        };
+        ApplyFontWeight(valLbl, "bold");
+        pill.Add(valLbl);
+
+        return pill;
     }
 }

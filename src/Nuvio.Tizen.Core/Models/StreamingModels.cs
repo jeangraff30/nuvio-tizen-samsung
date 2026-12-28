@@ -918,6 +918,7 @@ public sealed record AppUserSettings
     public bool MdbListEnabled { get; init; } = true;
     public string MdbListApiKey { get; init; } = string.Empty;
     public bool MdbListScrobbleEnabled { get; init; } = true;
+    public bool MdbListShowOnHero { get; init; }
     public bool MdbListShowImdb { get; init; } = true;
     public bool MdbListShowTrakt { get; init; } = true;
     public bool MdbListShowTmdb { get; init; } = true;
@@ -926,12 +927,35 @@ public sealed record AppUserSettings
     public bool MdbListShowLetterboxd { get; init; } = true;
     public bool MdbListShowMetacritic { get; init; } = true;
     public bool MdbListShowMal { get; init; } = true;
+    public List<string> MdbListRatingOrder { get; init; } = new();
+    public List<string> MdbListHiddenListKeys { get; init; } = new();
     public bool AmbientModeEnabled { get; init; } = true;
     public int AmbientModeTimeoutMinutes { get; init; } = AmbientModeConstants.DefaultTimeoutMinutes;
     public List<string> AmbientModeCatalogKeys { get; init; } = new();
     public bool DebridEnabled { get; init; } = true;
     public string PreferredDebridProvider { get; init; } = "auto";
     public int DebridPreResolveLimit { get; init; } = 2;
+
+    public IReadOnlyList<string> GetEffectiveMdbListRatingOrder()
+    {
+        var result = new List<string>(MdbListRatings.DefaultRatingOrder.Length);
+        if (MdbListRatingOrder is { Count: > 0 })
+        {
+            foreach (var raw in MdbListRatingOrder)
+            {
+                var norm = (raw ?? string.Empty).Trim().ToLowerInvariant();
+                if (Array.IndexOf(MdbListRatings.DefaultRatingOrder, norm) >= 0 && !result.Contains(norm))
+                {
+                    result.Add(norm);
+                }
+            }
+        }
+        foreach (var def in MdbListRatings.DefaultRatingOrder)
+        {
+            if (!result.Contains(def)) result.Add(def);
+        }
+        return result;
+    }
 }
 
 public sealed record TraktAuthSession
@@ -986,6 +1010,16 @@ public sealed record MdbListRatings
         Audience is > 0 || Letterboxd is > 0 || Metacritic is > 0 || Mal is > 0;
 }
 
+public sealed record MdbListLibraryList
+{
+    public string Key { get; init; } = string.Empty;
+    public long Id { get; init; }
+    public string Name { get; init; } = string.Empty;
+    public string Kind { get; init; } = "personal"; // personal, dynamic, external, liked
+    public string? Description { get; init; }
+    public List<LibraryItem> Items { get; init; } = new();
+}
+
 public sealed record RememberedStreamSource
 {
     public string SeriesKey { get; init; } = string.Empty;
@@ -1014,6 +1048,7 @@ public sealed record AppPersistedState
     public DateTimeOffset? LastSyncAtUtc { get; init; }
     public List<WatchProgressEntry> WatchProgress { get; init; } = new();
     public List<LibraryItem> LibraryItems { get; init; } = new();
+    public List<MdbListLibraryList> MdbListLists { get; init; } = new();
     public List<WatchedItemEntry> WatchedItems { get; init; } = new();
     public List<HomeCatalogOrderEntry> HomeCatalogOrder { get; init; } = new();
     public List<SyncedCollectionSummary> Collections { get; init; } = new();
