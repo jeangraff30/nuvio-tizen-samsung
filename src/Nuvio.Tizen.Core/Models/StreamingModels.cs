@@ -1090,6 +1090,7 @@ public sealed record SyncPullResult
     public DebridKeys DebridKeys { get; init; } = new();
     public string MdbListApiKey { get; init; } = string.Empty;
     public string AnimeSkipClientId { get; init; } = string.Empty;
+    public HashSet<string> PulledCredentialProviders { get; init; } = new(StringComparer.OrdinalIgnoreCase);
     public string? ProfileSettingsBlobJson { get; init; }
     public List<WatchProgressEntry> WatchProgress { get; init; } = new();
     public List<LibraryItem> LibraryItems { get; init; } = new();

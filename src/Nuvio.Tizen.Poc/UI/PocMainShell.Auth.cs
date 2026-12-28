@@ -200,25 +200,26 @@ public sealed partial class PocMainShell
                     }
                 }
 
+                var pulledCreds = result.PulledCredentialProviders;
                 var keys = prev.DebridKeys with
                 {
-                    TorboxApiKey = !string.IsNullOrWhiteSpace(result.DebridKeys.TorboxApiKey)
+                    TorboxApiKey = pulledCreds.Contains("debrid:torbox")
                         ? result.DebridKeys.TorboxApiKey
-                        : prev.DebridKeys.TorboxApiKey,
-                    PremiumizeApiKey = !string.IsNullOrWhiteSpace(result.DebridKeys.PremiumizeApiKey)
+                        : (!string.IsNullOrWhiteSpace(result.DebridKeys.TorboxApiKey) ? result.DebridKeys.TorboxApiKey : prev.DebridKeys.TorboxApiKey),
+                    PremiumizeApiKey = pulledCreds.Contains("debrid:premiumize")
                         ? result.DebridKeys.PremiumizeApiKey
-                        : prev.DebridKeys.PremiumizeApiKey,
-                    RealDebridApiKey = !string.IsNullOrWhiteSpace(result.DebridKeys.RealDebridApiKey)
+                        : (!string.IsNullOrWhiteSpace(result.DebridKeys.PremiumizeApiKey) ? result.DebridKeys.PremiumizeApiKey : prev.DebridKeys.PremiumizeApiKey),
+                    RealDebridApiKey = pulledCreds.Contains("debrid:realdebrid")
                         ? result.DebridKeys.RealDebridApiKey
-                        : prev.DebridKeys.RealDebridApiKey
+                        : (!string.IsNullOrWhiteSpace(result.DebridKeys.RealDebridApiKey) ? result.DebridKeys.RealDebridApiKey : prev.DebridKeys.RealDebridApiKey)
                 };
 
                 var nextSettings = NuvioSupabaseClient.ApplyProfileSettingsBlob(prev.Settings, result.ProfileSettingsBlobJson);
-                if (!string.IsNullOrWhiteSpace(result.MdbListApiKey))
+                if (pulledCreds.Contains("mdblist") || !string.IsNullOrWhiteSpace(result.MdbListApiKey))
                 {
                     nextSettings = nextSettings with { MdbListApiKey = result.MdbListApiKey };
                 }
-                if (!string.IsNullOrWhiteSpace(result.AnimeSkipClientId))
+                if (pulledCreds.Contains("animeskip") || !string.IsNullOrWhiteSpace(result.AnimeSkipClientId))
                 {
                     nextSettings = nextSettings with { AnimeSkipClientId = result.AnimeSkipClientId };
                 }

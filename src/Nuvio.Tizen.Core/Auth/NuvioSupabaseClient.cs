@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
@@ -18,6 +19,8 @@ public sealed class NuvioSupabaseClient : IDisposable
 {
     private readonly HttpClient _http;
     private readonly bool _ownsHttp;
+    private readonly ConcurrentDictionary<int, string> _cachedHomeCatalogBlobs = new();
+    private readonly ConcurrentDictionary<int, string> _cachedProfileSettingsBlobs = new();
 
     public NuvioSupabaseClient(HttpClient? httpClient = null)
     {
@@ -498,6 +501,7 @@ public sealed class NuvioSupabaseClient : IDisposable
         string realDebrid = string.Empty;
         string mdbListApiKey = string.Empty;
         string animeSkipClientId = string.Empty;
+        var pulledCredentialProviders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var credsTask = Task.Run(async () =>
         {
         try
@@ -508,6 +512,10 @@ public sealed class NuvioSupabaseClient : IDisposable
                 foreach (var row in credArr.OfType<JsonObject>())
                 {
                     var provider = GetString(row, "provider").Trim().ToLowerInvariant();
+                    if (!string.IsNullOrWhiteSpace(provider))
+                    {
+                        pulledCredentialProviders.Add(provider);
+                    }
                     var credJson = row["credential_json"] as JsonObject;
                     var apiKey = credJson is null ? string.Empty : GetString(credJson, "api_key").Trim();
                     switch (provider)
@@ -551,6 +559,10 @@ public sealed class NuvioSupabaseClient : IDisposable
             }.ToJsonString();
             var hcBody = await ExecuteAuthed(HttpMethod.Post, "/rest/v1/rpc/sync_pull_home_catalog_settings", hcPayload).ConfigureAwait(false);
             var hcObj = FirstObject(hcBody);
+            if (hcObj?["settings_json"] is JsonObject hcSettingsObj)
+            {
+                _cachedHomeCatalogBlobs[activeProfile.Id] = hcSettingsObj.ToJsonString();
+            }
             if (hcObj?["settings_json"]?["items"] is JsonArray hcItems)
             {
                 foreach (var item in hcItems.OfType<JsonObject>())
@@ -763,6 +775,7 @@ public sealed class NuvioSupabaseClient : IDisposable
             if (sbObj?["settings_json"] is JsonObject settingsObj)
             {
                 profileSettingsBlobJson = settingsObj.ToJsonString();
+                _cachedProfileSettingsBlobs[activeProfile.Id] = profileSettingsBlobJson;
             }
         }
         catch
@@ -791,6 +804,7 @@ public sealed class NuvioSupabaseClient : IDisposable
             },
             MdbListApiKey = mdbListApiKey,
             AnimeSkipClientId = animeSkipClientId,
+            PulledCredentialProviders = pulledCredentialProviders,
             ProfileSettingsBlobJson = profileSettingsBlobJson,
             HomeCatalogOrder = homeCatalogOrder,
             WatchProgress = watchProgress.OrderByDescending(w => w.LastWatchedMs).ToList(),
@@ -1070,6 +1084,7 @@ public sealed class NuvioSupabaseClient : IDisposable
 
     /// <summary>
     /// Push de credenciais de provedores (TorBox, Premiumize, Real-Debrid, MDBList, AnimeSkip) — paridade Android ProviderCredentialSyncService.
+    /// Sempre envia todos os 5 provedores (com string vazia quando desconectado) para limpar chaves removidas no Supabase.
     /// </summary>
     public async Task<NuvioAuthSession> PushProviderCredentialsAsync(
         NuvioServerConfig server,
@@ -1081,31 +1096,20 @@ public sealed class NuvioSupabaseClient : IDisposable
         CancellationToken ct = default)
     {
         var creds = new JsonArray();
-        void AddApiKey(string provider, string? val)
+        void AddCredential(string provider, string field, string? val)
         {
-            var clean = (val ?? string.Empty).Trim();
-            if (string.IsNullOrWhiteSpace(clean)) return;
             creds.Add(new JsonObject
             {
                 ["provider"] = provider,
-                ["credential_json"] = new JsonObject { ["api_key"] = clean }
+                ["credential_json"] = new JsonObject { [field] = (val ?? string.Empty).Trim() }
             });
         }
 
-        AddApiKey("debrid:torbox", debridKeys.TorboxApiKey);
-        AddApiKey("debrid:premiumize", debridKeys.PremiumizeApiKey);
-        AddApiKey("debrid:realdebrid", debridKeys.RealDebridApiKey);
-        AddApiKey("mdblist", mdbListApiKey);
-
-        var cleanAnimeSkip = (animeSkipClientId ?? string.Empty).Trim();
-        if (!string.IsNullOrWhiteSpace(cleanAnimeSkip))
-        {
-            creds.Add(new JsonObject
-            {
-                ["provider"] = "animeskip",
-                ["credential_json"] = new JsonObject { ["client_id"] = cleanAnimeSkip }
-            });
-        }
+        AddCredential("debrid:torbox", "api_key", debridKeys.TorboxApiKey);
+        AddCredential("debrid:premiumize", "api_key", debridKeys.PremiumizeApiKey);
+        AddCredential("debrid:realdebrid", "api_key", debridKeys.RealDebridApiKey);
+        AddCredential("mdblist", "api_key", mdbListApiKey);
+        AddCredential("animeskip", "client_id", animeSkipClientId);
 
         var payload = new JsonObject
         {
@@ -1162,6 +1166,7 @@ public sealed class NuvioSupabaseClient : IDisposable
 
     /// <summary>
     /// Push de ordem/visibilidade de catálogos da Home — paridade Android HomeCatalogSettingsSyncService.
+    /// Faz merge sobre o settings_json remoto para preservar chaves desconhecidas (ex: hide_unreleased_content) e itens is_collection=true.
     /// </summary>
     public async Task<NuvioAuthSession> PushHomeCatalogSettingsAsync(
         NuvioServerConfig server,
@@ -1170,6 +1175,47 @@ public sealed class NuvioSupabaseClient : IDisposable
         IReadOnlyList<HomeCatalogOrderEntry> entries,
         CancellationToken ct = default)
     {
+        int effectiveProfileId = profileId <= 0 ? 1 : profileId;
+        var activeSession = session;
+
+        if (!_cachedHomeCatalogBlobs.TryGetValue(effectiveProfileId, out var cachedJson))
+        {
+            try
+            {
+                var pullPayload = new JsonObject
+                {
+                    ["p_profile_id"] = effectiveProfileId,
+                    ["p_platform"] = "home_catalog_shared"
+                }.ToJsonString();
+                var (pullBody, refreshed) = await ExecuteAuthedWithRefreshAsync(
+                    server, activeSession, HttpMethod.Post, "/rest/v1/rpc/sync_pull_home_catalog_settings", pullPayload, ct).ConfigureAwait(false);
+                activeSession = refreshed;
+                var hcObj = FirstObject(pullBody);
+                if (hcObj?["settings_json"] is JsonObject remoteObj)
+                {
+                    cachedJson = remoteObj.ToJsonString();
+                    _cachedHomeCatalogBlobs[effectiveProfileId] = cachedJson;
+                }
+            }
+            catch { /* continua com objeto novo se o pull falhar */ }
+        }
+
+        var mergedSettings = !string.IsNullOrWhiteSpace(cachedJson) && JsonNode.Parse(cachedJson) is JsonObject parsedRemote
+            ? parsedRemote
+            : new JsonObject();
+
+        var preservedCollections = new List<JsonObject>();
+        if (mergedSettings["items"] is JsonArray existingItems)
+        {
+            foreach (var it in existingItems.OfType<JsonObject>())
+            {
+                if (GetBool(it, "is_collection", false))
+                {
+                    preservedCollections.Add(it.DeepClone().AsObject());
+                }
+            }
+        }
+
         var items = new JsonArray();
         for (int i = 0; i < entries.Count; i++)
         {
@@ -1186,16 +1232,23 @@ public sealed class NuvioSupabaseClient : IDisposable
                 ["is_collection"] = false
             });
         }
+        foreach (var colItem in preservedCollections)
+        {
+            items.Add(colItem);
+        }
+
+        mergedSettings["items"] = items;
 
         var payload = new JsonObject
         {
-            ["p_profile_id"] = profileId <= 0 ? 1 : profileId,
+            ["p_profile_id"] = effectiveProfileId,
             ["p_platform"] = "home_catalog_shared",
-            ["p_settings_json"] = new JsonObject { ["items"] = items }
+            ["p_settings_json"] = mergedSettings
         }.ToJsonString();
 
         var (_, nextSession) = await ExecuteAuthedWithRefreshAsync(
-            server, session, HttpMethod.Post, "/rest/v1/rpc/sync_push_home_catalog_settings", payload, ct).ConfigureAwait(false);
+            server, activeSession, HttpMethod.Post, "/rest/v1/rpc/sync_push_home_catalog_settings", payload, ct).ConfigureAwait(false);
+        _cachedHomeCatalogBlobs[effectiveProfileId] = mergedSettings.ToJsonString();
         return nextSession;
     }
 
@@ -1282,9 +1335,33 @@ public sealed class NuvioSupabaseClient : IDisposable
         return nextSession;
     }
 
+    private static JsonObject EncodeTypedPref(string type, JsonNode value) => new()
+    {
+        ["type"] = type,
+        ["value"] = value
+    };
+
+    private static JsonObject EncodeStringSetPref(IEnumerable<string> values)
+    {
+        var arr = new JsonArray();
+        foreach (var v in values.Where(s => !string.IsNullOrWhiteSpace(s)).OrderBy(s => s, StringComparer.Ordinal))
+        {
+            arr.Add(JsonValue.Create(v));
+        }
+        return EncodeTypedPref("string_set", arr);
+    }
+
+    private static JsonObject EnsureFeatureObject(JsonObject features, string featureName)
+    {
+        if (features[featureName] is JsonObject existing) return existing;
+        var created = new JsonObject();
+        features[featureName] = created;
+        return created;
+    }
+
     /// <summary>
-    /// Push de configurações portáveis do perfil (idioma, tema, legendas, Debrid, MDBList, AnimeSkip, Ambient, etc.) — paridade Android ProfileSettingsSyncService.
-    /// Exclui flags específicas de hardware local (proxy local, filtro Tizen).
+    /// Push de configurações portáveis do perfil no schema oficial Android { version: 1, features: { ... } }.
+    /// Faz merge sobre o blob remoto em cache (puxando antes se necessário) para nunca sobrescrever chaves exclusivas do Android TV.
     /// </summary>
     public async Task<NuvioAuthSession> PushProfileSettingsBlobAsync(
         NuvioServerConfig server,
@@ -1293,72 +1370,120 @@ public sealed class NuvioSupabaseClient : IDisposable
         AppUserSettings settings,
         CancellationToken ct = default)
     {
-        var ratingOrderArr = new JsonArray();
-        foreach (var r in settings.GetEffectiveMdbListRatingOrder()) ratingOrderArr.Add(JsonValue.Create(r));
-        var hiddenListsArr = new JsonArray();
-        foreach (var h in settings.MdbListHiddenListKeys) hiddenListsArr.Add(JsonValue.Create(h));
-        var ambientCatsArr = new JsonArray();
-        foreach (var a in settings.AmbientModeCatalogKeys) ambientCatsArr.Add(JsonValue.Create(a));
+        int effectiveProfileId = profileId <= 0 ? 1 : profileId;
+        var activeSession = session;
 
-        var settingsJson = new JsonObject
+        if (!_cachedProfileSettingsBlobs.TryGetValue(effectiveProfileId, out var cachedJson))
         {
-            ["app_language"] = settings.AppLanguage,
-            ["accent_theme"] = settings.AccentTheme,
-            ["preferred_audio_language"] = settings.PreferredAudioLanguage,
-            ["preferred_subtitle_language"] = settings.PreferredSubtitleLanguage,
-            ["subtitle_font_size"] = settings.SubtitleFontSize,
-            ["subtitle_color_hex"] = settings.SubtitleColorHex,
-            ["subtitle_background_alpha"] = settings.SubtitleBackgroundAlpha,
-            ["subtitle_bold"] = settings.SubtitleBold,
-            ["subtitle_outline_enabled"] = settings.SubtitleOutlineEnabled,
-            ["subtitle_outline_color_hex"] = settings.SubtitleOutlineColorHex,
-            ["subtitle_text_opacity"] = settings.SubtitleTextOpacity,
-            ["subtitle_bottom_offset"] = settings.SubtitleBottomOffset,
-            ["subtitle_sdh_filter"] = settings.SubtitleSdhFilter,
-            ["subtitle_auto_sync_enabled"] = settings.SubtitleAutoSyncEnabled,
-            ["default_playback_speed"] = settings.DefaultPlaybackSpeed,
-            ["osd_clock_enabled"] = settings.OsdClockEnabled,
-            ["pause_overlay_enabled"] = settings.PauseOverlayEnabled,
-            ["auto_next_episode"] = settings.AutoNextEpisode,
-            ["auto_play_best_source"] = settings.AutoPlayBestSource,
-            ["enrich_metadata_tmdb_ptbr"] = settings.EnrichMetadataWithTmdbPtBr,
-            ["animeskip_enabled"] = settings.AnimeSkipEnabled,
-            ["animeskip_auto_skip_intro"] = settings.AnimeSkipAutoSkipIntro,
-            ["still_watching_enabled"] = settings.StillWatchingEnabled,
-            ["still_watching_threshold"] = settings.StillWatchingThreshold,
-            ["still_watching_minutes"] = settings.StillWatchingMinutes,
-            ["trakt_scrobble_enabled"] = settings.TraktScrobbleEnabled,
-            ["simkl_scrobble_enabled"] = settings.SimklScrobbleEnabled,
-            ["mdblist_enabled"] = settings.MdbListEnabled,
-            ["mdblist_scrobble_enabled"] = settings.MdbListScrobbleEnabled,
-            ["mdblist_show_on_hero"] = settings.MdbListShowOnHero,
-            ["mdblist_show_imdb"] = settings.MdbListShowImdb,
-            ["mdblist_show_trakt"] = settings.MdbListShowTrakt,
-            ["mdblist_show_tmdb"] = settings.MdbListShowTmdb,
-            ["mdblist_show_tomatoes"] = settings.MdbListShowTomatoes,
-            ["mdblist_show_audience"] = settings.MdbListShowAudience,
-            ["mdblist_show_letterboxd"] = settings.MdbListShowLetterboxd,
-            ["mdblist_show_metacritic"] = settings.MdbListShowMetacritic,
-            ["mdblist_show_mal"] = settings.MdbListShowMal,
-            ["mdblist_rating_order"] = ratingOrderArr,
-            ["mdblist_hidden_list_keys"] = hiddenListsArr,
-            ["ambient_mode_enabled"] = settings.AmbientModeEnabled,
-            ["ambient_mode_timeout_minutes"] = settings.AmbientModeTimeoutMinutes,
-            ["ambient_mode_catalog_keys"] = ambientCatsArr,
-            ["debrid_enabled"] = settings.DebridEnabled,
-            ["preferred_debrid_provider"] = settings.PreferredDebridProvider,
-            ["debrid_pre_resolve_limit"] = settings.DebridPreResolveLimit
-        };
+            try
+            {
+                var pullPayload = new JsonObject
+                {
+                    ["p_profile_id"] = effectiveProfileId,
+                    ["p_platform"] = "tv"
+                }.ToJsonString();
+                var (pullBody, refreshed) = await ExecuteAuthedWithRefreshAsync(
+                    server, activeSession, HttpMethod.Post, "/rest/v1/rpc/sync_pull_profile_settings_blob", pullPayload, ct).ConfigureAwait(false);
+                activeSession = refreshed;
+                var sbObj = FirstObject(pullBody);
+                if (sbObj?["settings_json"] is JsonObject remoteObj)
+                {
+                    cachedJson = remoteObj.ToJsonString();
+                    _cachedProfileSettingsBlobs[effectiveProfileId] = cachedJson;
+                }
+            }
+            catch { /* continua com blob novo se o pull falhar */ }
+        }
+
+        JsonObject root;
+        if (!string.IsNullOrWhiteSpace(cachedJson) && JsonNode.Parse(cachedJson) is JsonObject parsedRemote && parsedRemote["features"] is JsonObject)
+        {
+            root = parsedRemote;
+        }
+        else
+        {
+            root = new JsonObject
+            {
+                ["version"] = 1,
+                ["features"] = new JsonObject()
+            };
+        }
+
+        root["version"] = 1;
+        var features = root["features"] as JsonObject ?? new JsonObject();
+        root["features"] = features;
+
+        // Features compatíveis com Android (merge preservando demais chaves do Android)
+        var debridFeat = EnsureFeatureObject(features, "debrid_settings");
+        debridFeat["debrid_enabled"] = EncodeTypedPref("boolean", JsonValue.Create(settings.DebridEnabled));
+        debridFeat["preferred_resolver_provider_id"] = EncodeTypedPref("string", JsonValue.Create(
+            string.Equals(settings.PreferredDebridProvider, "auto", StringComparison.OrdinalIgnoreCase) ? string.Empty : settings.PreferredDebridProvider));
+        debridFeat["instant_playback_preparation_limit"] = EncodeTypedPref("int", JsonValue.Create(settings.DebridPreResolveLimit));
+
+        var mdbFeat = EnsureFeatureObject(features, "mdblist_settings");
+        mdbFeat["mdblist_enabled"] = EncodeTypedPref("boolean", JsonValue.Create(settings.MdbListEnabled));
+        mdbFeat["mdblist_show_trakt"] = EncodeTypedPref("boolean", JsonValue.Create(settings.MdbListShowTrakt));
+        mdbFeat["mdblist_show_imdb"] = EncodeTypedPref("boolean", JsonValue.Create(settings.MdbListShowImdb));
+        mdbFeat["mdblist_show_tmdb"] = EncodeTypedPref("boolean", JsonValue.Create(settings.MdbListShowTmdb));
+        mdbFeat["mdblist_show_letterboxd"] = EncodeTypedPref("boolean", JsonValue.Create(settings.MdbListShowLetterboxd));
+        mdbFeat["mdblist_show_tomatoes"] = EncodeTypedPref("boolean", JsonValue.Create(settings.MdbListShowTomatoes));
+        mdbFeat["mdblist_show_audience"] = EncodeTypedPref("boolean", JsonValue.Create(settings.MdbListShowAudience));
+        mdbFeat["mdblist_show_metacritic"] = EncodeTypedPref("boolean", JsonValue.Create(settings.MdbListShowMetacritic));
+        mdbFeat["mdblist_show_mal"] = EncodeTypedPref("boolean", JsonValue.Create(settings.MdbListShowMal));
+
+        var animeSkipFeat = EnsureFeatureObject(features, "animeskip_settings");
+        animeSkipFeat["animeskip_enabled"] = EncodeTypedPref("boolean", JsonValue.Create(settings.AnimeSkipEnabled));
+
+        var ambientFeat = EnsureFeatureObject(features, "ambient_mode_settings");
+        ambientFeat["ambient_mode_enabled"] = EncodeTypedPref("boolean", JsonValue.Create(settings.AmbientModeEnabled));
+        ambientFeat["ambient_mode_timeout_minutes"] = EncodeTypedPref("int", JsonValue.Create(settings.AmbientModeTimeoutMinutes));
+        ambientFeat["ambient_mode_catalog_keys"] = EncodeStringSetPref(settings.AmbientModeCatalogKeys);
+
+        var tmdbFeat = EnsureFeatureObject(features, "tmdb_settings");
+        tmdbFeat["tmdb_enabled"] = EncodeTypedPref("boolean", JsonValue.Create(settings.EnrichMetadataWithTmdbPtBr));
+
+        // Bloco dedicado ao Tizen dentro de features (ignorado com segurança pelo Android, preserva 100% das preferências Tizen)
+        var tizenFeat = EnsureFeatureObject(features, "tizen_settings");
+        tizenFeat["app_language"] = EncodeTypedPref("string", JsonValue.Create(settings.AppLanguage));
+        tizenFeat["accent_theme"] = EncodeTypedPref("string", JsonValue.Create(settings.AccentTheme));
+        tizenFeat["preferred_audio_language"] = EncodeTypedPref("string", JsonValue.Create(settings.PreferredAudioLanguage));
+        tizenFeat["preferred_subtitle_language"] = EncodeTypedPref("string", JsonValue.Create(settings.PreferredSubtitleLanguage));
+        tizenFeat["subtitle_font_size"] = EncodeTypedPref("int", JsonValue.Create(settings.SubtitleFontSize));
+        tizenFeat["subtitle_color_hex"] = EncodeTypedPref("string", JsonValue.Create(settings.SubtitleColorHex));
+        tizenFeat["subtitle_background_alpha"] = EncodeTypedPref("float", JsonValue.Create(settings.SubtitleBackgroundAlpha));
+        tizenFeat["subtitle_bold"] = EncodeTypedPref("boolean", JsonValue.Create(settings.SubtitleBold));
+        tizenFeat["subtitle_outline_enabled"] = EncodeTypedPref("boolean", JsonValue.Create(settings.SubtitleOutlineEnabled));
+        tizenFeat["subtitle_outline_color_hex"] = EncodeTypedPref("string", JsonValue.Create(settings.SubtitleOutlineColorHex));
+        tizenFeat["subtitle_text_opacity"] = EncodeTypedPref("float", JsonValue.Create(settings.SubtitleTextOpacity));
+        tizenFeat["subtitle_bottom_offset"] = EncodeTypedPref("int", JsonValue.Create(settings.SubtitleBottomOffset));
+        tizenFeat["subtitle_sdh_filter"] = EncodeTypedPref("boolean", JsonValue.Create(settings.SubtitleSdhFilter));
+        tizenFeat["subtitle_auto_sync_enabled"] = EncodeTypedPref("boolean", JsonValue.Create(settings.SubtitleAutoSyncEnabled));
+        tizenFeat["default_playback_speed"] = EncodeTypedPref("float", JsonValue.Create(settings.DefaultPlaybackSpeed));
+        tizenFeat["osd_clock_enabled"] = EncodeTypedPref("boolean", JsonValue.Create(settings.OsdClockEnabled));
+        tizenFeat["pause_overlay_enabled"] = EncodeTypedPref("boolean", JsonValue.Create(settings.PauseOverlayEnabled));
+        tizenFeat["auto_next_episode"] = EncodeTypedPref("boolean", JsonValue.Create(settings.AutoNextEpisode));
+        tizenFeat["auto_play_best_source"] = EncodeTypedPref("boolean", JsonValue.Create(settings.AutoPlayBestSource));
+        tizenFeat["animeskip_auto_skip_intro"] = EncodeTypedPref("boolean", JsonValue.Create(settings.AnimeSkipAutoSkipIntro));
+        tizenFeat["still_watching_enabled"] = EncodeTypedPref("boolean", JsonValue.Create(settings.StillWatchingEnabled));
+        tizenFeat["still_watching_threshold"] = EncodeTypedPref("int", JsonValue.Create(settings.StillWatchingThreshold));
+        tizenFeat["still_watching_minutes"] = EncodeTypedPref("int", JsonValue.Create(settings.StillWatchingMinutes));
+        tizenFeat["trakt_scrobble_enabled"] = EncodeTypedPref("boolean", JsonValue.Create(settings.TraktScrobbleEnabled));
+        tizenFeat["simkl_scrobble_enabled"] = EncodeTypedPref("boolean", JsonValue.Create(settings.SimklScrobbleEnabled));
+        tizenFeat["mdblist_scrobble_enabled"] = EncodeTypedPref("boolean", JsonValue.Create(settings.MdbListScrobbleEnabled));
+        tizenFeat["mdblist_show_on_hero"] = EncodeTypedPref("boolean", JsonValue.Create(settings.MdbListShowOnHero));
+        tizenFeat["mdblist_rating_order"] = EncodeTypedPref("string", JsonValue.Create(string.Join(",", settings.GetEffectiveMdbListRatingOrder())));
+        tizenFeat["mdblist_hidden_list_keys"] = EncodeStringSetPref(settings.MdbListHiddenListKeys);
 
         var payload = new JsonObject
         {
-            ["p_profile_id"] = profileId <= 0 ? 1 : profileId,
+            ["p_profile_id"] = effectiveProfileId,
             ["p_platform"] = "tv",
-            ["p_settings_json"] = settingsJson
+            ["p_settings_json"] = root
         }.ToJsonString();
 
         var (_, nextSession) = await ExecuteAuthedWithRefreshAsync(
-            server, session, HttpMethod.Post, "/rest/v1/rpc/sync_push_profile_settings_blob", payload, ct).ConfigureAwait(false);
+            server, activeSession, HttpMethod.Post, "/rest/v1/rpc/sync_push_profile_settings_blob", payload, ct).ConfigureAwait(false);
+        _cachedProfileSettingsBlobs[effectiveProfileId] = root.ToJsonString();
         return nextSession;
     }
 
@@ -1367,69 +1492,155 @@ public sealed class NuvioSupabaseClient : IDisposable
         if (string.IsNullOrWhiteSpace(blobJson)) return current;
         try
         {
-            if (JsonNode.Parse(blobJson) is not JsonObject obj) return current;
-            static string Str(JsonObject o, string k, string fb) =>
-                o[k]?.GetValue<string?>() is { Length: > 0 } v ? v : fb;
-            static bool Bool(JsonObject o, string k, bool fb) =>
-                o[k] is JsonValue jv && jv.TryGetValue<bool>(out var b) ? b : fb;
-            static int Int(JsonObject o, string k, int fb) =>
-                o[k] is JsonValue jv && jv.TryGetValue<int>(out var n) ? n : fb;
-            static float Flt(JsonObject o, string k, float fb) =>
-                o[k] is JsonValue jv && jv.TryGetValue<float>(out var f) ? f : fb;
-            static List<string> StrList(JsonObject o, string k, List<string> fb)
+            if (JsonNode.Parse(blobJson) is not JsonObject root) return current;
+
+            static JsonNode? Unwrap(JsonObject? o, string k)
             {
-                if (o[k] is not JsonArray arr) return fb;
-                return arr.Select(x => x?.GetValue<string?>()).Where(s => !string.IsNullOrWhiteSpace(s)).Select(s => s!).ToList();
+                if (o is null) return null;
+                var node = o[k];
+                if (node is JsonObject typed && typed["value"] is not null && typed["type"] is not null)
+                {
+                    return typed["value"];
+                }
+                return node;
+            }
+            static string Str(JsonObject? o, string k, string fb) =>
+                Unwrap(o, k)?.GetValue<string?>() is { Length: > 0 } v ? v : fb;
+            static bool Bool(JsonObject? o, string k, bool fb) =>
+                Unwrap(o, k) is JsonValue jv && jv.TryGetValue<bool>(out var b) ? b : fb;
+            static int Int(JsonObject? o, string k, int fb) =>
+                Unwrap(o, k) is JsonValue jv && jv.TryGetValue<int>(out var n) ? n : fb;
+            static float Flt(JsonObject? o, string k, float fb) =>
+                Unwrap(o, k) is JsonValue jv && jv.TryGetValue<float>(out var f) ? f : fb;
+            static List<string> StrList(JsonObject? o, string k, List<string> fb)
+            {
+                var node = Unwrap(o, k);
+                if (node is JsonArray arr)
+                {
+                    return arr.Select(x => x?.GetValue<string?>()).Where(s => !string.IsNullOrWhiteSpace(s)).Select(s => s!).ToList();
+                }
+                if (node is JsonValue jv && jv.TryGetValue<string>(out var csv) && !string.IsNullOrWhiteSpace(csv))
+                {
+                    return csv.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
+                }
+                return fb;
             }
 
+            // Schema oficial Android { version: 1, features: { ... } }
+            if (root["features"] is JsonObject features)
+            {
+                var tizen = features["tizen_settings"] as JsonObject;
+                var debrid = features["debrid_settings"] as JsonObject;
+                var mdb = features["mdblist_settings"] as JsonObject;
+                var animeSkip = features["animeskip_settings"] as JsonObject;
+                var ambient = features["ambient_mode_settings"] as JsonObject;
+                var tmdb = features["tmdb_settings"] as JsonObject;
+
+                var preferredDebridRaw = Unwrap(debrid, "preferred_resolver_provider_id")?.GetValue<string?>();
+                var preferredDebrid = preferredDebridRaw is null
+                    ? current.PreferredDebridProvider
+                    : (string.IsNullOrWhiteSpace(preferredDebridRaw) ? "auto" : preferredDebridRaw.Trim().ToLowerInvariant());
+
+                return current with
+                {
+                    AppLanguage = Str(tizen, "app_language", current.AppLanguage),
+                    AccentTheme = Str(tizen, "accent_theme", current.AccentTheme),
+                    PreferredAudioLanguage = Str(tizen, "preferred_audio_language", current.PreferredAudioLanguage),
+                    PreferredSubtitleLanguage = Str(tizen, "preferred_subtitle_language", current.PreferredSubtitleLanguage),
+                    SubtitleFontSize = Int(tizen, "subtitle_font_size", current.SubtitleFontSize),
+                    SubtitleColorHex = Str(tizen, "subtitle_color_hex", current.SubtitleColorHex),
+                    SubtitleBackgroundAlpha = Flt(tizen, "subtitle_background_alpha", current.SubtitleBackgroundAlpha),
+                    SubtitleBold = Bool(tizen, "subtitle_bold", current.SubtitleBold),
+                    SubtitleOutlineEnabled = Bool(tizen, "subtitle_outline_enabled", current.SubtitleOutlineEnabled),
+                    SubtitleOutlineColorHex = Str(tizen, "subtitle_outline_color_hex", current.SubtitleOutlineColorHex),
+                    SubtitleTextOpacity = Flt(tizen, "subtitle_text_opacity", current.SubtitleTextOpacity),
+                    SubtitleBottomOffset = Int(tizen, "subtitle_bottom_offset", current.SubtitleBottomOffset),
+                    SubtitleSdhFilter = Bool(tizen, "subtitle_sdh_filter", current.SubtitleSdhFilter),
+                    SubtitleAutoSyncEnabled = Bool(tizen, "subtitle_auto_sync_enabled", current.SubtitleAutoSyncEnabled),
+                    DefaultPlaybackSpeed = Flt(tizen, "default_playback_speed", current.DefaultPlaybackSpeed),
+                    OsdClockEnabled = Bool(tizen, "osd_clock_enabled", current.OsdClockEnabled),
+                    PauseOverlayEnabled = Bool(tizen, "pause_overlay_enabled", current.PauseOverlayEnabled),
+                    AutoNextEpisode = Bool(tizen, "auto_next_episode", current.AutoNextEpisode),
+                    AutoPlayBestSource = Bool(tizen, "auto_play_best_source", current.AutoPlayBestSource),
+                    EnrichMetadataWithTmdbPtBr = Bool(tmdb, "tmdb_enabled", current.EnrichMetadataWithTmdbPtBr),
+                    AnimeSkipEnabled = Bool(animeSkip, "animeskip_enabled", current.AnimeSkipEnabled),
+                    AnimeSkipAutoSkipIntro = Bool(tizen, "animeskip_auto_skip_intro", current.AnimeSkipAutoSkipIntro),
+                    StillWatchingEnabled = Bool(tizen, "still_watching_enabled", current.StillWatchingEnabled),
+                    StillWatchingThreshold = Int(tizen, "still_watching_threshold", current.StillWatchingThreshold),
+                    StillWatchingMinutes = Int(tizen, "still_watching_minutes", current.StillWatchingMinutes),
+                    TraktScrobbleEnabled = Bool(tizen, "trakt_scrobble_enabled", current.TraktScrobbleEnabled),
+                    SimklScrobbleEnabled = Bool(tizen, "simkl_scrobble_enabled", current.SimklScrobbleEnabled),
+                    MdbListEnabled = Bool(mdb, "mdblist_enabled", current.MdbListEnabled),
+                    MdbListScrobbleEnabled = Bool(tizen, "mdblist_scrobble_enabled", current.MdbListScrobbleEnabled),
+                    MdbListShowOnHero = Bool(tizen, "mdblist_show_on_hero", current.MdbListShowOnHero),
+                    MdbListShowImdb = Bool(mdb, "mdblist_show_imdb", current.MdbListShowImdb),
+                    MdbListShowTrakt = Bool(mdb, "mdblist_show_trakt", current.MdbListShowTrakt),
+                    MdbListShowTmdb = Bool(mdb, "mdblist_show_tmdb", current.MdbListShowTmdb),
+                    MdbListShowTomatoes = Bool(mdb, "mdblist_show_tomatoes", current.MdbListShowTomatoes),
+                    MdbListShowAudience = Bool(mdb, "mdblist_show_audience", current.MdbListShowAudience),
+                    MdbListShowLetterboxd = Bool(mdb, "mdblist_show_letterboxd", current.MdbListShowLetterboxd),
+                    MdbListShowMetacritic = Bool(mdb, "mdblist_show_metacritic", current.MdbListShowMetacritic),
+                    MdbListShowMal = Bool(mdb, "mdblist_show_mal", current.MdbListShowMal),
+                    MdbListRatingOrder = StrList(tizen, "mdblist_rating_order", current.MdbListRatingOrder),
+                    MdbListHiddenListKeys = StrList(tizen, "mdblist_hidden_list_keys", current.MdbListHiddenListKeys),
+                    AmbientModeEnabled = Bool(ambient, "ambient_mode_enabled", current.AmbientModeEnabled),
+                    AmbientModeTimeoutMinutes = Int(ambient, "ambient_mode_timeout_minutes", current.AmbientModeTimeoutMinutes),
+                    AmbientModeCatalogKeys = StrList(ambient, "ambient_mode_catalog_keys", current.AmbientModeCatalogKeys),
+                    DebridEnabled = Bool(debrid, "debrid_enabled", current.DebridEnabled),
+                    PreferredDebridProvider = preferredDebrid,
+                    DebridPreResolveLimit = Int(debrid, "instant_playback_preparation_limit", current.DebridPreResolveLimit)
+                };
+            }
+
+            // Fallback para blobs flat legados
             return current with
             {
-                AppLanguage = Str(obj, "app_language", current.AppLanguage),
-                AccentTheme = Str(obj, "accent_theme", current.AccentTheme),
-                PreferredAudioLanguage = Str(obj, "preferred_audio_language", current.PreferredAudioLanguage),
-                PreferredSubtitleLanguage = Str(obj, "preferred_subtitle_language", current.PreferredSubtitleLanguage),
-                SubtitleFontSize = Int(obj, "subtitle_font_size", current.SubtitleFontSize),
-                SubtitleColorHex = Str(obj, "subtitle_color_hex", current.SubtitleColorHex),
-                SubtitleBackgroundAlpha = Flt(obj, "subtitle_background_alpha", current.SubtitleBackgroundAlpha),
-                SubtitleBold = Bool(obj, "subtitle_bold", current.SubtitleBold),
-                SubtitleOutlineEnabled = Bool(obj, "subtitle_outline_enabled", current.SubtitleOutlineEnabled),
-                SubtitleOutlineColorHex = Str(obj, "subtitle_outline_color_hex", current.SubtitleOutlineColorHex),
-                SubtitleTextOpacity = Flt(obj, "subtitle_text_opacity", current.SubtitleTextOpacity),
-                SubtitleBottomOffset = Int(obj, "subtitle_bottom_offset", current.SubtitleBottomOffset),
-                SubtitleSdhFilter = Bool(obj, "subtitle_sdh_filter", current.SubtitleSdhFilter),
-                SubtitleAutoSyncEnabled = Bool(obj, "subtitle_auto_sync_enabled", current.SubtitleAutoSyncEnabled),
-                DefaultPlaybackSpeed = Flt(obj, "default_playback_speed", current.DefaultPlaybackSpeed),
-                OsdClockEnabled = Bool(obj, "osd_clock_enabled", current.OsdClockEnabled),
-                PauseOverlayEnabled = Bool(obj, "pause_overlay_enabled", current.PauseOverlayEnabled),
-                AutoNextEpisode = Bool(obj, "auto_next_episode", current.AutoNextEpisode),
-                AutoPlayBestSource = Bool(obj, "auto_play_best_source", current.AutoPlayBestSource),
-                EnrichMetadataWithTmdbPtBr = Bool(obj, "enrich_metadata_tmdb_ptbr", current.EnrichMetadataWithTmdbPtBr),
-                AnimeSkipEnabled = Bool(obj, "animeskip_enabled", current.AnimeSkipEnabled),
-                AnimeSkipAutoSkipIntro = Bool(obj, "animeskip_auto_skip_intro", current.AnimeSkipAutoSkipIntro),
-                StillWatchingEnabled = Bool(obj, "still_watching_enabled", current.StillWatchingEnabled),
-                StillWatchingThreshold = Int(obj, "still_watching_threshold", current.StillWatchingThreshold),
-                StillWatchingMinutes = Int(obj, "still_watching_minutes", current.StillWatchingMinutes),
-                TraktScrobbleEnabled = Bool(obj, "trakt_scrobble_enabled", current.TraktScrobbleEnabled),
-                SimklScrobbleEnabled = Bool(obj, "simkl_scrobble_enabled", current.SimklScrobbleEnabled),
-                MdbListEnabled = Bool(obj, "mdblist_enabled", current.MdbListEnabled),
-                MdbListScrobbleEnabled = Bool(obj, "mdblist_scrobble_enabled", current.MdbListScrobbleEnabled),
-                MdbListShowOnHero = Bool(obj, "mdblist_show_on_hero", current.MdbListShowOnHero),
-                MdbListShowImdb = Bool(obj, "mdblist_show_imdb", current.MdbListShowImdb),
-                MdbListShowTrakt = Bool(obj, "mdblist_show_trakt", current.MdbListShowTrakt),
-                MdbListShowTmdb = Bool(obj, "mdblist_show_tmdb", current.MdbListShowTmdb),
-                MdbListShowTomatoes = Bool(obj, "mdblist_show_tomatoes", current.MdbListShowTomatoes),
-                MdbListShowAudience = Bool(obj, "mdblist_show_audience", current.MdbListShowAudience),
-                MdbListShowLetterboxd = Bool(obj, "mdblist_show_letterboxd", current.MdbListShowLetterboxd),
-                MdbListShowMetacritic = Bool(obj, "mdblist_show_metacritic", current.MdbListShowMetacritic),
-                MdbListShowMal = Bool(obj, "mdblist_show_mal", current.MdbListShowMal),
-                MdbListRatingOrder = StrList(obj, "mdblist_rating_order", current.MdbListRatingOrder),
-                MdbListHiddenListKeys = StrList(obj, "mdblist_hidden_list_keys", current.MdbListHiddenListKeys),
-                AmbientModeEnabled = Bool(obj, "ambient_mode_enabled", current.AmbientModeEnabled),
-                AmbientModeTimeoutMinutes = Int(obj, "ambient_mode_timeout_minutes", current.AmbientModeTimeoutMinutes),
-                AmbientModeCatalogKeys = StrList(obj, "ambient_mode_catalog_keys", current.AmbientModeCatalogKeys),
-                DebridEnabled = Bool(obj, "debrid_enabled", current.DebridEnabled),
-                PreferredDebridProvider = Str(obj, "preferred_debrid_provider", current.PreferredDebridProvider),
-                DebridPreResolveLimit = Int(obj, "debrid_pre_resolve_limit", current.DebridPreResolveLimit)
+                AppLanguage = Str(root, "app_language", current.AppLanguage),
+                AccentTheme = Str(root, "accent_theme", current.AccentTheme),
+                PreferredAudioLanguage = Str(root, "preferred_audio_language", current.PreferredAudioLanguage),
+                PreferredSubtitleLanguage = Str(root, "preferred_subtitle_language", current.PreferredSubtitleLanguage),
+                SubtitleFontSize = Int(root, "subtitle_font_size", current.SubtitleFontSize),
+                SubtitleColorHex = Str(root, "subtitle_color_hex", current.SubtitleColorHex),
+                SubtitleBackgroundAlpha = Flt(root, "subtitle_background_alpha", current.SubtitleBackgroundAlpha),
+                SubtitleBold = Bool(root, "subtitle_bold", current.SubtitleBold),
+                SubtitleOutlineEnabled = Bool(root, "subtitle_outline_enabled", current.SubtitleOutlineEnabled),
+                SubtitleOutlineColorHex = Str(root, "subtitle_outline_color_hex", current.SubtitleOutlineColorHex),
+                SubtitleTextOpacity = Flt(root, "subtitle_text_opacity", current.SubtitleTextOpacity),
+                SubtitleBottomOffset = Int(root, "subtitle_bottom_offset", current.SubtitleBottomOffset),
+                SubtitleSdhFilter = Bool(root, "subtitle_sdh_filter", current.SubtitleSdhFilter),
+                SubtitleAutoSyncEnabled = Bool(root, "subtitle_auto_sync_enabled", current.SubtitleAutoSyncEnabled),
+                DefaultPlaybackSpeed = Flt(root, "default_playback_speed", current.DefaultPlaybackSpeed),
+                OsdClockEnabled = Bool(root, "osd_clock_enabled", current.OsdClockEnabled),
+                PauseOverlayEnabled = Bool(root, "pause_overlay_enabled", current.PauseOverlayEnabled),
+                AutoNextEpisode = Bool(root, "auto_next_episode", current.AutoNextEpisode),
+                AutoPlayBestSource = Bool(root, "auto_play_best_source", current.AutoPlayBestSource),
+                EnrichMetadataWithTmdbPtBr = Bool(root, "enrich_metadata_tmdb_ptbr", current.EnrichMetadataWithTmdbPtBr),
+                AnimeSkipEnabled = Bool(root, "animeskip_enabled", current.AnimeSkipEnabled),
+                AnimeSkipAutoSkipIntro = Bool(root, "animeskip_auto_skip_intro", current.AnimeSkipAutoSkipIntro),
+                StillWatchingEnabled = Bool(root, "still_watching_enabled", current.StillWatchingEnabled),
+                StillWatchingThreshold = Int(root, "still_watching_threshold", current.StillWatchingThreshold),
+                StillWatchingMinutes = Int(root, "still_watching_minutes", current.StillWatchingMinutes),
+                TraktScrobbleEnabled = Bool(root, "trakt_scrobble_enabled", current.TraktScrobbleEnabled),
+                SimklScrobbleEnabled = Bool(root, "simkl_scrobble_enabled", current.SimklScrobbleEnabled),
+                MdbListEnabled = Bool(root, "mdblist_enabled", current.MdbListEnabled),
+                MdbListScrobbleEnabled = Bool(root, "mdblist_scrobble_enabled", current.MdbListScrobbleEnabled),
+                MdbListShowOnHero = Bool(root, "mdblist_show_on_hero", current.MdbListShowOnHero),
+                MdbListShowImdb = Bool(root, "mdblist_show_imdb", current.MdbListShowImdb),
+                MdbListShowTrakt = Bool(root, "mdblist_show_trakt", current.MdbListShowTrakt),
+                MdbListShowTmdb = Bool(root, "mdblist_show_tmdb", current.MdbListShowTmdb),
+                MdbListShowTomatoes = Bool(root, "mdblist_show_tomatoes", current.MdbListShowTomatoes),
+                MdbListShowAudience = Bool(root, "mdblist_show_audience", current.MdbListShowAudience),
+                MdbListShowLetterboxd = Bool(root, "mdblist_show_letterboxd", current.MdbListShowLetterboxd),
+                MdbListShowMetacritic = Bool(root, "mdblist_show_metacritic", current.MdbListShowMetacritic),
+                MdbListShowMal = Bool(root, "mdblist_show_mal", current.MdbListShowMal),
+                MdbListRatingOrder = StrList(root, "mdblist_rating_order", current.MdbListRatingOrder),
+                MdbListHiddenListKeys = StrList(root, "mdblist_hidden_list_keys", current.MdbListHiddenListKeys),
+                AmbientModeEnabled = Bool(root, "ambient_mode_enabled", current.AmbientModeEnabled),
+                AmbientModeTimeoutMinutes = Int(root, "ambient_mode_timeout_minutes", current.AmbientModeTimeoutMinutes),
+                AmbientModeCatalogKeys = StrList(root, "ambient_mode_catalog_keys", current.AmbientModeCatalogKeys),
+                DebridEnabled = Bool(root, "debrid_enabled", current.DebridEnabled),
+                PreferredDebridProvider = Str(root, "preferred_debrid_provider", current.PreferredDebridProvider),
+                DebridPreResolveLimit = Int(root, "debrid_pre_resolve_limit", current.DebridPreResolveLimit)
             };
         }
         catch
