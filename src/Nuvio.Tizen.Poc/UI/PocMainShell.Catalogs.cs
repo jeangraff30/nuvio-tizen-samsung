@@ -768,9 +768,16 @@ public sealed partial class PocMainShell
         return result;
     }
 
+    private readonly HashSet<string> _loadingMoreRowKeys = new(StringComparer.OrdinalIgnoreCase);
+
     private async Task LoadMoreForRowAsync(CatalogRowData row)
     {
         if (!row.SupportsSkip || !row.HasMore) return;
+        lock (_loadingMoreRowKeys)
+        {
+            if (!_loadingMoreRowKeys.Add(row.Key)) return;
+        }
+
         try
         {
             var more = await _addons.FetchCatalogAsync(
@@ -780,17 +787,25 @@ public sealed partial class PocMainShell
                 searchQuery: null,
                 skip: row.NextSkip).ConfigureAwait(false);
 
-            if (more.Count == 0) return;
+            if (more.Count == 0)
+            {
+                MarkRowNoMoreItems(row);
+                return;
+            }
 
             var existingIds = new HashSet<string>(row.Items.Select(i => i.Id), StringComparer.OrdinalIgnoreCase);
             var distinctNew = more.Where(i => existingIds.Add(i.Id)).ToList();
-            if (distinctNew.Count == 0) return;
+            if (distinctNew.Count == 0)
+            {
+                MarkRowNoMoreItems(row);
+                return;
+            }
 
             var updated = row with
             {
                 Items = row.Items.Concat(distinctNew).ToList(),
                 NextSkip = row.NextSkip + more.Count,
-                HasMore = distinctNew.Count >= Math.Min(10, row.SkipStep)
+                HasMore = distinctNew.Count > 0 && more.Count >= Math.Min(10, Math.Max(1, row.SkipStep))
             };
 
             int idx = _currentCatalogRows.FindIndex(r => string.Equals(r.Key, row.Key, StringComparison.OrdinalIgnoreCase));
@@ -807,8 +822,35 @@ public sealed partial class PocMainShell
         }
         catch
         {
-            // Ignore pagination fetch errors.
+            UiThreadDispatcher.Post(() =>
+            {
+                if (_activeScreen == ActiveScreen.SeeAll)
+                {
+                    _seeAllView.NotifyLoadMoreFinished(hasMore: true);
+                }
+            });
         }
+        finally
+        {
+            lock (_loadingMoreRowKeys)
+            {
+                _loadingMoreRowKeys.Remove(row.Key);
+            }
+        }
+    }
+
+    private void MarkRowNoMoreItems(CatalogRowData row)
+    {
+        int idx = _currentCatalogRows.FindIndex(r => string.Equals(r.Key, row.Key, StringComparison.OrdinalIgnoreCase));
+        if (idx >= 0) _currentCatalogRows[idx] = _currentCatalogRows[idx] with { HasMore = false };
+
+        UiThreadDispatcher.Post(() =>
+        {
+            if (_activeScreen == ActiveScreen.SeeAll)
+            {
+                _seeAllView.NotifyLoadMoreFinished(hasMore: false);
+            }
+        });
     }
 
     private async Task LoadDiscoverAsync(string type, int? genreId, int? year, string sortBy, int page)
