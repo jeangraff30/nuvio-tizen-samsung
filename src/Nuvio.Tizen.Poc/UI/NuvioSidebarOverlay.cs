@@ -34,7 +34,7 @@ public sealed class NuvioSidebarOverlay : View
     private const float DrawerX = 44f;
     private const float DrawerY = 34f;
     private const float DrawerW = 368f;
-    private const float DrawerH = 708f;
+    private const float DrawerH = 780f;
 
     public bool IsOpen => _isOpen;
 
@@ -147,6 +147,7 @@ public sealed class NuvioSidebarOverlay : View
             ("Collections", "ic_nav_collections.svg", L.T("nav.collections")),
             ("Library", "ic_nav_library.svg", L.T("nav.library")),
             ("Calendar", "ic_nav_calendar.svg", L.T("nav.calendar")),
+            ("WatchParty", "ic_nav_party.svg", L.T("nav.party")),
             ("Settings", "ic_nav_settings.svg", L.T("nav.settings"))
         };
 
@@ -198,6 +199,7 @@ public sealed class NuvioSidebarOverlay : View
             ("Collections", "nav.collections"),
             ("Library", "nav.library"),
             ("Calendar", "nav.calendar"),
+            ("WatchParty", "nav.party"),
             ("Settings", "nav.settings")
         };
         foreach (var (key, resKey) in map)

@@ -70,7 +70,9 @@ public sealed class PlayerOverlayView : View
     private readonly TextLabel _eyebrowLabel;
     private readonly TextLabel _titleLabel;
 
-    // 4 Circular Frosted Buttons above Timeline Right (Video Options, Subtitles, Audio, Sources/Addons)
+    // 5 Circular Frosted Buttons above Timeline Right (Watch Together, Video Options, Subtitles, Audio, Sources/Addons)
+    private readonly NuvioFocusableCard _partyBtn;
+    private readonly View _partyActiveDot;
     private readonly NuvioFocusableCard _videoOptionsBtn;
     private readonly NuvioFocusableCard _subtitlesBtn;
     private readonly ImageView _subtitlesIcon;
@@ -78,6 +80,9 @@ public sealed class PlayerOverlayView : View
     private readonly ImageView _audioIcon;
     private readonly NuvioFocusableCard _sourcesBtn;
     private readonly ImageView _sourcesIcon;
+    private readonly View _partyBanner;
+    private readonly TextLabel _partyBannerLbl;
+    private CancellationTokenSource? _partyBannerCts;
 
     // Full-Width Thin Nuvio TV Scrubber + Tracking Timestamp Row directly underneath thumb
     private readonly View _scrubberFocusView;
@@ -246,6 +251,48 @@ public sealed class PlayerOverlayView : View
     public event Action<float>? PlaybackSpeedChanged;
     public event Action<int>? AspectModeIndexChanged;
     public event Action? ReturnToDetailsRequested;
+    public event Action? WatchPartyRequested;
+    public bool IsWatchPartyPopoverOpen { get; set; }
+    public float PartyButtonAnchorCenterX => _partyBtn.PositionX + _partyBtn.SizeWidth * 0.5f;
+
+    public void SetWatchPartyActive(bool active)
+    {
+        if (active) _partyActiveDot.Show();
+        else _partyActiveDot.Hide();
+    }
+
+    public void RestoreFocusToPartyButton()
+    {
+        IsWatchPartyPopoverOpen = false;
+        ShowHud();
+        FocusManager.Instance.SetCurrentFocusView(_partyBtn);
+    }
+
+    public void ShowPartyBanner(string text, int durationMs = 2800)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return;
+        try { _partyBannerCts?.Cancel(); _partyBannerCts?.Dispose(); } catch { }
+        var cts = new CancellationTokenSource();
+        _partyBannerCts = cts;
+        _partyBannerLbl.Text = text;
+        _partyBanner.Show();
+        _partyBanner.RaiseToTop();
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(Math.Max(900, durationMs), cts.Token).ConfigureAwait(false);
+                if (!cts.IsCancellationRequested)
+                {
+                    UiThreadDispatcher.Post(() =>
+                    {
+                        if (ReferenceEquals(_partyBannerCts, cts)) _partyBanner.Hide();
+                    });
+                }
+            }
+            catch { }
+        });
+    }
 
     public PlayerOverlayView(TizenPlayerController player, PosterImageCache imageCache)
     {
@@ -391,7 +438,25 @@ public sealed class PlayerOverlayView : View
         NuvioUiComponents.ApplyFontWeight(_titleLabel, "bold");
         _hudChromeGroup.Add(_titleLabel);
 
-        // 4 Circular Frosted Action Buttons (Video Speed/Aspect, Subtitles, Audio, Sources/Addons)
+        // 5 Circular Frosted Action Buttons (Watch Together, Video Speed/Aspect, Subtitles, Audio, Sources/Addons)
+        (_partyBtn, _) = CreateNuvioCircleButton(1528f, 834f, "ic_nav_party.svg", () =>
+        {
+            if (_popover.IsOpen) _popover.Close(notifyCaller: false, immediate: true);
+            if (_trayTab != TrayTab.None) CloseTray(restoreScrubberFocus: false, immediate: true);
+            _lastPopoverTriggerBtn = _partyBtn;
+            TouchInteraction();
+            WatchPartyRequested?.Invoke();
+        });
+        _partyActiveDot = new View
+        {
+            Position = new Position(36f, 6f),
+            Size = new Size(10f, 10f),
+            BackgroundColor = new Color(0.22f, 0.85f, 0.48f, 1f)
+        };
+        NuvioUiComponents.ApplyRoundedCorners(_partyActiveDot, 5f);
+        _partyActiveDot.Hide();
+        _partyBtn.Add(_partyActiveDot);
+
         (_videoOptionsBtn, _) = CreateNuvioCircleButton(1594f, 834f, "ic_player_aspect_ratio.svg", () =>
         {
             _lastPopoverTriggerBtn = _videoOptionsBtn;
@@ -412,10 +477,35 @@ public sealed class PlayerOverlayView : View
             _lastPopoverTriggerBtn = _sourcesBtn;
             OpenPopover(NuvioPlayerPopover.PopoverMode.Sources);
         });
+        _hudChromeGroup.Add(_partyBtn);
         _hudChromeGroup.Add(_videoOptionsBtn);
         _hudChromeGroup.Add(_subtitlesBtn);
         _hudChromeGroup.Add(_audioBtn);
         _hudChromeGroup.Add(_sourcesBtn);
+
+        // Floating Apple TV Glass Watch Party Banner (top center)
+        _partyBanner = NuvioUiComponents.CreateFrostedGlassPanel(
+            (NuvioThemeTokens.ViewportWidth - 680f) / 2f, 44f, 680f, 54f,
+            cornerRadius: 27f,
+            pivotPoint: Position.PivotPointTopCenter,
+            borderWidth: 0.7f);
+        _partyBanner.BorderlineColor = new Color(1f, 1f, 1f, 0.18f);
+        _partyBannerLbl = new TextLabel
+        {
+            Position = new Position(24f, 0f),
+            Size = new Size(632f, 54f),
+            Text = string.Empty,
+            FontFamily = NuvioThemeTokens.PrimaryFontFamily,
+            PixelSize = 20f,
+            TextColor = Color.White,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            Ellipsis = true
+        };
+        NuvioUiComponents.ApplyFontWeight(_partyBannerLbl, "semibold");
+        _partyBanner.Add(_partyBannerLbl);
+        _partyBanner.Hide();
+        Add(_partyBanner);
 
         // Full-Width Thin Nuvio TV Scrubber
         _scrubberFocusView = new View
@@ -1054,7 +1144,7 @@ public sealed class PlayerOverlayView : View
         _hudTimer = new global::Tizen.NUI.Timer(1000u);
         _hudTimer.Tick += (_, _) =>
         {
-            if (!_hudVisible || _popover.IsOpen || _trayTab != TrayTab.None || _player.IsPaused || _shuttle.IsActive)
+            if (!_hudVisible || _popover.IsOpen || IsWatchPartyPopoverOpen || _trayTab != TrayTab.None || _player.IsPaused || _shuttle.IsActive)
             {
                 return true;
             }
@@ -2691,6 +2781,9 @@ public sealed class PlayerOverlayView : View
         bool showSources = _sourcesBtn.Visibility;
         bool showEps = _episodesPillBtn.Visibility;
 
+        _partyBtn.LeftFocusableView = _partyBtn;
+        _partyBtn.RightFocusableView = _videoOptionsBtn;
+        _videoOptionsBtn.LeftFocusableView = _partyBtn;
         _videoOptionsBtn.RightFocusableView = _subtitlesBtn;
         _subtitlesBtn.LeftFocusableView = _videoOptionsBtn;
         _subtitlesBtn.RightFocusableView = _audioBtn;
@@ -2698,6 +2791,7 @@ public sealed class PlayerOverlayView : View
         _audioBtn.RightFocusableView = showSources ? _sourcesBtn : _audioBtn;
         _sourcesBtn.LeftFocusableView = _audioBtn;
 
+        _partyBtn.DownFocusableView = _scrubberFocusView;
         _videoOptionsBtn.DownFocusableView = _scrubberFocusView;
         _subtitlesBtn.DownFocusableView = _scrubberFocusView;
         _audioBtn.DownFocusableView = _scrubberFocusView;

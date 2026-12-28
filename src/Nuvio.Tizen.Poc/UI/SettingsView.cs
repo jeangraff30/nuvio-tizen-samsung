@@ -58,6 +58,7 @@ public sealed class SettingsView : View
     public event Action<AppUserSettings>? SettingsChanged;
     public event Action? ClearCacheRequested;
     public event Action? OpenAccountRequested;
+    public event Action? OpenWatchPartyRequested;
     public event Action? OpenAddonsRequested;
     public event Action? OpenDiagnosticsRequested;
     public event Action? PreviewAmbientModeRequested;
@@ -306,6 +307,7 @@ public sealed class SettingsView : View
 
         // Top standalone pill: Perfis (exact Nuvio TV Ajustes photo!)
         AddPillRow(L.T("settings.profiles_account"), string.Empty, "user", showChevron: true, () => OpenAccountRequested?.Invoke());
+        AddPillRow(L.T("nav.party"), "Entre em uma sessão com o código de um amigo", "user", showChevron: true, () => OpenWatchPartyRequested?.Invoke());
 
         AddSectionLabel(L.T("settings.section_general"));
         AddPillRow(L.T("settings.app_language"), L.GetLanguageNativeName(_settings.AppLanguage), "globe", showChevron: true, () =>

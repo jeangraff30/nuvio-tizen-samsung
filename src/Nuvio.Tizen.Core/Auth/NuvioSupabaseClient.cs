@@ -1649,6 +1649,22 @@ public sealed class NuvioSupabaseClient : IDisposable
         }
     }
 
+    public Task<(string Body, NuvioAuthSession Session)> CallRpcAsync(
+        NuvioServerConfig server,
+        NuvioAuthSession session,
+        string rpcName,
+        string jsonBody,
+        CancellationToken ct = default)
+    {
+        return ExecuteAuthedWithRefreshAsync(
+            server,
+            session,
+            HttpMethod.Post,
+            $"/rest/v1/rpc/{rpcName}",
+            jsonBody,
+            ct);
+    }
+
     private async Task<(string Body, NuvioAuthSession Session)> ExecuteAuthedWithRefreshAsync(
         NuvioServerConfig server,
         NuvioAuthSession session,

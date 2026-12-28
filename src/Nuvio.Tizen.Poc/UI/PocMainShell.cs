@@ -39,6 +39,7 @@ public sealed partial class PocMainShell : IDisposable
         Search,
         Library,
         Calendar,
+        WatchParty,
         Addons,
         Account,
         Settings,
@@ -94,6 +95,8 @@ public sealed partial class PocMainShell : IDisposable
     private readonly CollectionsView _collectionsView;
     private readonly LibraryView _libraryView;
     private readonly CalendarView _calendarView;
+    private readonly WatchPartyView _watchPartyView;
+    private readonly WatchPartyPlayerPanel _watchPartyPanel;
     private readonly AddonsManagerView _addonsManagerView;
     private readonly AccountAddonsView _accountView;
     private readonly SettingsView _settingsView;
@@ -461,6 +464,11 @@ public sealed partial class PocMainShell : IDisposable
         _calendarView.RefreshRequested += () => _ = RefreshCalendarInBackgroundAsync(force: true);
         _calendarView.OpenSidebarRequested += OpenNuvioSidebar;
 
+        _watchPartyView = new WatchPartyView(_imageCache);
+        _watchPartyView.BindTopExitView(_nuvioTopPill);
+        _watchPartyView.OpenSidebarRequested += OpenNuvioSidebar;
+        _watchPartyPanel = new WatchPartyPlayerPanel();
+
         _addonsManagerView = new AddonsManagerView(initialLanState);
         _addonsManagerView.BindTopExitView(_nuvioTopPill);
         _addonsManagerView.SyncAddonsRequested += () => _ = SyncNowAsync();
@@ -479,6 +487,7 @@ public sealed partial class PocMainShell : IDisposable
         _settingsView.BindTopExitView(_nuvioTopPill);
         _settingsView.SettingsChanged += OnUserSettingsChanged;
         _settingsView.OpenAccountRequested += () => ShowSection(ActiveScreen.Account, moveFocusToContent: true);
+        _settingsView.OpenWatchPartyRequested += () => ShowSection(ActiveScreen.WatchParty, moveFocusToContent: true);
         _settingsView.OpenAddonsRequested += () => ShowSection(ActiveScreen.Addons, moveFocusToContent: true);
         _settingsView.OpenDiagnosticsRequested += OpenDiagnosticsScreen;
         _settingsView.PreviewAmbientModeRequested += () => TryEnterAmbientMode(manualTrigger: true);
@@ -560,6 +569,9 @@ public sealed partial class PocMainShell : IDisposable
         _calendarView.Hide();
         _dashboardContainer.Add(_calendarView);
         _calendarView.LowerBelow(_nuvioTopPillContainer);
+        _watchPartyView.Hide();
+        _dashboardContainer.Add(_watchPartyView);
+        _watchPartyView.LowerBelow(_nuvioTopPillContainer);
         _settingsView.Hide();
         _dashboardContainer.Add(_settingsView);
         _settingsView.LowerBelow(_nuvioTopPillContainer);
@@ -771,7 +783,10 @@ public sealed partial class PocMainShell : IDisposable
         {
             ExitPlaybackCleanlyToDetails();
         };
+        _playerOverlay.WatchPartyRequested += OpenWatchPartyPlayerPanel;
         _root.Add(_playerOverlay);
+        _root.Add(_watchPartyPanel);
+        InitializeWatchParty();
 
         _ambientOverlay = new AmbientModeOverlay(_imageCache);
         _root.Add(_ambientOverlay);
@@ -1029,6 +1044,8 @@ public sealed partial class PocMainShell : IDisposable
         _streamCts?.Dispose();
         _searchCts?.Cancel();
         _searchCts?.Dispose();
+        StopPartySyncLoop();
+        if (_partyManager is not null) _ = _partyManager.DisposeAsync();
         _parentalGuide.Dispose();
         _syncGate.Dispose();
     }
