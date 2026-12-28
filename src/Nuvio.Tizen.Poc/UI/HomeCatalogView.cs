@@ -60,8 +60,7 @@ public sealed class HomeCatalogView : View
     private sealed class ThematicCardState
     {
         public View BottomScrim { get; }
-        public View? FrostBlurView { get; }
-        public bool HasGpuBlur { get; }
+        public ImageView? FrostBlurImage { get; }
         public TextLabel? PrimaryText { get; }
         public ImageView? SecondaryIcon { get; }
         public bool IsContinueWatching { get; }
@@ -71,11 +70,10 @@ public sealed class HomeCatalogView : View
         public Color UnfocusedTextColor = new(0.92f, 0.94f, 0.97f, 0.84f);
         public Color FocusedTextColor = new(0.98f, 0.99f, 1.0f, 0.98f);
 
-        public ThematicCardState(View bottomScrim, TextLabel? primaryText, ImageView? secondaryIcon, bool isContinueWatching, int desiredWidth, View? frostBlurView = null, bool hasGpuBlur = false)
+        public ThematicCardState(View bottomScrim, TextLabel? primaryText, ImageView? secondaryIcon, bool isContinueWatching, int desiredWidth, ImageView? frostBlurImage = null)
         {
             BottomScrim = bottomScrim;
-            FrostBlurView = frostBlurView;
-            HasGpuBlur = hasGpuBlur;
+            FrostBlurImage = frostBlurImage;
             PrimaryText = primaryText;
             SecondaryIcon = secondaryIcon;
             IsContinueWatching = isContinueWatching;
@@ -1287,28 +1285,36 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
         var imgUrl = !string.IsNullOrWhiteSpace(entry.Backdrop) ? entry.Backdrop : entry.Poster;
         targets.Add((img, imgUrl, true, 364, 248));
 
-        // Faixa inferior de vidro fosco (~24% do card) + degradê temático suave acima (estilo Apple TV)
-        var cwFrostBlur = new View
+        // Blur progressivo real em alta resolução (182x124, Gaussian 3-pass + rampa alpha no próprio PNG) com cantos arredondados nativos na GPU
+        var cwBlurImg = new ImageView
         {
-            Position = new Position(0f, 188f),
-            Size = new Size(364f, 60f),
-            BackgroundColor = new Color(0.14f, 0.16f, 0.20f, 0.28f),
-            CornerRadius = NuvioThemeTokens.BottomRadius(NuvioUiComponents.CardCornerRadius),
-            CornerRadiusPolicy = VisualTransformPolicyType.Absolute
+            Position = new Position(0, 0),
+            Size = new Size(364f, 248f),
+            FittingMode = FittingModeType.ScaleToFill,
+            Opacity = 0f
         };
-        bool cwHasGpuBlur = UiAnimationHelper.TryApplyBackgroundBlur(cwFrostBlur, 26f);
-        if (!cwHasGpuBlur)
+        NuvioUiComponents.ApplyRoundedCorners(cwBlurImg, NuvioUiComponents.CardCornerRadius);
+        card.Add(cwBlurImg);
+        img.ResourceReady += (_, _) =>
         {
-            cwFrostBlur.BackgroundColor = new Color(0.12f, 0.14f, 0.18f, 0.62f);
-        }
-        card.Add(cwFrostBlur);
+            try
+            {
+                var srcUrl = img.ResourceUrl;
+                if (!string.IsNullOrEmpty(srcUrl))
+                {
+                    ApplyContinueWatchingFrostBlur(img, cwBlurImg, srcUrl);
+                }
+            }
+            catch { }
+        };
 
         var cwScrim = PlayerVisualHelper.CreateVerticalGradient(
-            0f, 112f, 364f, 136f,
+            0f, 92f, 364f, 156f,
             NuvioThemeTokens.BottomRadius(NuvioUiComponents.CardCornerRadius),
-            (0.0f, Color.Transparent),
-            (0.52f, NuvioThemeTokens.FromHex("#16181E", cwHasGpuBlur ? 0.34f : 0.54f)),
-            (1.0f, NuvioThemeTokens.FromHex("#12141A", cwHasGpuBlur ? 0.54f : 0.86f)));
+            (0.00f, Color.Transparent),
+            (0.42f, NuvioThemeTokens.FromHex("#16181E", 0.14f)),
+            (0.74f, NuvioThemeTokens.FromHex("#14161C", 0.36f)),
+            (1.00f, NuvioThemeTokens.FromHex("#12141A", 0.50f)));
         card.Add(cwScrim);
 
         var cwLogoImg = new ImageView
@@ -1362,7 +1368,7 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
         };
         NuvioUiComponents.ApplyFontWeight(infoLbl, "extraBold");
         card.Add(infoLbl);
-        var cwState = new ThematicCardState(cwScrim, infoLbl, playIcon, isContinueWatching: true, desiredWidth: 364, frostBlurView: cwFrostBlur, hasGpuBlur: cwHasGpuBlur);
+        var cwState = new ThematicCardState(cwScrim, infoLbl, playIcon, isContinueWatching: true, desiredWidth: 364, frostBlurImage: cwBlurImg);
         _thematicCardByPosterImg[img] = cwState;
 
         if (isFirst) card.KeyEvent += OnLeftEdgeOpenSidebar;
@@ -2014,19 +2020,15 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
                 var (midR, midG, midB, deepR, deepG, deepB) = ComputeThematicTones(ambient, strongerEditorial: false);
                 if (state.IsContinueWatching)
                 {
-                    if (state.FrostBlurView is not null)
-                    {
-                        state.FrostBlurView.BackgroundColor = new Color(midR, midG, midB, state.HasGpuBlur ? 0.28f : 0.62f);
-                    }
                     PlayerVisualHelper.ApplyLinearGradient(
                         state.BottomScrim,
                         new Vector2(0f, -0.5f),
                         new Vector2(0f, 0.5f),
                         NuvioThemeTokens.BottomRadius(NuvioUiComponents.CardCornerRadius),
                         (0.00f, Color.Transparent),
-                        (0.48f, new Color(midR, midG, midB, state.HasGpuBlur ? 0.34f : 0.52f)),
-                        (0.74f, new Color(deepR, deepG, deepB, state.HasGpuBlur ? 0.52f : 0.78f)),
-                        (1.00f, new Color(deepR, deepG, deepB, state.HasGpuBlur ? 0.60f : 0.88f)));
+                        (0.42f, new Color(midR, midG, midB, 0.16f)),
+                        (0.74f, new Color(deepR, deepG, deepB, 0.38f)),
+                        (1.00f, new Color(deepR, deepG, deepB, 0.52f)));
                 }
                 else
                 {
@@ -2061,6 +2063,299 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
             }
             catch { }
         });
+    }
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> _cwFrostBlurCache = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Gera e faz cache em disco/RAM de um PNG RGBA 182x124 com blur gaussiano real (3 passadas box blur separável)
+    /// e transição progressiva smoothstep no canal alpha (0..54% nítido, 54%..84% transição suave, 84%..100% fosco).
+    /// Sem AlphaMaskURL, o CornerRadius nativo da GPU recorta os cantos em 18px perfeitamente.
+    /// </summary>
+    private static void ApplyContinueWatchingFrostBlur(ImageView sourceImg, ImageView targetBlurImg, string sourceResourceUrl)
+    {
+        var localPath = sourceResourceUrl;
+        if (localPath.StartsWith("file://", StringComparison.OrdinalIgnoreCase))
+        {
+            try { localPath = new Uri(localPath).LocalPath; } catch { return; }
+        }
+        if (string.IsNullOrWhiteSpace(localPath) || !System.IO.File.Exists(localPath))
+        {
+            return;
+        }
+
+        if (_cwFrostBlurCache.TryGetValue(localPath, out var cachedPng) && System.IO.File.Exists(cachedPng))
+        {
+            targetBlurImg.ResourceUrl = cachedPng;
+            targetBlurImg.Opacity = 1f;
+            return;
+        }
+
+        string outPath = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"nuvio_cw_frost_v3_{ComputeFnv1a64(localPath):x16}.png");
+        if (System.IO.File.Exists(outPath))
+        {
+            _cwFrostBlurCache[localPath] = outPath;
+            targetBlurImg.ResourceUrl = outPath;
+            targetBlurImg.Opacity = 1f;
+            return;
+        }
+
+        // Decodifica 182x124 na UI thread via loader nativo DALi (< 1ms) e processa blur + PNG em background
+        const int targetW = 182;
+        const int targetH = 124;
+        byte[] rawBytes;
+        int w, h, bpp;
+        bool isBgr;
+        try
+        {
+            using var size = new Size2D(targetW, targetH);
+            using var pb = ImageLoader.LoadImageFromFile(localPath, size, FittingModeType.ScaleToFill, SamplingModeType.Box);
+            if (pb is null) return;
+
+            w = (int)pb.GetWidth();
+            h = (int)pb.GetHeight();
+            if (w <= 0 || h <= 0) return;
+
+            var fmt = pb.GetPixelFormat();
+            bpp = fmt switch
+            {
+                PixelFormat.RGB888 => 3,
+                PixelFormat.RGBA8888 or PixelFormat.BGRA8888 => 4,
+                _ => 0
+            };
+            if (bpp == 0) return;
+            isBgr = fmt == PixelFormat.BGRA8888;
+
+            IntPtr ptr = pb.GetBuffer();
+            if (ptr == IntPtr.Zero) return;
+
+            int byteLen = w * h * bpp;
+            rawBytes = new byte[byteLen];
+            System.Runtime.InteropServices.Marshal.Copy(ptr, rawBytes, 0, byteLen);
+        }
+        catch
+        {
+            return;
+        }
+
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                int pixelCount = w * h;
+                var rgbA = new byte[pixelCount * 3];
+                var rgbB = new byte[pixelCount * 3];
+                for (int i = 0; i < pixelCount; i++)
+                {
+                    int s = i * bpp;
+                    int d = i * 3;
+                    rgbA[d] = rawBytes[isBgr ? s + 2 : s];
+                    rgbA[d + 1] = rawBytes[s + 1];
+                    rgbA[d + 2] = rawBytes[isBgr ? s : s + 2];
+                }
+
+                // 3 passadas de box blur separável (r=9 em 182x124 ≈ sigma ~19px em 364x248, efeito vidro fosco cremoso)
+                const int blurRadius = 9;
+                for (int pass = 0; pass < 3; pass++)
+                {
+                    BoxBlurHorizontal(rgbA, rgbB, w, h, blurRadius);
+                    BoxBlurVertical(rgbB, rgbA, w, h, blurRadius);
+                }
+
+                var scanlines = new byte[h * (1 + w * 4)];
+                for (int y = 0; y < h; y++)
+                {
+                    int rowStart = y * (1 + w * 4);
+                    scanlines[rowStart] = 0; // PNG filter None
+                    float yn = h > 1 ? y / (float)(h - 1) : 1f;
+                    float fade;
+                    if (yn <= 0.54f) fade = 0f;
+                    else if (yn >= 0.84f) fade = 1f;
+                    else
+                    {
+                        float t = (yn - 0.54f) / 0.30f;
+                        fade = t * t * (3f - 2f * t);
+                    }
+                    byte alphaByte = (byte)Math.Clamp((int)MathF.Round(fade * 255f), 0, 255);
+
+                    int srcRow = y * w * 3;
+                    for (int x = 0; x < w; x++)
+                    {
+                        int sp = srcRow + x * 3;
+                        int dp = rowStart + 1 + x * 4;
+                        scanlines[dp] = rgbA[sp];
+                        scanlines[dp + 1] = rgbA[sp + 1];
+                        scanlines[dp + 2] = rgbA[sp + 2];
+                        scanlines[dp + 3] = alphaByte;
+                    }
+                }
+
+                string tmpPath = outPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                WriteRgbaPng(tmpPath, w, h, scanlines);
+                System.IO.File.Move(tmpPath, outPath, overwrite: true);
+                _cwFrostBlurCache[localPath] = outPath;
+
+                UiThreadDispatcher.Post(() =>
+                {
+                    try
+                    {
+                        if (string.Equals(sourceImg.ResourceUrl, sourceResourceUrl, StringComparison.Ordinal))
+                        {
+                            targetBlurImg.ResourceUrl = outPath;
+                            targetBlurImg.Opacity = 1f;
+                        }
+                    }
+                    catch { }
+                });
+            }
+            catch { }
+        });
+    }
+
+    private static void BoxBlurHorizontal(byte[] src, byte[] dst, int w, int h, int radius)
+    {
+        int diam = radius * 2 + 1;
+        for (int y = 0; y < h; y++)
+        {
+            int row = y * w * 3;
+            int sumR = 0, sumG = 0, sumB = 0;
+            for (int i = -radius; i <= radius; i++)
+            {
+                int sx = Math.Clamp(i, 0, w - 1);
+                int p = row + sx * 3;
+                sumR += src[p];
+                sumG += src[p + 1];
+                sumB += src[p + 2];
+            }
+            for (int x = 0; x < w; x++)
+            {
+                int dp = row + x * 3;
+                dst[dp] = (byte)(sumR / diam);
+                dst[dp + 1] = (byte)(sumG / diam);
+                dst[dp + 2] = (byte)(sumB / diam);
+
+                int addX = Math.Min(x + radius + 1, w - 1);
+                int remX = Math.Max(x - radius, 0);
+                int ap = row + addX * 3;
+                int rp = row + remX * 3;
+                sumR += src[ap] - src[rp];
+                sumG += src[ap + 1] - src[rp + 1];
+                sumB += src[ap + 2] - src[rp + 2];
+            }
+        }
+    }
+
+    private static void BoxBlurVertical(byte[] src, byte[] dst, int w, int h, int radius)
+    {
+        int diam = radius * 2 + 1;
+        int stride = w * 3;
+        for (int x = 0; x < w; x++)
+        {
+            int col = x * 3;
+            int sumR = 0, sumG = 0, sumB = 0;
+            for (int i = -radius; i <= radius; i++)
+            {
+                int sy = Math.Clamp(i, 0, h - 1);
+                int p = sy * stride + col;
+                sumR += src[p];
+                sumG += src[p + 1];
+                sumB += src[p + 2];
+            }
+            for (int y = 0; y < h; y++)
+            {
+                int dp = y * stride + col;
+                dst[dp] = (byte)(sumR / diam);
+                dst[dp + 1] = (byte)(sumG / diam);
+                dst[dp + 2] = (byte)(sumB / diam);
+
+                int addY = Math.Min(y + radius + 1, h - 1);
+                int remY = Math.Max(y - radius, 0);
+                int ap = addY * stride + col;
+                int rp = remY * stride + col;
+                sumR += src[ap] - src[rp];
+                sumG += src[ap + 1] - src[rp + 1];
+                sumB += src[ap + 2] - src[rp + 2];
+            }
+        }
+    }
+
+    private static ulong ComputeFnv1a64(string text)
+    {
+        ulong hash = 14695981039346656037UL;
+        foreach (char c in text)
+        {
+            hash ^= (byte)(c & 0xFF);
+            hash *= 1099511628211UL;
+            hash ^= (byte)((c >> 8) & 0xFF);
+            hash *= 1099511628211UL;
+        }
+        return hash;
+    }
+
+    private static void WriteRgbaPng(string path, int width, int height, byte[] rawScanlines)
+    {
+        using var ms = new System.IO.MemoryStream();
+        ms.Write(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 });
+
+        var ihdr = new byte[13];
+        WriteBigEndianInt(ihdr, 0, width);
+        WriteBigEndianInt(ihdr, 4, height);
+        ihdr[8] = 8; // 8-bit
+        ihdr[9] = 6; // RGBA
+        WritePngChunk(ms, "IHDR", ihdr);
+
+        byte[] compressed;
+        using (var cms = new System.IO.MemoryStream())
+        {
+            using (var zs = new System.IO.Compression.ZLibStream(cms, System.IO.Compression.CompressionLevel.Fastest, leaveOpen: true))
+            {
+                zs.Write(rawScanlines, 0, rawScanlines.Length);
+            }
+            compressed = cms.ToArray();
+        }
+        WritePngChunk(ms, "IDAT", compressed);
+        WritePngChunk(ms, "IEND", Array.Empty<byte>());
+        System.IO.File.WriteAllBytes(path, ms.ToArray());
+    }
+
+    private static void WritePngChunk(System.IO.Stream s, string type, byte[] data)
+    {
+        var len = new byte[4];
+        WriteBigEndianInt(len, 0, data.Length);
+        s.Write(len, 0, 4);
+        var typeBytes = System.Text.Encoding.ASCII.GetBytes(type);
+        s.Write(typeBytes, 0, 4);
+        if (data.Length > 0) s.Write(data, 0, data.Length);
+        uint crc = ComputePngCrc32(typeBytes, data);
+        var crcBytes = new byte[4];
+        WriteBigEndianInt(crcBytes, 0, unchecked((int)crc));
+        s.Write(crcBytes, 0, 4);
+    }
+
+    private static void WriteBigEndianInt(byte[] buf, int offset, int value)
+    {
+        buf[offset] = (byte)((value >> 24) & 0xFF);
+        buf[offset + 1] = (byte)((value >> 16) & 0xFF);
+        buf[offset + 2] = (byte)((value >> 8) & 0xFF);
+        buf[offset + 3] = (byte)(value & 0xFF);
+    }
+
+    private static uint ComputePngCrc32(byte[] typeBytes, byte[] data)
+    {
+        uint crc = 0xFFFFFFFFu;
+        foreach (byte b in typeBytes) crc = UpdateCrcByte(crc, b);
+        foreach (byte b in data) crc = UpdateCrcByte(crc, b);
+        return crc ^ 0xFFFFFFFFu;
+    }
+
+    private static uint UpdateCrcByte(uint crc, byte b)
+    {
+        crc ^= b;
+        for (int i = 0; i < 8; i++)
+        {
+            crc = (crc & 1u) != 0 ? (crc >> 1) ^ 0xEDB88320u : (crc >> 1);
+        }
+        return crc;
     }
 
     private static string FormatCardDescription(string? description)
@@ -2721,7 +3016,12 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
         {
             int t = baseIdx + offset;
             if (t < 0 || t >= b.ImageTargets.Count) break;
-            _imageCache.ReleaseFrom(b.ImageTargets[t].Img, resetOpacityToZero: true);
+            var targetImg = b.ImageTargets[t].Img;
+            _imageCache.ReleaseFrom(targetImg, resetOpacityToZero: true);
+            if (offset == 0 && _thematicCardByPosterImg.TryGetValue(targetImg, out var thematic) && thematic.FrostBlurImage is not null)
+            {
+                _imageCache.ReleaseFrom(thematic.FrostBlurImage, resetOpacityToZero: true);
+            }
         }
     }
 
