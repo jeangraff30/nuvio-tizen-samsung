@@ -101,6 +101,7 @@ internal sealed class PartyRealtimeChannel : IAsyncDisposable
                 var wsUrl = BuildRealtimeWebSocketUrl(backendUrl, publishableKey);
                 ws = new ClientWebSocket();
                 ws.Options.KeepAliveInterval = TimeSpan.FromSeconds(20);
+                try { ws.Options.SetRequestHeader("User-Agent", "NuvioTV/Tizen"); } catch { }
                 _ws = ws;
 
                 await ws.ConnectAsync(new Uri(wsUrl), ct).ConfigureAwait(false);
@@ -240,6 +241,7 @@ internal sealed class PartyRealtimeChannel : IAsyncDisposable
                     if (!_subscribed)
                     {
                         _subscribed = true;
+                        NuvioDiagnosticsLog.Write("PARTY_WS", $"Realtime conectado e inscrito em {_topic}");
                         ConnectionChanged?.Invoke(true);
                     }
                 }
@@ -354,7 +356,8 @@ internal sealed class PartyRealtimeChannel : IAsyncDisposable
             : trimmed.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
                 ? "ws://" + trimmed["http://".Length..]
                 : "wss://" + trimmed;
-        return $"{wsBase}/realtime/v1/websocket?apikey={Uri.EscapeDataString(publishableKey)}&vsn=1.0.0";
+        // Match NuvioTV Android RealtimeUrl.kt: ?nuvio_realtime=1 is required by the gateway (otherwise HTTP 410)
+        return $"{wsBase}/realtime/v1/websocket?nuvio_realtime=1&apikey={Uri.EscapeDataString(publishableKey)}&vsn=1.0.0";
     }
 
     public async ValueTask DisposeAsync()
