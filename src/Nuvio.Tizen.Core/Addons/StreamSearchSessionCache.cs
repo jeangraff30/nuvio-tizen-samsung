@@ -82,6 +82,14 @@ public sealed class StreamSearchSessionCache
         }
     }
 
+    public void Remove(string key)
+    {
+        if (!string.IsNullOrWhiteSpace(key))
+        {
+            _entries.TryRemove(key, out _);
+        }
+    }
+
     public void InvalidateAll()
     {
         _entries.Clear();

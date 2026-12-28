@@ -671,40 +671,51 @@ public static class NuvioUiComponents
     }
 
     /// <summary>
-    /// Creates a crisp two-line monochrome Nuvio-style Dolby mark using pure native DALi GPU rounded
-    /// Double-D geometry + "Dolby" over "VISION" or "ATMOS" (zero SVG/temp-file dependency, razor-sharp at 4K),
-    /// inverting cleanly between white (unfocused) and black (focused card).
+    /// Creates a crisp single-line bordered monochrome Dolby badge (Double-D emblem + "VISION" or "ATMOS")
+    /// matching CreateTechSpecBadge height (26px) with Ellipsis=false so Tizen font metrics never clip to "...".
     /// </summary>
     public static (View Badge, float Width, Action<bool> SetCardFocused) CreateDolbyWordmarkBadge(
         string subtitle,
         float x,
         float y,
-        float height = 28f)
+        float height = 26f)
     {
-        const float width = 76f;
+        var labelText = subtitle.Trim().ToUpperInvariant();
+        float textW = MathF.Ceiling(EstimateBoldTextWidth(labelText, 13.5f)) + 8f;
+        const float emblemLeft = 7f;
+        const float emblemW = 16f;
+        const float gap = 5f;
+        float width = Math.Max(68f, emblemLeft + emblemW + gap + textW + 6f);
+
+        var normalColor = new Color(1f, 1f, 1f, 0.94f);
+        var normalBorder = new Color(1f, 1f, 1f, 0.56f);
+        var focusedColor = NuvioThemeTokens.FromHex("#111113");
+        var focusedBorder = new Color(0.08f, 0.08f, 0.10f, 0.55f);
+
         var host = new View
         {
             Position = new Position(x, y),
             Size = new Size(width, height),
-            BackgroundColor = Color.Transparent
+            BackgroundColor = new Color(1f, 1f, 1f, 0.06f),
+            CornerRadius = NuvioThemeTokens.UniformRadius(6f),
+            CornerRadiusPolicy = VisualTransformPolicyType.Absolute,
+            BorderlineWidth = 1.4f,
+            BorderlineColor = normalBorder
         };
 
-        var normalColor = new Color(1f, 1f, 1f, 0.94f);
-        var focusedColor = NuvioThemeTokens.FromHex("#111113");
-
-        // Native GPU Double-D emblem: left D (flat left, curved right) + right mirrored D (curved left, flat right)
+        float emblemY = (height - 12f) * 0.5f;
         var leftD = new View
         {
-            Position = new Position(3, 2),
-            Size = new Size(8, 12),
+            Position = new Position(emblemLeft, emblemY),
+            Size = new Size(7f, 12f),
             BackgroundColor = normalColor,
             CornerRadius = new Vector4(0f, 6f, 6f, 0f),
             CornerRadiusPolicy = VisualTransformPolicyType.Absolute
         };
         var rightD = new View
         {
-            Position = new Position(12, 2),
-            Size = new Size(8, 12),
+            Position = new Position(emblemLeft + 8.5f, emblemY),
+            Size = new Size(7f, 12f),
             BackgroundColor = normalColor,
             CornerRadius = new Vector4(6f, 0f, 0f, 6f),
             CornerRadiusPolicy = VisualTransformPolicyType.Absolute
@@ -712,41 +723,30 @@ public static class NuvioUiComponents
         host.Add(leftD);
         host.Add(rightD);
 
-        var topLbl = new TextLabel
+        var lbl = new TextLabel
         {
-            Position = new Position(23, 0),
-            Size = new Size(width - 23f, 15f),
-            Text = "Dolby",
+            Position = new Position(emblemLeft + emblemW + gap, 0f),
+            Size = new Size(textW, height),
+            Text = labelText,
             FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-            PixelSize = 14f,
+            PixelSize = 13.5f,
             TextColor = normalColor,
             HorizontalAlignment = HorizontalAlignment.Begin,
-            VerticalAlignment = VerticalAlignment.Center
+            VerticalAlignment = VerticalAlignment.Center,
+            MultiLine = false,
+            Ellipsis = false
         };
-        ApplyFontWeight(topLbl, "extraBold");
-        host.Add(topLbl);
-
-        var subLbl = new TextLabel
-        {
-            Position = new Position(0, 14f),
-            Size = new Size(width, 13f),
-            Text = subtitle.ToUpperInvariant(),
-            FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-            PixelSize = 10.5f,
-            TextColor = normalColor,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        ApplyFontWeight(subLbl, "bold");
-        host.Add(subLbl);
+        ApplyFontWeight(lbl, "extraBold");
+        host.Add(lbl);
 
         void ApplyFocus(bool cardFocused)
         {
             var c = cardFocused ? focusedColor : normalColor;
             leftD.BackgroundColor = c;
             rightD.BackgroundColor = c;
-            topLbl.TextColor = c;
-            subLbl.TextColor = c;
+            lbl.TextColor = c;
+            host.BorderlineColor = cardFocused ? focusedBorder : normalBorder;
+            host.BackgroundColor = cardFocused ? new Color(0f, 0f, 0f, 0.06f) : new Color(1f, 1f, 1f, 0.06f);
         }
 
         return (host, width, ApplyFocus);

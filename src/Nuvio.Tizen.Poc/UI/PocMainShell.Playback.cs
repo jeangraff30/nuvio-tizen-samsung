@@ -694,7 +694,34 @@ public sealed partial class PocMainShell
         return clean.Count > 0 ? clean : ordered;
     }
 
-    private async Task OpenStreamPickerAsync(MetaDetail meta, EpisodeItem? episode, bool forceManualPicker = false)
+    /// <summary>
+    /// Paridade Nuvio Android (flattenInSearchOrder + groupStreamsByProvider): mantém a ordem exata dos addons instalados
+    /// e a ordem original das fontes retornadas por cada addon (ex.: ordenação configurada no AIOStreams) na lista manual.
+    /// </summary>
+    private static List<AddonStreamItem> OrderStreamsForManualPickerParity(
+        IReadOnlyList<AddonStreamItem> streams,
+        IReadOnlyList<AddonManifest> manifests)
+    {
+        if (streams.Count <= 1) return streams.ToList();
+        var addonRank = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < manifests.Count; i++)
+        {
+            var name = manifests[i].Name?.Trim();
+            if (!string.IsNullOrWhiteSpace(name) && !addonRank.ContainsKey(name))
+            {
+                addonRank[name] = i;
+            }
+        }
+
+        return streams
+            .Select((s, idx) => (Stream: s, Index: idx, AddonOrder: !string.IsNullOrWhiteSpace(s.AddonName) && addonRank.TryGetValue(s.AddonName.Trim(), out var r) ? r : int.MaxValue))
+            .OrderBy(x => x.AddonOrder)
+            .ThenBy(x => x.Index)
+            .Select(x => x.Stream)
+            .ToList();
+    }
+
+    private async Task OpenStreamPickerAsync(MetaDetail meta, EpisodeItem? episode, bool forceManualPicker = false, bool forceRefresh = false)
     {
         var prev = Interlocked.Exchange(ref _streamCts, new CancellationTokenSource());
         prev?.Cancel();
@@ -773,7 +800,12 @@ public sealed partial class PocMainShell
             // StreamSearchSessionCache (10 min) + reaproveitamento de prefetch em voo (in-flight)
             var cacheKey = StreamSearchSessionCache.BuildKey(meta.Type, videoId, manifests, debridKeys);
             IReadOnlyList<AddonStreamItem>? readyStreams = null;
-            if (_streamSessionCache.TryGet(cacheKey, out var cachedStreams))
+            if (forceRefresh)
+            {
+                _streamSessionCache.Remove(cacheKey);
+                CancelDetailStreamPrefetch();
+            }
+            else if (_streamSessionCache.TryGet(cacheKey, out var cachedStreams))
             {
                 readyStreams = cachedStreams;
             }
@@ -811,8 +843,9 @@ public sealed partial class PocMainShell
             {
                 var cachedRemembered = LookupRememberedSeriesSource(streamBaseId, videoId);
                 var cachedOrdered = OrderStreamsWithRememberedPreference(readyStreams, episode, hasDebrid, settings, meta.Name, streamBaseId, videoId);
+                var cachedDisplayOrder = OrderStreamsForManualPickerParity(readyStreams, manifests);
                 var cachedSafe = BuildSafeFailoverCandidates(cachedOrdered, episode, meta.Name, settings.PreferredAudioLanguage, settings.AppLanguage, cachedRemembered);
-                _currentStreams = cachedOrdered;
+                _currentStreams = cachedDisplayOrder;
                 _failoverCandidates = cachedSafe;
                 _failoverIndex = 0;
                 _failoverAttempts = 0;
@@ -830,7 +863,7 @@ public sealed partial class PocMainShell
                     _streamPopup.SetRankingContext(settings.PreferredAudioLanguage, settings.AppLanguage, meta.Name);
                     _streamPopup.SetFailedStreamKeys(failedSnapshot);
                     _streamPopup.SetRememberedSource(rememberedHint);
-                    _streamPopup.BindStreams(cachedOrdered, episode?.Season, episode?.Episode);
+                    _streamPopup.BindStreams(cachedDisplayOrder, episode?.Season, episode?.Episode);
                 });
                 return;
             }
@@ -970,15 +1003,17 @@ public sealed partial class PocMainShell
                 {
                     if (ct.IsCancellationRequested) return;
                     foreach (var s in chunk) manualBag.Add(s);
-                    var partialOrdered = OrderStreamsWithRememberedPreference(manualBag.ToList(), episode, hasDebrid, settings, meta.Name, streamBaseId, videoId);
-                    _currentStreams = partialOrdered;
-                    _failoverCandidates = BuildSafeFailoverCandidates(partialOrdered, episode, meta.Name, settings.PreferredAudioLanguage, settings.AppLanguage, manualRememberedHint);
+                    var rawPartial = manualBag.ToList();
+                    var partialRanked = OrderStreamsWithRememberedPreference(rawPartial, episode, hasDebrid, settings, meta.Name, streamBaseId, videoId);
+                    var partialDisplay = OrderStreamsForManualPickerParity(rawPartial, manifests);
+                    _currentStreams = partialDisplay;
+                    _failoverCandidates = BuildSafeFailoverCandidates(partialRanked, episode, meta.Name, settings.PreferredAudioLanguage, settings.AppLanguage, manualRememberedHint);
                     var snapStatuses = statusBag.ToList();
                     UiThreadDispatcher.Post(() =>
                     {
                         if (ct.IsCancellationRequested || !_streamPopup.IsOpen) return;
                         _streamPopup.SetAddonStatuses(snapStatuses);
-                        _streamPopup.BindStreams(partialOrdered, episode?.Season, episode?.Episode);
+                        _streamPopup.BindStreams(partialDisplay, episode?.Season, episode?.Episode);
                     });
                 },
                 ct,
@@ -997,8 +1032,9 @@ public sealed partial class PocMainShell
             if (streams.Count > 0) _streamSessionCache.Set(cacheKey, streams);
 
             var ordered = OrderStreamsWithRememberedPreference(streams, episode, hasDebrid, settings, meta.Name, streamBaseId, videoId);
-            var safeOrdered = BuildSafeFailoverCandidates(ordered, episode, meta.Name, settings.PreferredAudioLanguage, settings.AppLanguage);
-            _currentStreams = ordered;
+            var displayOrdered = OrderStreamsForManualPickerParity(streams, manifests);
+            var safeOrdered = BuildSafeFailoverCandidates(ordered, episode, meta.Name, settings.PreferredAudioLanguage, settings.AppLanguage, manualRememberedHint);
+            _currentStreams = displayOrdered;
             _failoverCandidates = safeOrdered;
             _failoverIndex = 0;
             _failoverAttempts = 0;
@@ -1012,12 +1048,12 @@ public sealed partial class PocMainShell
                 _streamPopup.SetRankingContext(settings.PreferredAudioLanguage, settings.AppLanguage, meta.Name);
                 _streamPopup.SetFailedStreamKeys(finalFailed);
                 _streamPopup.SetAddonStatuses(finalStatuses);
-                _streamPopup.BindStreams(ordered, episode?.Season, episode?.Episode);
+                _streamPopup.BindStreams(displayOrdered, episode?.Season, episode?.Episode);
             });
 
-            if (settings.DebridEnabled && hasDebrid && ordered.Count > 0)
+            if (settings.DebridEnabled && hasDebrid && displayOrdered.Count > 0)
             {
-                _ = RunDebridCacheCheckAndPreResolveAsync(ordered, episode, settings, meta.Name, streamBaseId, ct);
+                _ = RunDebridCacheCheckAndPreResolveAsync(displayOrdered, episode, settings, meta.Name, streamBaseId, ct);
             }
         }
         catch (OperationCanceledException)
@@ -1092,14 +1128,15 @@ public sealed partial class PocMainShell
                         if (changed)
                         {
                             var reordered = OrderStreamsWithRememberedPreference(working, episode, hasDebrid, settings, expectedTitle, contentId);
+                            var displaySnapshot = OrderStreamsForManualPickerParity(working, _loadedManifests);
                             working = reordered;
-                            _currentStreams = reordered;
+                            _currentStreams = displaySnapshot;
                             _failoverCandidates = BuildSafeFailoverCandidates(reordered, episode, expectedTitle, settings.PreferredAudioLanguage, settings.AppLanguage);
                             UiThreadDispatcher.Post(() =>
                             {
                                 if (!ct.IsCancellationRequested && _streamPopup.IsOpen)
                                 {
-                                    _streamPopup.BindStreams(reordered, episode?.Season, episode?.Episode, preserveFocus: true);
+                                    _streamPopup.BindStreams(displaySnapshot, episode?.Season, episode?.Episode, preserveFocus: true);
                                 }
                             });
                         }

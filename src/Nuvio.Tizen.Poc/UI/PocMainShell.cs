@@ -626,6 +626,13 @@ public sealed partial class PocMainShell : IDisposable
             _isFailoverBatchActive = _failoverCandidates.Count > 1;
             _ = ResolveAndPlayStreamAsync(stream, isUserExplicitSelection: true);
         };
+        _streamPopup.RefreshRequested += () =>
+        {
+            if (_currentMeta is not null)
+            {
+                _ = OpenStreamPickerAsync(_currentMeta, _currentEpisode, forceManualPicker: true, forceRefresh: true);
+            }
+        };
         _streamPopup.Closed += () =>
         {
             _streamCts?.Cancel();

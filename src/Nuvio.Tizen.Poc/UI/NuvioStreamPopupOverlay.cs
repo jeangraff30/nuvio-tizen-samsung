@@ -53,6 +53,7 @@ public sealed class NuvioStreamPopupOverlay : View
     public bool IsOpen => Visibility;
 
     public event Action<AddonStreamItem>? StreamActivated;
+    public event Action? RefreshRequested;
     public event Action? Closed;
 
     public NuvioStreamPopupOverlay()
@@ -135,8 +136,8 @@ public sealed class NuvioStreamPopupOverlay : View
         _closeBtn.Activated += (_, _) => Close(notifyCaller: true);
         _sheet.Add(_closeBtn);
 
-        // Horizontal Nuvio TV Filter Pills Row
-        _filterRow = new NuvioScrollRow(1152f, 60f, itemWidth: 168f, gap: 12f, paddingLeft: 0f)
+        // Horizontal Nuvio TV Filter Pills Row (clipToBounds=true impede que botões passem da borda do menu)
+        _filterRow = new NuvioScrollRow(1152f, 60f, itemWidth: 176f, gap: 12f, paddingLeft: 8f, paddingTop: 8f, clipToBounds: true)
         {
             Position = new Position(44, 148)
         };
@@ -346,60 +347,38 @@ public sealed class NuvioStreamPopupOverlay : View
     private void RebuildFilterPills()
     {
         _filterRow.ClearItems();
-        if (_allStreams.Count == 0) return;
 
-        var filters = new List<(string Key, string Label)>
+        // Paridade Nuvio Android (AddonFilterChips): [↻ Atualizar] [Todas] [Addon 1] [Addon 2] ...
+        var filters = new List<(string Key, string Label, bool IsRefresh)>
         {
-            ("all", $"Todas ({_allStreams.Count})")
+            ("refresh", "↻ Atualizar", true),
+            ("all", $"Todas ({_allStreams.Count})", false)
         };
 
-        var prefCode = StreamEpisodeMatcher.NormalizePreferredLangPrefix(_preferredAudioLang, _appLanguage);
-        if (prefCode is not ("orig" or "en"))
+        var addonNames = _allStreams
+            .Select(s => s.AddonName)
+            .Where(a => !string.IsNullOrWhiteSpace(a))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        foreach (var addonName in addonNames)
         {
-            int countPref = _allStreams.Count(s => StreamEpisodeMatcher.EvaluateLanguageTier(s, _preferredAudioLang, _appLanguage, _expectedTitle) == 0);
-            if (countPref > 0 && countPref < _allStreams.Count)
-            {
-                string prefPillLabel = prefCode == "pt" ? $"PT / Dub ({countPref})" : $"{prefCode.ToUpperInvariant()} ({countPref})";
-                filters.Add(("pref_lang", prefPillLabel));
-            }
+            int count = _allStreams.Count(s => string.Equals(s.AddonName, addonName, StringComparison.OrdinalIgnoreCase));
+            filters.Add(($"addon:{addonName}", $"{Truncate(addonName, 11)} ({count})", false));
         }
 
-        int countCached = _allStreams.Count(s => StreamEpisodeMatcher.EvaluateDisplayBadges(s, IsStreamMarkedFailed(s), _preferredAudioLang, _appLanguage, _expectedTitle).IsCachedOrInstant);
-        if (countCached > 0 && countCached < _allStreams.Count)
+        if (!string.Equals(_activeFilter, "all", StringComparison.OrdinalIgnoreCase) &&
+            !filters.Any(f => string.Equals(f.Key, _activeFilter, StringComparison.OrdinalIgnoreCase)))
         {
-            filters.Add(("cached", $"Em Cache ({countCached})"));
-        }
-
-        if (_targetEpisode is > 0)
-        {
-            int countEpMatch = _allStreams.Count(s => StreamEpisodeMatcher.EvaluateStream(s, _targetSeason, _targetEpisode).Kind == EpisodeMatchKind.Match);
-            if (countEpMatch > 0 && countEpMatch < _allStreams.Count)
-            {
-                filters.Add(("ep_exact", $"Só E{_targetEpisode.Value:00} ({countEpMatch})"));
-            }
-        }
-
-        int count4k = _allStreams.Count(Is4kStream);
-        if (count4k > 0) filters.Add(("4k", $"4K ({count4k})"));
-
-        int count1080 = _allStreams.Count(Is1080Stream);
-        if (count1080 > 0) filters.Add(("1080p", $"1080p ({count1080})"));
-
-        int countSafe = _allStreams.Count(s => s.Compatibility.IsSafe);
-        if (countSafe > 0 && countSafe < _allStreams.Count) filters.Add(("safe", $"TV OK ({countSafe})"));
-
-        foreach (var addonName in _allStreams.Select(s => s.AddonName).Where(a => !string.IsNullOrWhiteSpace(a)).Distinct(StringComparer.OrdinalIgnoreCase).Take(4))
-        {
-            filters.Add(($"addon:{addonName}", Truncate(addonName, 14)));
+            _activeFilter = "all";
         }
 
         var filterPills = new List<NuvioFocusableCard>();
-        foreach (var (key, label) in filters)
+        foreach (var (key, label, isRefresh) in filters)
         {
             string fKey = key;
-            bool selected = string.Equals(_activeFilter, fKey, StringComparison.OrdinalIgnoreCase);
+            bool selected = !isRefresh && string.Equals(_activeFilter, fKey, StringComparison.OrdinalIgnoreCase);
             var pill = new NuvioFocusableCard(
-                width: 168f,
+                width: 176f,
                 height: 44f,
                 normalBackground: selected ? new Color(1f, 1f, 1f, 0.24f) : new Color(1f, 1f, 1f, 0.08f),
                 focusedBackground: Color.White,
@@ -409,22 +388,29 @@ public sealed class NuvioStreamPopupOverlay : View
                 borderless: true);
             var lbl = new TextLabel
             {
-                Size = new Size(168, 44),
+                Position = new Position(10, 0),
+                Size = new Size(156, 44),
                 Text = label,
                 FontFamily = NuvioThemeTokens.PrimaryFontFamily,
                 PixelSize = 18f,
-                TextColor = selected ? Color.White : new Color(1f, 1f, 1f, 0.78f),
+                TextColor = selected ? Color.White : new Color(1f, 1f, 1f, 0.84f),
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center,
                 Ellipsis = true
             };
+            NuvioUiComponents.ApplyFontWeight(lbl, selected || isRefresh ? "bold" : "semibold");
             pill.Add(lbl);
             pill.FocusGained += (_, _) => lbl.TextColor = Color.Black;
-            pill.FocusLost += (_, _) => lbl.TextColor = string.Equals(_activeFilter, fKey, StringComparison.OrdinalIgnoreCase)
+            pill.FocusLost += (_, _) => lbl.TextColor = (!isRefresh && string.Equals(_activeFilter, fKey, StringComparison.OrdinalIgnoreCase))
                 ? Color.White
-                : new Color(1f, 1f, 1f, 0.78f);
+                : new Color(1f, 1f, 1f, 0.84f);
             pill.Activated += (_, _) =>
             {
+                if (isRefresh)
+                {
+                    RefreshRequested?.Invoke();
+                    return;
+                }
                 if (string.Equals(_activeFilter, fKey, StringComparison.OrdinalIgnoreCase)) return;
                 _activeFilter = fKey;
                 RebuildFilterPills();
@@ -488,9 +474,10 @@ public sealed class NuvioStreamPopupOverlay : View
         }
 
         // Strict 4-way focus trap inside the popup so Left/Right/Down NEVER escape to Home behind the scrim
+        var upFilterTarget = _filterRow.Items.Count > 1 ? _filterRow.Items[1] : (_filterRow.FirstItem ?? _closeBtn);
         for (int i = 0; i < cards.Count; i++)
         {
-            cards[i].UpFocusableView = i > 0 ? cards[i - 1] : (_filterRow.FirstItem ?? _closeBtn);
+            cards[i].UpFocusableView = i > 0 ? cards[i - 1] : upFilterTarget;
             cards[i].DownFocusableView = i + 1 < cards.Count ? cards[i + 1] : cards[i];
             cards[i].LeftFocusableView = cards[i];
             cards[i].RightFocusableView = cards[i];
@@ -663,8 +650,13 @@ public sealed class NuvioStreamPopupOverlay : View
 
         void TryAddDolbyBadge(string sub)
         {
-            if (badgeX + 76f > maxBadgeRight) return;
-            var (view, w, onFocus) = NuvioUiComponents.CreateDolbyWordmarkBadge(sub, badgeX, badgeY - 1f, height: 28f);
+            if (badgeX >= maxBadgeRight - 68f) return;
+            var (view, w, onFocus) = NuvioUiComponents.CreateDolbyWordmarkBadge(sub, badgeX, badgeY, height: 26f);
+            if (badgeX + w > maxBadgeRight)
+            {
+                view.Dispose();
+                return;
+            }
             card.Add(view);
             focusInverters.Add(onFocus);
             badgeX += w + badgeGap;

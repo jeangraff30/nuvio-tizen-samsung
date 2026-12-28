@@ -994,6 +994,23 @@ public sealed class DetailView : View
             (0.62f, NuvioThemeTokens.FromHex("#000000", 0.68f)),
             (1.0f, NuvioThemeTokens.FromHex("#000000", 0.90f))));
 
+        // Synopsis / Featured Episode Preview (descrição completa sem cortar com "...")
+        string previewText;
+        if (isSeries && featuredEp is not null)
+        {
+            var epDesc = !string.IsNullOrWhiteSpace(featuredEp.Overview) ? featuredEp.Overview : meta.Description;
+            previewText = $"T{featuredEp.Season}, E{featuredEp.Episode} · {featuredEp.Title}: {epDesc}";
+        }
+        else
+        {
+            previewText = meta.Description ?? string.Empty;
+        }
+
+        const float descWidth = 960f;
+        int estimatedLines = EstimateWrappedLineCount(previewText, maxCharsPerLine: 72);
+        float descHeight = Math.Clamp(estimatedLines * 31f + 12f, 70f, 320f);
+        float extraDescShift = Math.Min(340f, Math.Max(0f, descHeight - 70f));
+
         // Nuvio TV status pill above logo (e.g. "Novo episódio: quarta", "Novo", "Disponível em DD/MM/AAAA")
         var eyebrowText = BuildHeroEyebrowText(meta, isSeries);
         if (!string.IsNullOrWhiteSpace(eyebrowText))
@@ -1002,7 +1019,7 @@ public sealed class DetailView : View
             float pillW = Math.Min(680f, pillTextW + 44f);
             var eyebrowPill = new View
             {
-                Position = new Position(68, 502),
+                Position = new Position(68, Math.Max(120f, 502f - extraDescShift)),
                 Size = new Size(pillW, 44),
                 BackgroundColor = new Color(0.14f, 0.15f, 0.17f, 0.52f),
                 CornerRadius = NuvioThemeTokens.UniformRadius(22f),
@@ -1026,12 +1043,12 @@ public sealed class DetailView : View
             section.Add(eyebrowPill);
         }
 
-        // Clearlogo or crisp bold uppercase Title (lowered +68px to sit cleanly above peeking episodes, matching Photo 1)
+        // Clearlogo or crisp bold uppercase Title
         if (!string.IsNullOrWhiteSpace(meta.Logo))
         {
             var logoImg = new ImageView
             {
-                Position = new Position(68, 562),
+                Position = new Position(68, Math.Max(176f, 562f - extraDescShift)),
                 Size = new Size(440, 134),
                 FittingMode = FittingModeType.ShrinkToFit
             };
@@ -1042,7 +1059,7 @@ public sealed class DetailView : View
         {
             section.Add(new TextLabel
             {
-                Position = new Position(68, 604),
+                Position = new Position(68, Math.Max(218f, 604f - extraDescShift)),
                 Size = new Size(920, 92),
                 Text = meta.Name.ToUpperInvariant(),
                 FontFamily = NuvioThemeTokens.PrimaryFontFamily,
@@ -1063,7 +1080,7 @@ public sealed class DetailView : View
 
         var metaRow = new View
         {
-            Position = new Position(68, 706),
+            Position = new Position(68, Math.Max(320f, 706f - extraDescShift)),
             Size = new Size(960, 34),
             BackgroundColor = Color.Transparent,
             Layout = new LinearLayout
@@ -1099,22 +1116,10 @@ public sealed class DetailView : View
         }
         section.Add(metaRow);
 
-        // Synopsis / Featured Episode Preview (2 lines — Photo 1)
-        string previewText;
-        if (isSeries && featuredEp is not null)
-        {
-            var epDesc = !string.IsNullOrWhiteSpace(featuredEp.Overview) ? featuredEp.Overview : meta.Description;
-            previewText = $"T{featuredEp.Season}, E{featuredEp.Episode} · {featuredEp.Title}: {epDesc}";
-        }
-        else
-        {
-            previewText = meta.Description ?? string.Empty;
-        }
-
         var previewLbl = new TextLabel
         {
-            Position = new Position(68, 746),
-            Size = new Size(880, 70),
+            Position = new Position(68, 746f - extraDescShift),
+            Size = new Size(descWidth, descHeight),
             Text = previewText,
             FontFamily = NuvioThemeTokens.PrimaryFontFamily,
             PixelSize = 23f,
@@ -1122,7 +1127,7 @@ public sealed class DetailView : View
             TextShadow = new TextShadow(new Color(0f, 0f, 0f, 0.30f), new Vector2(0f, 1.5f), 6f),
             MultiLine = true,
             LineWrapMode = LineWrapMode.Word,
-            Ellipsis = true
+            Ellipsis = false
         };
         NuvioUiComponents.ApplyFontWeight(previewLbl, "extraBold");
         section.Add(previewLbl);
@@ -2477,6 +2482,41 @@ public sealed class DetailView : View
             parts.Add($"★ {ep.Rating}");
             target.Label.Text = string.Join(" · ", parts) + (target.HasCert ? " ·" : string.Empty);
         }
+    }
+
+    private static int EstimateWrappedLineCount(string text, int maxCharsPerLine)
+    {
+        if (string.IsNullOrWhiteSpace(text) || maxCharsPerLine <= 0) return 1;
+        int totalLines = 0;
+        foreach (var rawParagraph in text.Replace("\r", string.Empty).Split('\n'))
+        {
+            var words = rawParagraph.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            if (words.Length == 0)
+            {
+                totalLines += 1;
+                continue;
+            }
+            int lines = 1;
+            int curLen = 0;
+            foreach (var w in words)
+            {
+                if (curLen == 0)
+                {
+                    curLen = w.Length;
+                }
+                else if (curLen + 1 + w.Length <= maxCharsPerLine)
+                {
+                    curLen += 1 + w.Length;
+                }
+                else
+                {
+                    lines++;
+                    curLen = w.Length;
+                }
+            }
+            totalLines += lines;
+        }
+        return Math.Max(1, totalLines);
     }
 
     private static string? BuildHeroEyebrowText(MetaDetail meta, bool isSeries)
