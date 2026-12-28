@@ -213,6 +213,10 @@ public sealed partial class PocMainShell
                         : prev.DebridKeys.RealDebridApiKey
                 };
 
+                var nextSettings = !string.IsNullOrWhiteSpace(result.MdbListApiKey)
+                    ? prev.Settings with { MdbListApiKey = result.MdbListApiKey }
+                    : prev.Settings;
+
                 var mergedProgress = MergeWatchProgress(prev.WatchProgress, result.WatchProgress);
                 var mergedLibrary = MergeLibrary(prev.LibraryItems, result.LibraryItems);
                 var mergedWatched = MergeWatched(prev.WatchedItems, result.WatchedItems);
@@ -226,6 +230,7 @@ public sealed partial class PocMainShell
                     AddonUrls = addons,
                     AddonNames = names,
                     DebridKeys = keys,
+                    Settings = nextSettings,
                     HomeCatalogOrder = result.HomeCatalogOrder.Count > 0 ? result.HomeCatalogOrder : prev.HomeCatalogOrder,
                     WatchProgress = mergedProgress,
                     LibraryItems = mergedLibrary,
@@ -495,7 +500,7 @@ public sealed partial class PocMainShell
 
     private async Task InitializeStartupDataAsync()
     {
-        // Auto-sync Trakt/Simkl em paralelo no boot (paridade Nuvio Android)
+        // Auto-sync Trakt/Simkl/MDBList em paralelo no boot (paridade Nuvio Android)
         var trackingTasks = new List<Task>();
         if (_store.Current.TraktSession is { IsAuthenticated: true })
         {
@@ -504,6 +509,10 @@ public sealed partial class PocMainShell
         if (_store.Current.SimklSession is { IsAuthenticated: true })
         {
             trackingTasks.Add(Task.Run(() => SyncSimklNowAsync(showToast: false)));
+        }
+        if (_store.Current.MdbListSession is { IsAuthenticated: true })
+        {
+            trackingTasks.Add(Task.Run(() => SyncMdbListNowAsync(showToast: false)));
         }
 
         if (_store.Current.AuthSession is { IsAuthenticated: true })

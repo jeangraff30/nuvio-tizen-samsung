@@ -915,6 +915,17 @@ public sealed record AppUserSettings
     public bool SubtitleAutoSyncEnabled { get; init; } = true;
     public bool TraktScrobbleEnabled { get; init; } = true;
     public bool SimklScrobbleEnabled { get; init; } = true;
+    public bool MdbListEnabled { get; init; } = true;
+    public string MdbListApiKey { get; init; } = string.Empty;
+    public bool MdbListScrobbleEnabled { get; init; } = true;
+    public bool MdbListShowImdb { get; init; } = true;
+    public bool MdbListShowTrakt { get; init; } = true;
+    public bool MdbListShowTmdb { get; init; } = true;
+    public bool MdbListShowTomatoes { get; init; } = true;
+    public bool MdbListShowAudience { get; init; } = true;
+    public bool MdbListShowLetterboxd { get; init; } = true;
+    public bool MdbListShowMetacritic { get; init; } = true;
+    public bool MdbListShowMal { get; init; } = true;
     public bool AmbientModeEnabled { get; init; } = true;
     public int AmbientModeTimeoutMinutes { get; init; } = AmbientModeConstants.DefaultTimeoutMinutes;
     public List<string> AmbientModeCatalogKeys { get; init; } = new();
@@ -941,6 +952,40 @@ public sealed record SimklAuthSession
     public bool IsAuthenticated => !string.IsNullOrWhiteSpace(AccessToken);
 }
 
+public sealed record MdbListAuthSession
+{
+    public string AccessToken { get; init; } = string.Empty;
+    public string RefreshToken { get; init; } = string.Empty;
+    public string Username { get; init; } = string.Empty;
+    public long? UserId { get; init; }
+    public bool IsSupporter { get; init; }
+    public long ExpiresAtEpochSec { get; init; }
+    public bool IsAuthenticated => !string.IsNullOrWhiteSpace(AccessToken);
+}
+
+public sealed record MdbListRatings
+{
+    public static readonly string[] DefaultRatingOrder =
+    {
+        "imdb", "trakt", "tmdb", "tomatoes", "audience", "letterboxd", "metacritic", "mal"
+    };
+
+    public double? Imdb { get; init; }
+    public int? Trakt { get; init; }
+    public int? Tmdb { get; init; }
+    public int? Tomatoes { get; init; }
+    public int? Audience { get; init; }
+    public double? Letterboxd { get; init; }
+    public int? Metacritic { get; init; }
+    public double? Mal { get; init; }
+    public bool TomatoesCertified { get; init; }
+    public bool AudienceCertified { get; init; }
+
+    public bool HasAnyRating =>
+        Imdb is > 0 || Trakt is > 0 || Tmdb is > 0 || Tomatoes is > 0 ||
+        Audience is > 0 || Letterboxd is > 0 || Metacritic is > 0 || Mal is > 0;
+}
+
 public sealed record RememberedStreamSource
 {
     public string SeriesKey { get; init; } = string.Empty;
@@ -960,6 +1005,7 @@ public sealed record AppPersistedState
     public NuvioAuthSession? AuthSession { get; init; }
     public TraktAuthSession? TraktSession { get; init; }
     public SimklAuthSession? SimklSession { get; init; }
+    public MdbListAuthSession? MdbListSession { get; init; }
     public int ActiveProfileId { get; init; } = 1;
     public List<NuvioProfile> Profiles { get; init; } = new();
     public List<string> AddonUrls { get; init; } = new();
@@ -996,6 +1042,7 @@ public sealed record SyncPullResult
     public List<string> AddonUrls { get; init; } = new();
     public Dictionary<string, string> AddonNames { get; init; } = new(StringComparer.OrdinalIgnoreCase);
     public DebridKeys DebridKeys { get; init; } = new();
+    public string MdbListApiKey { get; init; } = string.Empty;
     public List<WatchProgressEntry> WatchProgress { get; init; } = new();
     public List<LibraryItem> LibraryItems { get; init; } = new();
     public List<WatchedItemEntry> WatchedItems { get; init; } = new();

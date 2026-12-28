@@ -367,6 +367,7 @@ public sealed partial class PocMainShell
                 TriggerDetailStreamPrefetch(meta);
             });
             _ = LoadDetailRecommendationsAsync(meta, detailGen, ct);
+            _ = LoadDetailMdbListRatingsAsync(meta, detailGen, ct);
             if (enrichTmdb && meta.Type.Equals("series", StringComparison.OrdinalIgnoreCase) && meta.Videos.Count > 0)
             {
                 _ = LoadDetailEpisodeRatingsAsync(meta, detailCacheKey, detailGen, ct);
@@ -383,6 +384,49 @@ public sealed partial class PocMainShell
         catch (Exception ex)
         {
             UiThreadDispatcher.Post(() => SetStatusMessage($"Erro detalhes: {ex.Message}"));
+        }
+    }
+
+    private async Task LoadDetailMdbListRatingsAsync(MetaDetail meta, long detailGen, CancellationToken ct)
+    {
+        try
+        {
+            var state = _store.Current;
+            if (!state.Settings.MdbListEnabled) return;
+
+            var apiKey = ResolveMdbListApiKey(state.Settings);
+            var session = state.MdbListSession;
+            if ((session is null || !session.IsAuthenticated) && string.IsNullOrWhiteSpace(apiKey))
+            {
+                return;
+            }
+
+            if (session is { IsAuthenticated: true })
+            {
+                var valid = await _mdbList.EnsureValidSessionAsync(session, ct).ConfigureAwait(false);
+                if (valid is not null && !ReferenceEquals(valid, session))
+                {
+                    _store.Update(s => s with { MdbListSession = valid });
+                    session = valid;
+                }
+            }
+
+            var lookupId = !string.IsNullOrWhiteSpace(meta.ImdbId) ? meta.ImdbId! : meta.Id;
+            var ratings = await _mdbList.GetRatingsAsync(lookupId, meta.Type, session, apiKey, ct).ConfigureAwait(false);
+            if (ratings is null || !ratings.HasAnyRating || ct.IsCancellationRequested) return;
+
+            UiThreadDispatcher.Post(() =>
+            {
+                if (Volatile.Read(ref _detailGeneration) == detailGen)
+                {
+                    _detailView.UpdateMdbListRatings(meta.Id, ratings, _store.Current.Settings);
+                }
+            });
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            NuvioDiagnosticsLog.Write("MDBLIST", $"Detail ratings erro: {ex.Message}");
         }
     }
 

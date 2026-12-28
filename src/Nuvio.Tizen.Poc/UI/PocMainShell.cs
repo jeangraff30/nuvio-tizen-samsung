@@ -59,6 +59,7 @@ public sealed partial class PocMainShell : IDisposable
     private readonly PosterImageCache _imageCache;
     private readonly TraktClient _trakt;
     private readonly SimklClient _simkl;
+    private readonly MdbListClient _mdbList;
     private readonly ParentalGuideClient _parentalGuide = new();
     private readonly LanControlServer _lanServer;
     private readonly string _tizenVersion;
@@ -266,6 +267,7 @@ public sealed partial class PocMainShell : IDisposable
         var trackingHttp = new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
         _trakt = new TraktClient(trackingHttp, NuvioBuildConfig.TraktClientId, NuvioBuildConfig.TraktClientSecret);
         _simkl = new SimklClient(trackingHttp, NuvioBuildConfig.SimklClientId, NuvioBuildConfig.SimklClientSecret);
+        _mdbList = new MdbListClient(trackingHttp, NuvioBuildConfig.MdbListClientId);
 
         L.SetLanguage(_store.Current.Settings.AppLanguage);
         NuvioThemeTokens.ApplyAccentTheme(_store.Current.Settings.AccentTheme);
@@ -471,6 +473,9 @@ public sealed partial class PocMainShell : IDisposable
         _settingsView.SimklConnectRequested += () => _ = StartSimklAuthFlowAsync();
         _settingsView.SimklSyncRequested += () => _ = SyncSimklNowAsync(showToast: true);
         _settingsView.SimklDisconnectRequested += () => _ = DisconnectSimklAsync();
+        _settingsView.MdbListConnectRequested += () => _ = StartMdbListAuthFlowAsync();
+        _settingsView.MdbListSyncRequested += () => _ = SyncMdbListNowAsync(showToast: true);
+        _settingsView.MdbListDisconnectRequested += () => _ = DisconnectMdbListAsync();
         _settingsView.DebridConnectRequested += providerId => _ = StartDebridDeviceAuthFlowAsync(providerId);
         _settingsView.DebridDisconnectRequested += DisconnectDebridProvider;
         _settingsView.ClearCacheRequested += () =>

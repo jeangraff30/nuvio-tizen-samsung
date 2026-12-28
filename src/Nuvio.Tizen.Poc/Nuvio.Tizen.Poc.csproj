@@ -33,6 +33,8 @@
       <_EscTraktClientSecret>$([System.String]::Copy('$(NuvioTraktClientSecret)').Replace('\', '\\').Replace('"', '\"'))</_EscTraktClientSecret>
       <_EscSimklClientId>$([System.String]::Copy('$(NuvioSimklClientId)').Replace('\', '\\').Replace('"', '\"'))</_EscSimklClientId>
       <_EscSimklClientSecret>$([System.String]::Copy('$(NuvioSimklClientSecret)').Replace('\', '\\').Replace('"', '\"'))</_EscSimklClientSecret>
+      <_EscMdbListClientId>$([System.String]::Copy('$(NuvioMdbListClientId)').Replace('\', '\\').Replace('"', '\"'))</_EscMdbListClientId>
+      <_EscMdbListApiKey>$([System.String]::Copy('$(NuvioMdbListApiKey)').Replace('\', '\\').Replace('"', '\"'))</_EscMdbListApiKey>
       <_EscAnimeSkipClientId>$([System.String]::Copy('$(NuvioAnimeSkipClientId)').Replace('\', '\\').Replace('"', '\"'))</_EscAnimeSkipClientId>
       <_EscPremiumizeClientId>$([System.String]::Copy('$(NuvioPremiumizeClientId)').Replace('\', '\\').Replace('"', '\"'))</_EscPremiumizeClientId>
     </PropertyGroup>
@@ -54,6 +56,8 @@
       <_BuildConfigLines Include="    public const string TraktClientSecret = &quot;$(_EscTraktClientSecret)&quot;%3B" />
       <_BuildConfigLines Include="    public const string SimklClientId = &quot;$(_EscSimklClientId)&quot;%3B" />
       <_BuildConfigLines Include="    public const string SimklClientSecret = &quot;$(_EscSimklClientSecret)&quot;%3B" />
+      <_BuildConfigLines Include="    public const string MdbListClientId = &quot;$(_EscMdbListClientId)&quot;%3B" />
+      <_BuildConfigLines Include="    public const string MdbListApiKey = &quot;$(_EscMdbListApiKey)&quot;%3B" />
       <_BuildConfigLines Include="    public const string AnimeSkipClientId = &quot;$(_EscAnimeSkipClientId)&quot;%3B" />
       <_BuildConfigLines Include="    public const string PremiumizeClientId = &quot;$(_EscPremiumizeClientId)&quot;%3B" />
       <_BuildConfigLines Include="}" />

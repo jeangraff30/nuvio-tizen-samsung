@@ -31,6 +31,11 @@ public sealed partial class PocMainShell
             ? settings.AnimeSkipClientId
             : NuvioBuildConfig.AnimeSkipClientId;
 
+    private static string ResolveMdbListApiKey(AppUserSettings settings) =>
+        !string.IsNullOrWhiteSpace(settings.MdbListApiKey)
+            ? settings.MdbListApiKey
+            : NuvioBuildConfig.MdbListApiKey;
+
     private void BindSettingsViewState(bool? preservePosition = null)
     {
         var st = _store.Current;
@@ -49,7 +54,10 @@ public sealed partial class PocMainShell
             keepFocusIndex: preservePosition ?? (_activeScreen == ActiveScreen.Settings),
             lanServerState: _lanServer.GetStateSnapshot(),
             debridKeys: st.DebridKeys,
-            premiumizeAuthConfigured: !string.IsNullOrWhiteSpace(NuvioBuildConfig.PremiumizeClientId));
+            premiumizeAuthConfigured: !string.IsNullOrWhiteSpace(NuvioBuildConfig.PremiumizeClientId),
+            mdbListSession: st.MdbListSession,
+            mdbListConfigured: _mdbList.IsConfigured,
+            mdbListEnvApiKeyConfigured: !string.IsNullOrWhiteSpace(NuvioBuildConfig.MdbListApiKey));
     }
 
     private async Task StartDebridDeviceAuthFlowAsync(string providerId)
@@ -401,6 +409,131 @@ public sealed partial class PocMainShell
         return Task.CompletedTask;
     }
 
+    private async Task StartMdbListAuthFlowAsync()
+    {
+        if (!_mdbList.IsConfigured)
+        {
+            NuvioDiagnosticsLog.Write("MDBLIST", "MDBList Connect: NuvioMdbListClientId não configurado no build (local.tizen.props).");
+            _settingsView.SetStatus("Configure NuvioMdbListClientId em local.tizen.props ou sincronize sua API Key pela Conta Nuvio.");
+            return;
+        }
+
+        CancelTrackingAuthFlow();
+        var cts = new CancellationTokenSource();
+        _trackingAuthCts = cts;
+        var ct = cts.Token;
+
+        NuvioDiagnosticsLog.Write("MDBLIST", "MDBList Connect: iniciando fluxo OAuth Device Code...");
+        UiThreadDispatcher.Post(() => _trackingAuthModal.OpenLoading("MDBList"));
+        try
+        {
+            var codeInfo = await _mdbList.RequestDeviceCodeAsync(ct).ConfigureAwait(false);
+            if (codeInfo is null)
+            {
+                UiThreadDispatcher.Post(() =>
+                {
+                    _trackingAuthModal.Close(notifyCancel: false);
+                    _settingsView.SetStatus("Falha ao iniciar pareamento com o MDBList.");
+                    FocusManager.Instance.SetCurrentFocusView(_settingsView.GetPrimaryFocusView() ?? _nuvioTopPill);
+                });
+                return;
+            }
+
+            string qrUrl = !string.IsNullOrWhiteSpace(codeInfo.VerificationUriComplete)
+                ? codeInfo.VerificationUriComplete
+                : codeInfo.VerificationUrl;
+            UiThreadDispatcher.Post(() =>
+                _trackingAuthModal.ShowCode("MDBList", codeInfo.VerificationUrl, codeInfo.UserCode, qrUrl));
+
+            int intervalSec = Math.Max(5, codeInfo.PollIntervalSeconds);
+            var deadline = DateTimeOffset.UtcNow.AddSeconds(Math.Max(60, codeInfo.ExpiresInSeconds));
+            while (!ct.IsCancellationRequested && DateTimeOffset.UtcNow < deadline)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(intervalSec), ct).ConfigureAwait(false);
+                var poll = await _mdbList.PollDeviceTokenAsync(codeInfo.DeviceCode, ct).ConfigureAwait(false);
+                if (poll.Status == "approved" && poll.Session is not null)
+                {
+                    _store.Update(s => s with { MdbListSession = poll.Session });
+                    NuvioDiagnosticsLog.Write("MDBLIST", $"MDBList conectado como @{poll.Session.Username}");
+                    UiThreadDispatcher.Post(() =>
+                    {
+                        _trackingAuthModal.Close(notifyCancel: false);
+                        BindSettingsViewState();
+                        _settingsView.SetStatus($"MDBList conectado (@{poll.Session.Username}). Sincronizando...");
+                        FocusManager.Instance.SetCurrentFocusView(_settingsView.GetPrimaryFocusView() ?? _nuvioTopPill);
+                    });
+                    await SyncMdbListNowAsync(showToast: true).ConfigureAwait(false);
+                    return;
+                }
+                if (poll.Status == "slow_down")
+                {
+                    intervalSec = Math.Min(30, intervalSec + 5);
+                }
+                else if (poll.Status is "expired" or "denied" or "failed")
+                {
+                    UiThreadDispatcher.Post(() =>
+                    {
+                        _trackingAuthModal.Close(notifyCancel: false);
+                        _settingsView.SetStatus($"MDBList não autorizado ({poll.ErrorMessage ?? poll.Status}).");
+                        FocusManager.Instance.SetCurrentFocusView(_settingsView.GetPrimaryFocusView() ?? _nuvioTopPill);
+                    });
+                    return;
+                }
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            NuvioDiagnosticsLog.Write("MDBLIST", $"MDBList Connect exceção: {ex.GetType().Name}: {ex.Message}");
+            UiThreadDispatcher.Post(() =>
+            {
+                _trackingAuthModal.Close(notifyCancel: false);
+                _settingsView.SetStatus($"Erro MDBList: {ex.Message}");
+                FocusManager.Instance.SetCurrentFocusView(_settingsView.GetPrimaryFocusView() ?? _nuvioTopPill);
+            });
+        }
+    }
+
+    private async Task SyncMdbListNowAsync(bool showToast)
+    {
+        var session = await _mdbList.EnsureValidSessionAsync(_store.Current.MdbListSession).ConfigureAwait(false);
+        if (session is null || !session.IsAuthenticated) return;
+        if (!ReferenceEquals(session, _store.Current.MdbListSession))
+        {
+            _store.Update(s => s with { MdbListSession = session });
+        }
+
+        var snap = await _mdbList.PullSyncSnapshotAsync(session).ConfigureAwait(false);
+        var (addedWatched, addedLib, addedPb) = MergeTrackingSnapshot(snap);
+        NuvioDiagnosticsLog.Write("MDBLIST", $"MDBList sync: +{addedWatched} assistidos, +{addedLib} biblioteca, +{addedPb} em andamento");
+        if (addedPb > 0 || addedWatched > 0) _ = EnrichContinueWatchingMetadataAsync();
+        if (showToast || addedPb > 0 || addedWatched > 0 || addedLib > 0)
+        {
+            UiThreadDispatcher.Post(() =>
+            {
+                PushHomeDataToUi(_loadedManifests.Count);
+                RefreshLibraryView();
+                if (showToast)
+                {
+                    _settingsView.SetStatus($"MDBList sincronizado: +{addedWatched} assistidos, +{addedLib} biblioteca, +{addedPb} em andamento.");
+                }
+            });
+        }
+    }
+
+    private async Task DisconnectMdbListAsync()
+    {
+        var cur = _store.Current.MdbListSession;
+        _store.Update(s => s with { MdbListSession = null });
+        _mdbList.ClearRatingsCache();
+        await _mdbList.RevokeAsync(cur).ConfigureAwait(false);
+        UiThreadDispatcher.Post(() =>
+        {
+            BindSettingsViewState();
+            _settingsView.SetStatus("MDBList desconectado.");
+        });
+    }
+
     private async Task SendTrackingScrobbleAsync(string action, StreamPlaybackRequest req, double progressPercent)
     {
         var state = _store.Current;
@@ -424,6 +557,17 @@ public sealed partial class PocMainShell
             bool ok = await _simkl.ScrobbleAsync(simklSess, action, contentId, contentType, req.Season, req.Episode, progressPercent).ConfigureAwait(false);
             if (ok) NuvioDiagnosticsLog.Write("SYNC", $"Simkl scrobble/{action} ({contentId} {progressPercent:0.0}%)");
         }
+
+        if (state.Settings.MdbListScrobbleEnabled && state.MdbListSession is { IsAuthenticated: true } mdbSess)
+        {
+            var valid = await _mdbList.EnsureValidSessionAsync(mdbSess).ConfigureAwait(false);
+            if (valid is not null)
+            {
+                if (!ReferenceEquals(valid, mdbSess)) _store.Update(s => s with { MdbListSession = valid });
+                bool ok = await _mdbList.ScrobbleAsync(valid, action, contentId, contentType, req.Season, req.Episode, progressPercent).ConfigureAwait(false);
+                if (ok) NuvioDiagnosticsLog.Write("MDBLIST", $"MDBList scrobble/{action} ({contentId} {progressPercent:0.0}%)");
+            }
+        }
     }
 
     private async Task PushTrackingWatchedAsync(string contentId, string contentType, int? season, int? episode, bool watched)
@@ -441,6 +585,15 @@ public sealed partial class PocMainShell
         {
             await _simkl.SetWatchedAsync(simklSess, watched, contentId, contentType, season, episode).ConfigureAwait(false);
         }
+        if (state.MdbListSession is { IsAuthenticated: true } mdbSess)
+        {
+            var valid = await _mdbList.EnsureValidSessionAsync(mdbSess).ConfigureAwait(false);
+            if (valid is not null)
+            {
+                if (!ReferenceEquals(valid, mdbSess)) _store.Update(s => s with { MdbListSession = valid });
+                await _mdbList.SetWatchedAsync(valid, watched, contentId, contentType, season, episode).ConfigureAwait(false);
+            }
+        }
     }
 
     private async Task PushTrackingWatchlistAsync(string contentId, string contentType, bool add)
@@ -457,6 +610,15 @@ public sealed partial class PocMainShell
         if (state.SimklSession is { IsAuthenticated: true } simklSess)
         {
             await _simkl.SetWatchlistAsync(simklSess, add, contentId, contentType).ConfigureAwait(false);
+        }
+        if (state.MdbListSession is { IsAuthenticated: true } mdbSess)
+        {
+            var valid = await _mdbList.EnsureValidSessionAsync(mdbSess).ConfigureAwait(false);
+            if (valid is not null)
+            {
+                if (!ReferenceEquals(valid, mdbSess)) _store.Update(s => s with { MdbListSession = valid });
+                await _mdbList.SetWatchlistAsync(valid, add, contentId, contentType).ConfigureAwait(false);
+            }
         }
     }
 }

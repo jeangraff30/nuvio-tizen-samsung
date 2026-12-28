@@ -56,6 +56,9 @@ public sealed class DetailView : View
     private IReadOnlyDictionary<string, WatchProgressEntry> _progressMap = new Dictionary<string, WatchProgressEntry>();
     private IReadOnlySet<string> _watchedEpisodeKeys = new HashSet<string>();
     private IReadOnlyDictionary<string, long> _watchedEpisodeTimestamps = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+    private MdbListRatings? _mdbListRatings;
+    private AppUserSettings _mdbListSettings = new();
+    private View? _mdbListRatingsStrip;
 
     private NuvioFocusableCard? _primaryHeroPlayBtn;
     private TextLabel? _primaryHeroPlayLabel;
@@ -415,6 +418,7 @@ public sealed class DetailView : View
             _lastFocusedEpisode = null;
             _lastFocusWasSeasonPill = false;
             _lastFocusedHeroBtnIndex = 0;
+            _mdbListRatings = null;
         }
         _currentMeta = meta;
         _inLibrary = inLibrary;
@@ -447,6 +451,134 @@ public sealed class DetailView : View
         }
 
         RebuildAllSections(focusPrimary: !keepCurrentStage, animateHeroFadeIn: animateHeroIn, restoreExactFocus: keepCurrentStage);
+    }
+
+    public void UpdateMdbListRatings(string metaId, MdbListRatings? ratings, AppUserSettings settings)
+    {
+        if (_currentMeta is null) return;
+        bool matches = string.Equals(_currentMeta.Id, metaId, StringComparison.OrdinalIgnoreCase) ||
+                       (!string.IsNullOrWhiteSpace(_currentMeta.ImdbId) && string.Equals(_currentMeta.ImdbId, metaId, StringComparison.OrdinalIgnoreCase));
+        if (!matches) return;
+        _mdbListRatings = ratings;
+        _mdbListSettings = settings;
+        PopulateMdbListRatingsStrip();
+    }
+
+    private void PopulateMdbListRatingsStrip()
+    {
+        if (_mdbListRatingsStrip is null) return;
+        while (_mdbListRatingsStrip.ChildCount > 0)
+        {
+            var ch = _mdbListRatingsStrip.GetChildAt(0);
+            _mdbListRatingsStrip.Remove(ch);
+            ch.Dispose();
+        }
+
+        if (!_mdbListSettings.MdbListEnabled || _mdbListRatings is null || !_mdbListRatings.HasAnyRating)
+        {
+            return;
+        }
+
+        var r = _mdbListRatings;
+        foreach (var provider in MdbListRatings.DefaultRatingOrder)
+        {
+            string? label = null;
+            string? scoreText = null;
+            Color accent = Color.White;
+
+            switch (provider)
+            {
+                case "imdb" when _mdbListSettings.MdbListShowImdb && r.Imdb is > 0:
+                    label = "IMDb";
+                    scoreText = r.Imdb.Value.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture);
+                    accent = new Color(0.96f, 0.77f, 0.09f, 1f);
+                    break;
+                case "trakt" when _mdbListSettings.MdbListShowTrakt && r.Trakt is > 0:
+                    label = "Trakt";
+                    scoreText = $"{r.Trakt.Value}%";
+                    accent = new Color(0.93f, 0.13f, 0.14f, 1f);
+                    break;
+                case "tmdb" when _mdbListSettings.MdbListShowTmdb && r.Tmdb is > 0:
+                    label = "TMDb";
+                    scoreText = $"{r.Tmdb.Value}%";
+                    accent = new Color(0.01f, 0.71f, 0.89f, 1f);
+                    break;
+                case "tomatoes" when _mdbListSettings.MdbListShowTomatoes && r.Tomatoes is > 0:
+                    label = r.TomatoesCertified ? "RT★" : "RT";
+                    scoreText = $"{r.Tomatoes.Value}%";
+                    accent = r.Tomatoes.Value >= 60 ? new Color(0.98f, 0.22f, 0.16f, 1f) : new Color(0.36f, 0.70f, 0.25f, 1f);
+                    break;
+                case "audience" when _mdbListSettings.MdbListShowAudience && r.Audience is > 0:
+                    label = r.AudienceCertified ? "POP★" : "POP";
+                    scoreText = $"{r.Audience.Value}%";
+                    accent = r.Audience.Value >= 60 ? new Color(0.98f, 0.76f, 0.18f, 1f) : new Color(0.45f, 0.66f, 0.34f, 1f);
+                    break;
+                case "letterboxd" when _mdbListSettings.MdbListShowLetterboxd && r.Letterboxd is > 0:
+                    label = "LB";
+                    scoreText = r.Letterboxd.Value.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture);
+                    accent = new Color(0.00f, 0.88f, 0.33f, 1f);
+                    break;
+                case "metacritic" when _mdbListSettings.MdbListShowMetacritic && r.Metacritic is > 0:
+                    label = "MC";
+                    scoreText = r.Metacritic.Value.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                    accent = r.Metacritic.Value >= 61
+                        ? new Color(0.40f, 0.80f, 0.20f, 1f)
+                        : (r.Metacritic.Value >= 40 ? new Color(0.99f, 0.80f, 0.20f, 1f) : new Color(0.96f, 0.26f, 0.21f, 1f));
+                    break;
+                case "mal" when _mdbListSettings.MdbListShowMal && r.Mal is > 0:
+                    label = "MAL";
+                    scoreText = r.Mal.Value.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture);
+                    accent = new Color(0.28f, 0.52f, 0.96f, 1f);
+                    break;
+            }
+
+            if (label is null || scoreText is null) continue;
+            _mdbListRatingsStrip.Add(CreateMdbListRatingPill(label, scoreText, accent));
+        }
+    }
+
+    private static View CreateMdbListRatingPill(string label, string scoreText, Color accent)
+    {
+        float labelW = Math.Max(26f, label.Length * 9.5f + 6f);
+        float scoreW = Math.Max(30f, scoreText.Length * 9.8f + 4f);
+        float totalW = 10f + labelW + 4f + scoreW + 10f;
+
+        var pill = new View
+        {
+            Size = new Size(totalW, 30f),
+            CornerRadius = 10f,
+            BackgroundColor = new Color(0.07f, 0.09f, 0.14f, 0.72f),
+            BorderlineWidth = 1.0f,
+            BorderlineColor = new Color(1f, 1f, 1f, 0.16f)
+        };
+
+        var tagLbl = new TextLabel
+        {
+            Position = new Position(10f, 0f),
+            Size = new Size(labelW, 30f),
+            Text = label,
+            FontFamily = NuvioThemeTokens.PrimaryFontFamily,
+            PixelSize = 15.5f,
+            TextColor = accent,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        NuvioUiComponents.ApplyFontWeight(tagLbl, "extraBold");
+        pill.Add(tagLbl);
+
+        var valLbl = new TextLabel
+        {
+            Position = new Position(10f + labelW + 4f, 0f),
+            Size = new Size(scoreW, 30f),
+            Text = scoreText,
+            FontFamily = NuvioThemeTokens.PrimaryFontFamily,
+            PixelSize = 16.5f,
+            TextColor = Color.White,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        NuvioUiComponents.ApplyFontWeight(valLbl, "bold");
+        pill.Add(valLbl);
+
+        return pill;
     }
 
     public bool TryRefreshProgressInPlace(
@@ -1132,16 +1264,16 @@ public sealed class DetailView : View
         NuvioUiComponents.ApplyFontWeight(previewLbl, "extraBold");
         section.Add(previewLbl);
 
-        // Date + Runtime + Real Metadata Badges only (no fake hardcoded 4K/HDR/5.1 chips)
+        // Date + Runtime + MDBList Multi-Source Ratings (no fake hardcoded 4K/HDR/5.1 chips)
         var infoRow = new View
         {
             Position = new Position(68, 824),
-            Size = new Size(920, 34),
+            Size = new Size(1240, 34),
             BackgroundColor = Color.Transparent,
             Layout = new LinearLayout
             {
                 LinearOrientation = LinearLayout.Orientation.Horizontal,
-                CellPadding = new Size2D(10, 0),
+                CellPadding = new Size2D(12, 0),
                 VerticalAlignment = VerticalAlignment.Center
             }
         };
@@ -1151,16 +1283,32 @@ public sealed class DetailView : View
         if (!string.IsNullOrWhiteSpace(meta.Runtime)) dateRuntimeParts.Add(meta.Runtime!);
         if (dateRuntimeParts.Count > 0)
         {
+            string dateRuntimeText = string.Join("  ·  ", dateRuntimeParts);
+            float dateRuntimeW = Math.Clamp(dateRuntimeText.Length * 11.2f + 10f, 80f, 280f);
             infoRow.Add(new TextLabel
             {
-                Size = new Size(228, 30),
-                Text = string.Join("  ·  ", dateRuntimeParts),
+                Size = new Size(dateRuntimeW, 30),
+                Text = dateRuntimeText,
                 FontFamily = NuvioThemeTokens.PrimaryFontFamily,
                 PixelSize = 20f,
                 TextColor = new Color(1f, 1f, 1f, 0.88f),
                 VerticalAlignment = VerticalAlignment.Center
             });
         }
+
+        _mdbListRatingsStrip = new View
+        {
+            Size = new Size(940, 32),
+            BackgroundColor = Color.Transparent,
+            Layout = new LinearLayout
+            {
+                LinearOrientation = LinearLayout.Orientation.Horizontal,
+                CellPadding = new Size2D(8, 0),
+                VerticalAlignment = VerticalAlignment.Center
+            }
+        };
+        infoRow.Add(_mdbListRatingsStrip);
+        PopulateMdbListRatingsStrip();
         section.Add(infoRow);
 
         // Action Row (Photo 1) using universal NuvioUiComponents

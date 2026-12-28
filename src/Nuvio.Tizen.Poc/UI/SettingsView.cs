@@ -40,8 +40,11 @@ public sealed class SettingsView : View
     private AppUserSettings _settings = new();
     private TraktAuthSession? _traktSession;
     private SimklAuthSession? _simklSession;
+    private MdbListAuthSession? _mdbListSession;
     private bool _traktConfigured;
     private bool _simklConfigured;
+    private bool _mdbListConfigured;
+    private bool _mdbListEnvApiKeyConfigured;
     private bool _animeSkipEnvClientConfigured;
     private LanServerStateSnapshot? _lanServerState;
     private DebridKeys _debridKeys = new();
@@ -62,6 +65,9 @@ public sealed class SettingsView : View
     public event Action? SimklConnectRequested;
     public event Action? SimklSyncRequested;
     public event Action? SimklDisconnectRequested;
+    public event Action? MdbListConnectRequested;
+    public event Action? MdbListSyncRequested;
+    public event Action? MdbListDisconnectRequested;
     public event Action<string>? DebridConnectRequested;
     public event Action<string>? DebridDisconnectRequested;
 
@@ -242,13 +248,19 @@ public sealed class SettingsView : View
         bool keepFocusIndex = false,
         LanServerStateSnapshot? lanServerState = null,
         DebridKeys? debridKeys = null,
-        bool premiumizeAuthConfigured = false)
+        bool premiumizeAuthConfigured = false,
+        MdbListAuthSession? mdbListSession = null,
+        bool mdbListConfigured = false,
+        bool mdbListEnvApiKeyConfigured = false)
     {
         _settings = settings;
         _traktSession = traktSession;
         _simklSession = simklSession;
+        _mdbListSession = mdbListSession;
         _traktConfigured = traktConfigured;
         _simklConfigured = simklConfigured;
+        _mdbListConfigured = mdbListConfigured;
+        _mdbListEnvApiKeyConfigured = mdbListEnvApiKeyConfigured;
         _animeSkipEnvClientConfigured = animeSkipEnvClientConfigured;
         if (lanServerState is not null) _lanServerState = lanServerState;
         if (debridKeys is not null) _debridKeys = debridKeys;
@@ -466,6 +478,71 @@ public sealed class SettingsView : View
             else
             {
                 SimklConnectRequested?.Invoke();
+            }
+        });
+
+        bool hasMdbListOAuth = _mdbListSession?.IsAuthenticated == true;
+        bool hasMdbListApiKey = !string.IsNullOrWhiteSpace(_settings.MdbListApiKey) || _mdbListEnvApiKeyConfigured;
+        string mdbListValue = hasMdbListOAuth
+            ? ($"@{_mdbListSession!.Username}" + (_settings.MdbListEnabled ? string.Empty : " (Off)"))
+            : (hasMdbListApiKey
+                ? (_settings.MdbListEnabled ? "API Key" : "API Key (Off)")
+                : (_mdbListConfigured ? "Conectar" : "Sem credenciais"));
+        AddPillRow("MDBList", mdbListValue, "user", showChevron: true, () =>
+        {
+            if (hasMdbListOAuth || hasMdbListApiKey)
+            {
+                var choices = new List<PickerChoice>();
+                if (hasMdbListOAuth)
+                {
+                    choices.Add(new PickerChoice("Sincronizar agora", "Puxar assistidos, progresso e watchlist do MDBList", "sync"));
+                    choices.Add(new PickerChoice(_settings.MdbListScrobbleEnabled ? "Scrobble automático: Ativado" : "Scrobble automático: Desativado", "Enviar início, pausa e conclusão do player", "toggle_scrobble"));
+                }
+                else if (_mdbListConfigured)
+                {
+                    choices.Add(new PickerChoice("Conectar conta MDBList", "Autenticar via código QR / OAuth para sync e scrobble", "connect"));
+                }
+                choices.Add(new PickerChoice(_settings.MdbListEnabled ? "Ratings MDBList: Ativado" : "Ratings MDBList: Desativado", "Exibir notas multi-fonte na tela de detalhes", "toggle_enabled"));
+                choices.Add(new PickerChoice($"IMDb: {(_settings.MdbListShowImdb ? "Ativado" : "Desativado")}", "Exibir nota IMDb", "toggle_imdb"));
+                choices.Add(new PickerChoice($"Trakt: {(_settings.MdbListShowTrakt ? "Ativado" : "Desativado")}", "Exibir nota Trakt", "toggle_trakt"));
+                choices.Add(new PickerChoice($"TMDb: {(_settings.MdbListShowTmdb ? "Ativado" : "Desativado")}", "Exibir nota TMDb", "toggle_tmdb"));
+                choices.Add(new PickerChoice($"Rotten Tomatoes: {(_settings.MdbListShowTomatoes ? "Ativado" : "Desativado")}", "Exibir Tomatometer", "toggle_tomatoes"));
+                choices.Add(new PickerChoice($"Audience (Popcorn): {(_settings.MdbListShowAudience ? "Ativado" : "Desativado")}", "Exibir nota do público", "toggle_audience"));
+                choices.Add(new PickerChoice($"Letterboxd: {(_settings.MdbListShowLetterboxd ? "Ativado" : "Desativado")}", "Exibir nota Letterboxd", "toggle_letterboxd"));
+                choices.Add(new PickerChoice($"Metacritic: {(_settings.MdbListShowMetacritic ? "Ativado" : "Desativado")}", "Exibir Metascore", "toggle_metacritic"));
+                choices.Add(new PickerChoice($"MyAnimeList: {(_settings.MdbListShowMal ? "Ativado" : "Desativado")}", "Exibir nota MAL", "toggle_mal"));
+                if (hasMdbListOAuth)
+                {
+                    choices.Add(new PickerChoice("Desconectar MDBList", "Revogar token e sair da conta MDBList", "disconnect"));
+                }
+                OpenSubPicker(
+                    hasMdbListOAuth ? $"MDBList (@{_mdbListSession!.Username})" : "MDBList (API Key)",
+                    "user",
+                    _settings.MdbListEnabled ? "toggle_enabled" : string.Empty,
+                    choices,
+                    val =>
+                    {
+                        switch (val)
+                        {
+                            case "sync": MdbListSyncRequested?.Invoke(); break;
+                            case "connect": MdbListConnectRequested?.Invoke(); break;
+                            case "disconnect": MdbListDisconnectRequested?.Invoke(); break;
+                            case "toggle_scrobble": UpdateSettings(_settings with { MdbListScrobbleEnabled = !_settings.MdbListScrobbleEnabled }); break;
+                            case "toggle_enabled": UpdateSettings(_settings with { MdbListEnabled = !_settings.MdbListEnabled }); break;
+                            case "toggle_imdb": UpdateSettings(_settings with { MdbListShowImdb = !_settings.MdbListShowImdb }); break;
+                            case "toggle_trakt": UpdateSettings(_settings with { MdbListShowTrakt = !_settings.MdbListShowTrakt }); break;
+                            case "toggle_tmdb": UpdateSettings(_settings with { MdbListShowTmdb = !_settings.MdbListShowTmdb }); break;
+                            case "toggle_tomatoes": UpdateSettings(_settings with { MdbListShowTomatoes = !_settings.MdbListShowTomatoes }); break;
+                            case "toggle_audience": UpdateSettings(_settings with { MdbListShowAudience = !_settings.MdbListShowAudience }); break;
+                            case "toggle_letterboxd": UpdateSettings(_settings with { MdbListShowLetterboxd = !_settings.MdbListShowLetterboxd }); break;
+                            case "toggle_metacritic": UpdateSettings(_settings with { MdbListShowMetacritic = !_settings.MdbListShowMetacritic }); break;
+                            case "toggle_mal": UpdateSettings(_settings with { MdbListShowMal = !_settings.MdbListShowMal }); break;
+                        }
+                    });
+            }
+            else
+            {
+                MdbListConnectRequested?.Invoke();
             }
         });
 

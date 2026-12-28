@@ -468,11 +468,12 @@ public sealed class NuvioSupabaseClient : IDisposable
             }
         }
 
-        // 4. Pull provider credentials (Debrid API keys)
+        // 4. Pull provider credentials (Debrid + MDBList API keys)
         var credPayload = new JsonObject { ["p_profile_id"] = activeProfile.Id }.ToJsonString();
         string torbox = string.Empty;
         string premiumize = string.Empty;
         string realDebrid = string.Empty;
+        string mdbListApiKey = string.Empty;
         try
         {
             var credBody = await ExecuteAuthed(HttpMethod.Post, "/rest/v1/rpc/sync_pull_provider_credentials", credPayload).ConfigureAwait(false);
@@ -493,6 +494,9 @@ public sealed class NuvioSupabaseClient : IDisposable
                             break;
                         case "debrid:realdebrid":
                             realDebrid = apiKey;
+                            break;
+                        case "mdblist":
+                            mdbListApiKey = apiKey;
                             break;
                     }
                 }
@@ -746,6 +750,7 @@ public sealed class NuvioSupabaseClient : IDisposable
                 PremiumizeApiKey = premiumize,
                 RealDebridApiKey = realDebrid
             },
+            MdbListApiKey = mdbListApiKey,
             HomeCatalogOrder = homeCatalogOrder,
             WatchProgress = watchProgress.OrderByDescending(w => w.LastWatchedMs).ToList(),
             LibraryItems = libraryItems.OrderByDescending(l => l.AddedAtMs).ToList(),
