@@ -142,9 +142,9 @@ public sealed class CalendarView : View
         };
         Add(switcherRow);
 
-        (_monthTabBtn, _monthTabBlurBg, _monthTabLbl) = CreateGlassPill("Mês", 128f, 50f, () => SetViewMode(CalendarViewMode.Month, notify: true));
-        (_agendaTabBtn, _agendaTabBlurBg, _agendaTabLbl) = CreateGlassPill("Agenda", 148f, 50f, () => SetViewMode(CalendarViewMode.Agenda, notify: true));
-        (_refreshBtn, _, _refreshLbl) = CreateGlassPill("Atualizar", 160f, 50f, () => RefreshRequested?.Invoke());
+        (_monthTabBtn, _monthTabBlurBg, _monthTabLbl) = CreateSeasonStylePill("Mês", 136f, 54f, () => SetViewMode(CalendarViewMode.Month, notify: true));
+        (_agendaTabBtn, _agendaTabBlurBg, _agendaTabLbl) = CreateSeasonStylePill("Agenda", 164f, 54f, () => SetViewMode(CalendarViewMode.Agenda, notify: true));
+        (_refreshBtn, _, _refreshLbl) = CreateSeasonStylePill("Atualizar", 178f, 54f, () => RefreshRequested?.Invoke());
 
         switcherRow.Add(_monthTabBtn);
         switcherRow.Add(_agendaTabBtn);
@@ -166,12 +166,12 @@ public sealed class CalendarView : View
         };
         Add(_monthContainer);
 
-        // Month Header Row (‹ Dezembro 2026 ›  [Hoje])
-        _prevMonthBtn = CreateCircleIconButton("‹", GridX, 146f, () => ShiftMonth(-1));
+        // Month Header Row (‹ Dezembro 2026 ›  [Hoje]) — setas circulares em vidro fosco no estilo do Destaque
+        _prevMonthBtn = CreateHeroArrowButton("ic_nuvio_chevron_left.svg", GridX, 138f, () => ShiftMonth(-1));
         _monthTitleLbl = new TextLabel
         {
-            Position = new Position(GridX + 58f, 146f),
-            Size = new Size(340f, 48f),
+            Position = new Position(GridX + 68f, 138f),
+            Size = new Size(340f, 56f),
             Text = FormatMonthYear(_displayYear, _displayMonth),
             FontFamily = NuvioThemeTokens.PrimaryFontFamily,
             PixelSize = 31f,
@@ -180,9 +180,9 @@ public sealed class CalendarView : View
             VerticalAlignment = VerticalAlignment.Center
         };
         NuvioUiComponents.ApplyFontWeight(_monthTitleLbl, "bold");
-        _nextMonthBtn = CreateCircleIconButton("›", GridX + 404f, 146f, () => ShiftMonth(1));
-        (_todayBtn, _, _) = CreateGlassPill("Hoje", 108f, 44f, JumpToToday);
-        _todayBtn.Position = new Position(GridX + 474f, 148f);
+        _nextMonthBtn = CreateHeroArrowButton("ic_nuvio_chevron_right.svg", GridX + 420f, 138f, () => ShiftMonth(1));
+        (_todayBtn, _, _) = CreateSeasonStylePill("Hoje", 118f, 54f, JumpToToday);
+        _todayBtn.Position = new Position(GridX + 496f, 139f);
 
         _monthContainer.Add(_prevMonthBtn);
         _monthContainer.Add(_monthTitleLbl);
@@ -829,18 +829,20 @@ public sealed class CalendarView : View
         var rowsOfCards = new List<List<NuvioFocusableCard>>();
         foreach (var day in _days)
         {
-            var headerLbl = new TextLabel
+            // Host com largura total para preservar PaddingLeft=104f (AddEntry sobrescreve view.Position.X para 0)
+            var headerHost = new View
             {
-                Position = new Position(PaddingLeft, 0f),
-                Size = new Size(ContentWidth, 34f),
-                Text = FormatAgendaDayTitle(day.Date, day.Items.Count),
-                FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-                PixelSize = 24f,
-                TextColor = day.Date == _today ? Color.White : new Color(0.92f, 0.94f, 0.97f, 0.88f),
-                VerticalAlignment = VerticalAlignment.Center
+                Size = new Size(NuvioThemeTokens.ViewportWidth, 42f),
+                BackgroundColor = Color.Transparent
             };
-            NuvioUiComponents.ApplyFontWeight(headerLbl, "bold");
-            _agendaList.AddEntry(headerLbl, 34f);
+            var headerLbl = NuvioUiComponents.CreateSectionHeader(
+                FormatAgendaDayTitle(day.Date),
+                x: PaddingLeft,
+                y: 6f,
+                width: ContentWidth,
+                pixelSize: 31f);
+            headerHost.Add(headerLbl);
+            _agendaList.AddEntry(headerHost, 42f);
 
             for (int offset = 0; offset < day.Items.Count; offset += AgendaCols)
             {
@@ -938,12 +940,36 @@ public sealed class CalendarView : View
         }
         card.Add(thumb);
 
+        // Efeito de vidro fosco progressivo igual aos cards de Continuar Assistindo
+        var thumbBlurImg = new ImageView
+        {
+            Position = new Position(0f, 0f),
+            Size = new Size(AgendaCardW, AgendaCardH),
+            FittingMode = FittingModeType.ScaleToFill,
+            Opacity = 0f
+        };
+        NuvioUiComponents.ApplyRoundedCorners(thumbBlurImg, 18f);
+        card.Add(thumbBlurImg);
+        thumb.ResourceReady += (_, _) =>
+        {
+            try
+            {
+                var srcUrl = thumb.ResourceUrl;
+                if (!string.IsNullOrEmpty(srcUrl))
+                {
+                    HomeCatalogView.ApplyContinueWatchingFrostBlur(thumb, thumbBlurImg, srcUrl);
+                }
+            }
+            catch { }
+        };
+
         var scrim = PlayerVisualHelper.CreateVerticalGradient(
-            0f, 88f, AgendaCardW, AgendaCardH - 88f,
+            0f, 84f, AgendaCardW, AgendaCardH - 84f,
             NuvioThemeTokens.BottomRadius(18f),
             (0.00f, Color.Transparent),
-            (0.55f, new Color(0.05f, 0.06f, 0.08f, 0.62f)),
-            (1.00f, new Color(0.05f, 0.06f, 0.08f, 0.88f)));
+            (0.42f, NuvioThemeTokens.FromHex("#16181E", 0.14f)),
+            (0.74f, NuvioThemeTokens.FromHex("#14161C", 0.36f)),
+            (1.00f, NuvioThemeTokens.FromHex("#12141A", 0.50f)));
         card.Add(scrim);
 
         var (badgeText, badgeColor) = ResolveBadge(ep);
@@ -1003,24 +1029,32 @@ public sealed class CalendarView : View
         return card;
     }
 
-    private (NuvioFocusableCard Btn, View BlurBg, TextLabel Lbl) CreateGlassPill(string label, float width, float height, Action onActivate)
+    /// <summary>
+    /// Pílula de texto exatamente no padrão das abas de temporada do DetailView:
+    /// transparente inativa, vidro fosco (blur 22) quando selecionada, branco sólido com texto preto no foco.
+    /// </summary>
+    private (NuvioFocusableCard Btn, View BlurBg, TextLabel Lbl) CreateSeasonStylePill(string label, float width, float height, Action onActivate)
     {
         var btn = new NuvioFocusableCard(
             width: width,
             height: height,
-            normalBackground: new Color(1f, 1f, 1f, 0.10f),
+            normalBackground: Color.Transparent,
             focusedBackground: Color.White,
             focusRingColor: Color.Transparent,
             cornerRadius: height / 2f,
             focusedScale: 1.05f,
-            borderless: true);
+            borderless: true,
+            animateBackgroundFill: true,
+            focusAnimDurationMs: 170);
 
         var blurBg = new View
         {
+            Position = new Position(0, 0),
             Size = new Size(width, height),
-            BackgroundColor = ActiveGlassBg
+            BackgroundColor = ActiveGlassBg,
+            CornerRadius = NuvioThemeTokens.UniformRadius(height / 2f),
+            CornerRadiusPolicy = VisualTransformPolicyType.Absolute
         };
-        NuvioUiComponents.ApplyRoundedCorners(blurBg, height / 2f);
         blurBg.Hide();
         btn.Add(blurBg);
 
@@ -1029,12 +1063,12 @@ public sealed class CalendarView : View
             Size = new Size(width, height),
             Text = label,
             FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-            PixelSize = 20f,
+            PixelSize = 25f,
             TextColor = InactiveText,
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center
         };
-        NuvioUiComponents.ApplyFontWeight(lbl, "semibold");
+        NuvioUiComponents.ApplyFontWeight(lbl, "bold");
         btn.Add(lbl);
 
         btn.FocusGained += (_, _) =>
@@ -1052,39 +1086,52 @@ public sealed class CalendarView : View
         return (btn, blurBg, lbl);
     }
 
-    private NuvioFocusableCard CreateCircleIconButton(string glyph, float x, float y, Action onActivate)
+    /// <summary>
+    /// Botão circular de seta maior (56x56) em vidro fosco com ícone SVG centralizado,
+    /// alinhado com o estilo dos botões circulares da tela de destaque.
+    /// </summary>
+    private NuvioFocusableCard CreateHeroArrowButton(string iconFile, float x, float y, Action onActivate)
     {
-        const float size = 48f;
+        const float size = 56f;
+        const float iconSize = 28f;
+        var glassRim = new Color(1f, 1f, 1f, 0.18f);
         var btn = new NuvioFocusableCard(
             width: size,
             height: size,
-            normalBackground: new Color(1f, 1f, 1f, 0.12f),
+            normalBackground: NuvioUiComponents.GlassPanelBackground,
             focusedBackground: Color.White,
             focusRingColor: Color.Transparent,
             cornerRadius: size / 2f,
-            focusedScale: 1.08f,
-            borderless: true)
+            focusedScale: 1.07f,
+            borderless: true,
+            enableDepthShadow: true)
         {
-            Position = new Position(x, y)
+            Position = new Position(x, y),
+            BorderlineWidth = 0.7f,
+            BorderlineColor = glassRim
         };
-        var lbl = new TextLabel
+        if (!UiAnimationHelper.TryApplyBackgroundBlur(btn, NuvioUiComponents.GlassBlurRadius))
         {
-            Size = new Size(size, size),
-            Text = glyph,
-            FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-            PixelSize = 28f,
-            TextColor = Color.White,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        NuvioUiComponents.ApplyFontWeight(lbl, "bold");
-        btn.Add(lbl);
+            btn.SetNormalBackground(NuvioUiComponents.GlassPanelFallbackBackground);
+        }
+
+        var iconOffset = (size - iconSize) / 2f;
+        var icon = NuvioUiComponents.CreateMonochromeIcon(iconFile, iconOffset, iconOffset, iconSize, Color.White);
+        btn.Add(icon);
+
         btn.FocusGained += (_, _) =>
         {
             _lastFocusedView = btn;
-            lbl.TextColor = FocusedText;
+            btn.BorderlineWidth = 0f;
+            btn.BorderlineColor = Color.Transparent;
+            icon.Color = FocusedText;
         };
-        btn.FocusLost += (_, _) => lbl.TextColor = Color.White;
+        btn.FocusLost += (_, _) =>
+        {
+            btn.BorderlineWidth = 0.7f;
+            btn.BorderlineColor = glassRim;
+            icon.Color = Color.White;
+        };
         btn.Activated += (_, _) => onActivate();
         return btn;
     }
@@ -1094,7 +1141,7 @@ public sealed class CalendarView : View
         if (ep.IsWatched) return ("ASSISTIDO", new Color(0.20f, 0.62f, 0.44f, 0.90f));
         if (ep.IsPremiere) return ("ESTRÉIA", new Color(0.88f, 0.36f, 0.24f, 0.92f));
         if (ep.IsNewSeasonRelease) return ("NOVA TEMP", new Color(0.24f, 0.56f, 0.94f, 0.92f));
-        if (ep.HasAired) return ("NO AR", new Color(0.22f, 0.68f, 0.50f, 0.88f));
+        if (ep.HasAired) return ("NO AR", new Color(1f, 1f, 1f, 0.16f));
         return ("EM BREVE", new Color(1f, 1f, 1f, 0.22f));
     }
 
@@ -1122,18 +1169,13 @@ public sealed class CalendarView : View
         return char.ToUpper(raw[0], PtBr) + raw[1..];
     }
 
-    private string FormatAgendaDayTitle(DateTime date, int count)
+    private string FormatAgendaDayTitle(DateTime date)
     {
         var d = date.Date;
-        string label;
-        if (d == _today) label = "Hoje";
-        else if (d == _today.AddDays(1)) label = "Amanhã";
-        else if (d == _today.AddDays(-1)) label = "Ontem";
-        else
-        {
-            var raw = d.ToString("dddd, d 'de' MMM", PtBr);
-            label = char.ToUpper(raw[0], PtBr) + raw[1..];
-        }
-        return $"{label}  ·  {count} lançamento(s)";
+        if (d == _today) return "Hoje";
+        if (d == _today.AddDays(1)) return "Amanhã";
+        if (d == _today.AddDays(-1)) return "Ontem";
+        var raw = d.ToString("dddd, d 'de' MMM", PtBr);
+        return char.ToUpper(raw[0], PtBr) + raw[1..];
     }
 }
