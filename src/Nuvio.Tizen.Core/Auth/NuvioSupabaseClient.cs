@@ -491,12 +491,13 @@ public sealed class NuvioSupabaseClient : IDisposable
         }
         }, ct);
 
-        // 4. Pull provider credentials (Debrid + MDBList API keys)
+        // 4. Pull provider credentials (Debrid + MDBList + AnimeSkip API keys)
         var credPayload = new JsonObject { ["p_profile_id"] = activeProfile.Id }.ToJsonString();
         string torbox = string.Empty;
         string premiumize = string.Empty;
         string realDebrid = string.Empty;
         string mdbListApiKey = string.Empty;
+        string animeSkipClientId = string.Empty;
         var credsTask = Task.Run(async () =>
         {
         try
@@ -522,6 +523,10 @@ public sealed class NuvioSupabaseClient : IDisposable
                             break;
                         case "mdblist":
                             mdbListApiKey = apiKey;
+                            break;
+                        case "animeskip":
+                            animeSkipClientId = credJson is null ? string.Empty : GetString(credJson, "client_id").Trim();
+                            if (string.IsNullOrWhiteSpace(animeSkipClientId)) animeSkipClientId = apiKey;
                             break;
                     }
                 }
@@ -742,7 +747,31 @@ public sealed class NuvioSupabaseClient : IDisposable
         }
         }, ct);
 
-        await Task.WhenAll(addonsTask, credsTask, homeOrderTask, watchProgressTask, libraryTask, watchedTask, collectionsTask).ConfigureAwait(false);
+        // 10. Pull Profile Settings Blob (tv platform)
+        string? profileSettingsBlobJson = null;
+        var settingsBlobTask = Task.Run(async () =>
+        {
+        try
+        {
+            var sbPayload = new JsonObject
+            {
+                ["p_profile_id"] = activeProfile.Id,
+                ["p_platform"] = "tv"
+            }.ToJsonString();
+            var sbBody = await ExecuteAuthed(HttpMethod.Post, "/rest/v1/rpc/sync_pull_profile_settings_blob", sbPayload).ConfigureAwait(false);
+            var sbObj = FirstObject(sbBody);
+            if (sbObj?["settings_json"] is JsonObject settingsObj)
+            {
+                profileSettingsBlobJson = settingsObj.ToJsonString();
+            }
+        }
+        catch
+        {
+            // Optional RPC.
+        }
+        }, ct);
+
+        await Task.WhenAll(addonsTask, credsTask, homeOrderTask, watchProgressTask, libraryTask, watchedTask, collectionsTask, settingsBlobTask).ConfigureAwait(false);
 
         activeSession = activeSession with { EffectiveOwnerId = ownerId };
 
@@ -761,6 +790,8 @@ public sealed class NuvioSupabaseClient : IDisposable
                 RealDebridApiKey = realDebrid
             },
             MdbListApiKey = mdbListApiKey,
+            AnimeSkipClientId = animeSkipClientId,
+            ProfileSettingsBlobJson = profileSettingsBlobJson,
             HomeCatalogOrder = homeCatalogOrder,
             WatchProgress = watchProgress.OrderByDescending(w => w.LastWatchedMs).ToList(),
             LibraryItems = libraryItems.OrderByDescending(l => l.AddedAtMs).ToList(),
@@ -1035,6 +1066,376 @@ public sealed class NuvioSupabaseClient : IDisposable
         var (_, nextSession) = await ExecuteAuthedWithRefreshAsync(
             server, session, HttpMethod.Post, "/rest/v1/rpc/sync_delete_library_items", payload, ct).ConfigureAwait(false);
         return nextSession;
+    }
+
+    /// <summary>
+    /// Push de credenciais de provedores (TorBox, Premiumize, Real-Debrid, MDBList, AnimeSkip) — paridade Android ProviderCredentialSyncService.
+    /// </summary>
+    public async Task<NuvioAuthSession> PushProviderCredentialsAsync(
+        NuvioServerConfig server,
+        NuvioAuthSession session,
+        int profileId,
+        DebridKeys debridKeys,
+        string? mdbListApiKey = null,
+        string? animeSkipClientId = null,
+        CancellationToken ct = default)
+    {
+        var creds = new JsonArray();
+        void AddApiKey(string provider, string? val)
+        {
+            var clean = (val ?? string.Empty).Trim();
+            if (string.IsNullOrWhiteSpace(clean)) return;
+            creds.Add(new JsonObject
+            {
+                ["provider"] = provider,
+                ["credential_json"] = new JsonObject { ["api_key"] = clean }
+            });
+        }
+
+        AddApiKey("debrid:torbox", debridKeys.TorboxApiKey);
+        AddApiKey("debrid:premiumize", debridKeys.PremiumizeApiKey);
+        AddApiKey("debrid:realdebrid", debridKeys.RealDebridApiKey);
+        AddApiKey("mdblist", mdbListApiKey);
+
+        var cleanAnimeSkip = (animeSkipClientId ?? string.Empty).Trim();
+        if (!string.IsNullOrWhiteSpace(cleanAnimeSkip))
+        {
+            creds.Add(new JsonObject
+            {
+                ["provider"] = "animeskip",
+                ["credential_json"] = new JsonObject { ["client_id"] = cleanAnimeSkip }
+            });
+        }
+
+        var payload = new JsonObject
+        {
+            ["p_profile_id"] = profileId <= 0 ? 1 : profileId,
+            ["p_credentials"] = creds
+        }.ToJsonString();
+
+        var (_, nextSession) = await ExecuteAuthedWithRefreshAsync(
+            server, session, HttpMethod.Post, "/rest/v1/rpc/sync_push_provider_credentials", payload, ct).ConfigureAwait(false);
+        return nextSession;
+    }
+
+    /// <summary>
+    /// Push de addons instalados e ordem de prioridade — paridade Android AddonSyncService.
+    /// </summary>
+    public async Task<NuvioAuthSession> PushAddonsAsync(
+        NuvioServerConfig server,
+        NuvioAuthSession session,
+        int profileId,
+        IReadOnlyList<string> addonUrls,
+        IReadOnlyDictionary<string, string>? addonNames = null,
+        CancellationToken ct = default)
+    {
+        var arr = new JsonArray();
+        int order = 0;
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var raw in addonUrls)
+        {
+            var canonical = StremioAddonClient.CanonicalizeAddonUrl(raw);
+            if (string.IsNullOrWhiteSpace(canonical) || !seen.Add(canonical)) continue;
+            var obj = new JsonObject
+            {
+                ["url"] = canonical,
+                ["sort_order"] = order++,
+                ["enabled"] = true
+            };
+            if (addonNames is not null && addonNames.TryGetValue(canonical, out var name) && !string.IsNullOrWhiteSpace(name))
+            {
+                obj["name"] = name.Trim();
+            }
+            arr.Add(obj);
+        }
+
+        var payload = new JsonObject
+        {
+            ["p_profile_id"] = profileId <= 0 ? 1 : profileId,
+            ["p_addons"] = arr
+        }.ToJsonString();
+
+        var (_, nextSession) = await ExecuteAuthedWithRefreshAsync(
+            server, session, HttpMethod.Post, "/rest/v1/rpc/sync_push_addons", payload, ct).ConfigureAwait(false);
+        return nextSession;
+    }
+
+    /// <summary>
+    /// Push de ordem/visibilidade de catálogos da Home — paridade Android HomeCatalogSettingsSyncService.
+    /// </summary>
+    public async Task<NuvioAuthSession> PushHomeCatalogSettingsAsync(
+        NuvioServerConfig server,
+        NuvioAuthSession session,
+        int profileId,
+        IReadOnlyList<HomeCatalogOrderEntry> entries,
+        CancellationToken ct = default)
+    {
+        var items = new JsonArray();
+        for (int i = 0; i < entries.Count; i++)
+        {
+            var e = entries[i];
+            if (string.IsNullOrWhiteSpace(e.AddonId) || string.IsNullOrWhiteSpace(e.CatalogId)) continue;
+            items.Add(new JsonObject
+            {
+                ["addon_id"] = e.AddonId,
+                ["type"] = e.Type,
+                ["catalog_id"] = e.CatalogId,
+                ["enabled"] = e.Enabled,
+                ["order"] = e.Order > 0 ? e.Order : i,
+                ["custom_title"] = e.CustomTitle ?? string.Empty,
+                ["is_collection"] = false
+            });
+        }
+
+        var payload = new JsonObject
+        {
+            ["p_profile_id"] = profileId <= 0 ? 1 : profileId,
+            ["p_platform"] = "home_catalog_shared",
+            ["p_settings_json"] = new JsonObject { ["items"] = items }
+        }.ToJsonString();
+
+        var (_, nextSession) = await ExecuteAuthedWithRefreshAsync(
+            server, session, HttpMethod.Post, "/rest/v1/rpc/sync_push_home_catalog_settings", payload, ct).ConfigureAwait(false);
+        return nextSession;
+    }
+
+    /// <summary>
+    /// Push de coleções personalizadas do perfil — paridade Android CollectionSyncService.
+    /// </summary>
+    public async Task<NuvioAuthSession> PushCollectionsAsync(
+        NuvioServerConfig server,
+        NuvioAuthSession session,
+        int profileId,
+        IReadOnlyList<SyncedCollectionSummary> collections,
+        CancellationToken ct = default)
+    {
+        var arr = new JsonArray();
+        foreach (var col in collections)
+        {
+            if (string.IsNullOrWhiteSpace(col.Title)) continue;
+            var itemArr = new JsonArray();
+            foreach (var it in col.Items)
+            {
+                if (string.IsNullOrWhiteSpace(it.Id) || string.IsNullOrWhiteSpace(it.Name)) continue;
+                itemArr.Add(new JsonObject
+                {
+                    ["id"] = it.Id,
+                    ["type"] = string.IsNullOrWhiteSpace(it.Type) ? "movie" : it.Type,
+                    ["name"] = it.Name,
+                    ["poster"] = it.Poster,
+                    ["background"] = it.Background,
+                    ["releaseInfo"] = it.ReleaseInfo
+                });
+            }
+            arr.Add(new JsonObject
+            {
+                ["id"] = string.IsNullOrWhiteSpace(col.Id) ? col.Title : col.Id,
+                ["title"] = col.Title,
+                ["backdropImageUrl"] = col.Backdrop,
+                ["items"] = itemArr
+            });
+        }
+
+        var payload = new JsonObject
+        {
+            ["p_profile_id"] = profileId <= 0 ? 1 : profileId,
+            ["p_collections_json"] = arr
+        }.ToJsonString();
+
+        var (_, nextSession) = await ExecuteAuthedWithRefreshAsync(
+            server, session, HttpMethod.Post, "/rest/v1/rpc/sync_push_collections", payload, ct).ConfigureAwait(false);
+        return nextSession;
+    }
+
+    /// <summary>
+    /// Push da lista de perfis da conta — paridade Android ProfileSyncService.
+    /// </summary>
+    public async Task<NuvioAuthSession> PushProfilesAsync(
+        NuvioServerConfig server,
+        NuvioAuthSession session,
+        IReadOnlyList<NuvioProfile> profiles,
+        CancellationToken ct = default)
+    {
+        var arr = new JsonArray();
+        foreach (var p in profiles)
+        {
+            arr.Add(new JsonObject
+            {
+                ["profile_index"] = p.Id <= 0 ? 1 : p.Id,
+                ["name"] = string.IsNullOrWhiteSpace(p.Name) ? "Principal" : p.Name.Trim(),
+                ["avatar_color_hex"] = string.IsNullOrWhiteSpace(p.AvatarColorHex) ? "#38BDF8" : p.AvatarColorHex.Trim(),
+                ["uses_primary_addons"] = p.Id > 1 && p.UsesPrimaryAddons,
+                ["uses_primary_plugins"] = false,
+                ["avatar_id"] = p.AvatarId,
+                ["avatar_url"] = p.AvatarUrl
+            });
+        }
+
+        var payload = new JsonObject
+        {
+            ["p_client_max_profiles"] = Math.Max(4, arr.Count),
+            ["p_profiles"] = arr
+        }.ToJsonString();
+
+        var (_, nextSession) = await ExecuteAuthedWithRefreshAsync(
+            server, session, HttpMethod.Post, "/rest/v1/rpc/sync_push_profiles", payload, ct).ConfigureAwait(false);
+        return nextSession;
+    }
+
+    /// <summary>
+    /// Push de configurações portáveis do perfil (idioma, tema, legendas, Debrid, MDBList, AnimeSkip, Ambient, etc.) — paridade Android ProfileSettingsSyncService.
+    /// Exclui flags específicas de hardware local (proxy local, filtro Tizen).
+    /// </summary>
+    public async Task<NuvioAuthSession> PushProfileSettingsBlobAsync(
+        NuvioServerConfig server,
+        NuvioAuthSession session,
+        int profileId,
+        AppUserSettings settings,
+        CancellationToken ct = default)
+    {
+        var ratingOrderArr = new JsonArray();
+        foreach (var r in settings.GetEffectiveMdbListRatingOrder()) ratingOrderArr.Add(JsonValue.Create(r));
+        var hiddenListsArr = new JsonArray();
+        foreach (var h in settings.MdbListHiddenListKeys) hiddenListsArr.Add(JsonValue.Create(h));
+        var ambientCatsArr = new JsonArray();
+        foreach (var a in settings.AmbientModeCatalogKeys) ambientCatsArr.Add(JsonValue.Create(a));
+
+        var settingsJson = new JsonObject
+        {
+            ["app_language"] = settings.AppLanguage,
+            ["accent_theme"] = settings.AccentTheme,
+            ["preferred_audio_language"] = settings.PreferredAudioLanguage,
+            ["preferred_subtitle_language"] = settings.PreferredSubtitleLanguage,
+            ["subtitle_font_size"] = settings.SubtitleFontSize,
+            ["subtitle_color_hex"] = settings.SubtitleColorHex,
+            ["subtitle_background_alpha"] = settings.SubtitleBackgroundAlpha,
+            ["subtitle_bold"] = settings.SubtitleBold,
+            ["subtitle_outline_enabled"] = settings.SubtitleOutlineEnabled,
+            ["subtitle_outline_color_hex"] = settings.SubtitleOutlineColorHex,
+            ["subtitle_text_opacity"] = settings.SubtitleTextOpacity,
+            ["subtitle_bottom_offset"] = settings.SubtitleBottomOffset,
+            ["subtitle_sdh_filter"] = settings.SubtitleSdhFilter,
+            ["subtitle_auto_sync_enabled"] = settings.SubtitleAutoSyncEnabled,
+            ["default_playback_speed"] = settings.DefaultPlaybackSpeed,
+            ["osd_clock_enabled"] = settings.OsdClockEnabled,
+            ["pause_overlay_enabled"] = settings.PauseOverlayEnabled,
+            ["auto_next_episode"] = settings.AutoNextEpisode,
+            ["auto_play_best_source"] = settings.AutoPlayBestSource,
+            ["enrich_metadata_tmdb_ptbr"] = settings.EnrichMetadataWithTmdbPtBr,
+            ["animeskip_enabled"] = settings.AnimeSkipEnabled,
+            ["animeskip_auto_skip_intro"] = settings.AnimeSkipAutoSkipIntro,
+            ["still_watching_enabled"] = settings.StillWatchingEnabled,
+            ["still_watching_threshold"] = settings.StillWatchingThreshold,
+            ["still_watching_minutes"] = settings.StillWatchingMinutes,
+            ["trakt_scrobble_enabled"] = settings.TraktScrobbleEnabled,
+            ["simkl_scrobble_enabled"] = settings.SimklScrobbleEnabled,
+            ["mdblist_enabled"] = settings.MdbListEnabled,
+            ["mdblist_scrobble_enabled"] = settings.MdbListScrobbleEnabled,
+            ["mdblist_show_on_hero"] = settings.MdbListShowOnHero,
+            ["mdblist_show_imdb"] = settings.MdbListShowImdb,
+            ["mdblist_show_trakt"] = settings.MdbListShowTrakt,
+            ["mdblist_show_tmdb"] = settings.MdbListShowTmdb,
+            ["mdblist_show_tomatoes"] = settings.MdbListShowTomatoes,
+            ["mdblist_show_audience"] = settings.MdbListShowAudience,
+            ["mdblist_show_letterboxd"] = settings.MdbListShowLetterboxd,
+            ["mdblist_show_metacritic"] = settings.MdbListShowMetacritic,
+            ["mdblist_show_mal"] = settings.MdbListShowMal,
+            ["mdblist_rating_order"] = ratingOrderArr,
+            ["mdblist_hidden_list_keys"] = hiddenListsArr,
+            ["ambient_mode_enabled"] = settings.AmbientModeEnabled,
+            ["ambient_mode_timeout_minutes"] = settings.AmbientModeTimeoutMinutes,
+            ["ambient_mode_catalog_keys"] = ambientCatsArr,
+            ["debrid_enabled"] = settings.DebridEnabled,
+            ["preferred_debrid_provider"] = settings.PreferredDebridProvider,
+            ["debrid_pre_resolve_limit"] = settings.DebridPreResolveLimit
+        };
+
+        var payload = new JsonObject
+        {
+            ["p_profile_id"] = profileId <= 0 ? 1 : profileId,
+            ["p_platform"] = "tv",
+            ["p_settings_json"] = settingsJson
+        }.ToJsonString();
+
+        var (_, nextSession) = await ExecuteAuthedWithRefreshAsync(
+            server, session, HttpMethod.Post, "/rest/v1/rpc/sync_push_profile_settings_blob", payload, ct).ConfigureAwait(false);
+        return nextSession;
+    }
+
+    public static AppUserSettings ApplyProfileSettingsBlob(AppUserSettings current, string? blobJson)
+    {
+        if (string.IsNullOrWhiteSpace(blobJson)) return current;
+        try
+        {
+            if (JsonNode.Parse(blobJson) is not JsonObject obj) return current;
+            static string Str(JsonObject o, string k, string fb) =>
+                o[k]?.GetValue<string?>() is { Length: > 0 } v ? v : fb;
+            static bool Bool(JsonObject o, string k, bool fb) =>
+                o[k] is JsonValue jv && jv.TryGetValue<bool>(out var b) ? b : fb;
+            static int Int(JsonObject o, string k, int fb) =>
+                o[k] is JsonValue jv && jv.TryGetValue<int>(out var n) ? n : fb;
+            static float Flt(JsonObject o, string k, float fb) =>
+                o[k] is JsonValue jv && jv.TryGetValue<float>(out var f) ? f : fb;
+            static List<string> StrList(JsonObject o, string k, List<string> fb)
+            {
+                if (o[k] is not JsonArray arr) return fb;
+                return arr.Select(x => x?.GetValue<string?>()).Where(s => !string.IsNullOrWhiteSpace(s)).Select(s => s!).ToList();
+            }
+
+            return current with
+            {
+                AppLanguage = Str(obj, "app_language", current.AppLanguage),
+                AccentTheme = Str(obj, "accent_theme", current.AccentTheme),
+                PreferredAudioLanguage = Str(obj, "preferred_audio_language", current.PreferredAudioLanguage),
+                PreferredSubtitleLanguage = Str(obj, "preferred_subtitle_language", current.PreferredSubtitleLanguage),
+                SubtitleFontSize = Int(obj, "subtitle_font_size", current.SubtitleFontSize),
+                SubtitleColorHex = Str(obj, "subtitle_color_hex", current.SubtitleColorHex),
+                SubtitleBackgroundAlpha = Flt(obj, "subtitle_background_alpha", current.SubtitleBackgroundAlpha),
+                SubtitleBold = Bool(obj, "subtitle_bold", current.SubtitleBold),
+                SubtitleOutlineEnabled = Bool(obj, "subtitle_outline_enabled", current.SubtitleOutlineEnabled),
+                SubtitleOutlineColorHex = Str(obj, "subtitle_outline_color_hex", current.SubtitleOutlineColorHex),
+                SubtitleTextOpacity = Flt(obj, "subtitle_text_opacity", current.SubtitleTextOpacity),
+                SubtitleBottomOffset = Int(obj, "subtitle_bottom_offset", current.SubtitleBottomOffset),
+                SubtitleSdhFilter = Bool(obj, "subtitle_sdh_filter", current.SubtitleSdhFilter),
+                SubtitleAutoSyncEnabled = Bool(obj, "subtitle_auto_sync_enabled", current.SubtitleAutoSyncEnabled),
+                DefaultPlaybackSpeed = Flt(obj, "default_playback_speed", current.DefaultPlaybackSpeed),
+                OsdClockEnabled = Bool(obj, "osd_clock_enabled", current.OsdClockEnabled),
+                PauseOverlayEnabled = Bool(obj, "pause_overlay_enabled", current.PauseOverlayEnabled),
+                AutoNextEpisode = Bool(obj, "auto_next_episode", current.AutoNextEpisode),
+                AutoPlayBestSource = Bool(obj, "auto_play_best_source", current.AutoPlayBestSource),
+                EnrichMetadataWithTmdbPtBr = Bool(obj, "enrich_metadata_tmdb_ptbr", current.EnrichMetadataWithTmdbPtBr),
+                AnimeSkipEnabled = Bool(obj, "animeskip_enabled", current.AnimeSkipEnabled),
+                AnimeSkipAutoSkipIntro = Bool(obj, "animeskip_auto_skip_intro", current.AnimeSkipAutoSkipIntro),
+                StillWatchingEnabled = Bool(obj, "still_watching_enabled", current.StillWatchingEnabled),
+                StillWatchingThreshold = Int(obj, "still_watching_threshold", current.StillWatchingThreshold),
+                StillWatchingMinutes = Int(obj, "still_watching_minutes", current.StillWatchingMinutes),
+                TraktScrobbleEnabled = Bool(obj, "trakt_scrobble_enabled", current.TraktScrobbleEnabled),
+                SimklScrobbleEnabled = Bool(obj, "simkl_scrobble_enabled", current.SimklScrobbleEnabled),
+                MdbListEnabled = Bool(obj, "mdblist_enabled", current.MdbListEnabled),
+                MdbListScrobbleEnabled = Bool(obj, "mdblist_scrobble_enabled", current.MdbListScrobbleEnabled),
+                MdbListShowOnHero = Bool(obj, "mdblist_show_on_hero", current.MdbListShowOnHero),
+                MdbListShowImdb = Bool(obj, "mdblist_show_imdb", current.MdbListShowImdb),
+                MdbListShowTrakt = Bool(obj, "mdblist_show_trakt", current.MdbListShowTrakt),
+                MdbListShowTmdb = Bool(obj, "mdblist_show_tmdb", current.MdbListShowTmdb),
+                MdbListShowTomatoes = Bool(obj, "mdblist_show_tomatoes", current.MdbListShowTomatoes),
+                MdbListShowAudience = Bool(obj, "mdblist_show_audience", current.MdbListShowAudience),
+                MdbListShowLetterboxd = Bool(obj, "mdblist_show_letterboxd", current.MdbListShowLetterboxd),
+                MdbListShowMetacritic = Bool(obj, "mdblist_show_metacritic", current.MdbListShowMetacritic),
+                MdbListShowMal = Bool(obj, "mdblist_show_mal", current.MdbListShowMal),
+                MdbListRatingOrder = StrList(obj, "mdblist_rating_order", current.MdbListRatingOrder),
+                MdbListHiddenListKeys = StrList(obj, "mdblist_hidden_list_keys", current.MdbListHiddenListKeys),
+                AmbientModeEnabled = Bool(obj, "ambient_mode_enabled", current.AmbientModeEnabled),
+                AmbientModeTimeoutMinutes = Int(obj, "ambient_mode_timeout_minutes", current.AmbientModeTimeoutMinutes),
+                AmbientModeCatalogKeys = StrList(obj, "ambient_mode_catalog_keys", current.AmbientModeCatalogKeys),
+                DebridEnabled = Bool(obj, "debrid_enabled", current.DebridEnabled),
+                PreferredDebridProvider = Str(obj, "preferred_debrid_provider", current.PreferredDebridProvider),
+                DebridPreResolveLimit = Int(obj, "debrid_pre_resolve_limit", current.DebridPreResolveLimit)
+            };
+        }
+        catch
+        {
+            return current;
+        }
     }
 
     private async Task<(string Body, NuvioAuthSession Session)> ExecuteAuthedWithRefreshAsync(

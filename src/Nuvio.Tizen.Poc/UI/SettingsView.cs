@@ -71,6 +71,7 @@ public sealed class SettingsView : View
     public event Action? MdbListSyncRequested;
     public event Action? MdbListDisconnectRequested;
     public event Action<string>? DebridConnectRequested;
+    public event Action<string>? DebridTestRequested;
     public event Action<string>? DebridDisconnectRequested;
 
     public SettingsView()
@@ -687,25 +688,43 @@ public sealed class SettingsView : View
                 val => { if (int.TryParse(val, out int lim)) UpdateSettings(_settings with { DebridPreResolveLimit = lim }); });
         });
 
-        bool hasTb = !string.IsNullOrWhiteSpace(_debridKeys.TorboxApiKey);
-        AddPillRow("TorBox", hasTb ? "Conectado (Desconectar)" : "Conectar via QR", "puzzle", showChevron: true, () =>
+        void OpenConnectedDebridActions(string providerId, string displayName)
         {
-            if (hasTb) DebridDisconnectRequested?.Invoke("torbox");
+            OpenSubPicker(
+                displayName,
+                "puzzle",
+                "test",
+                new[]
+                {
+                    new PickerChoice("Testar conexão (validar conta)", string.Empty, "test"),
+                    new PickerChoice("Desconectar", string.Empty, "disconnect")
+                },
+                val =>
+                {
+                    if (val == "test") DebridTestRequested?.Invoke(providerId);
+                    else if (val == "disconnect") DebridDisconnectRequested?.Invoke(providerId);
+                });
+        }
+
+        bool hasTb = !string.IsNullOrWhiteSpace(_debridKeys.TorboxApiKey);
+        AddPillRow("TorBox", hasTb ? "Conectado" : "Conectar via QR / LAN", "puzzle", showChevron: true, () =>
+        {
+            if (hasTb) OpenConnectedDebridActions("torbox", "TorBox");
             else DebridConnectRequested?.Invoke("torbox");
         });
 
         bool hasPm = !string.IsNullOrWhiteSpace(_debridKeys.PremiumizeApiKey);
-        AddPillRow("Premiumize", hasPm ? "Conectado (Desconectar)" : (_premiumizeAuthConfigured ? "Conectar via QR" : "Via conta Nuvio"), "puzzle", showChevron: true, () =>
+        AddPillRow("Premiumize", hasPm ? "Conectado" : (_premiumizeAuthConfigured ? "Conectar via QR / LAN" : "Via conta Nuvio / LAN"), "puzzle", showChevron: true, () =>
         {
-            if (hasPm) DebridDisconnectRequested?.Invoke("premiumize");
+            if (hasPm) OpenConnectedDebridActions("premiumize", "Premiumize");
             else DebridConnectRequested?.Invoke("premiumize");
         });
 
         bool hasRd = !string.IsNullOrWhiteSpace(_debridKeys.RealDebridApiKey);
-        AddPillRow("Real-Debrid", hasRd ? "Conectado (Desconectar)" : "Via conta Nuvio", "puzzle", showChevron: hasRd, () =>
+        AddPillRow("Real-Debrid", hasRd ? "Conectado" : "Via conta Nuvio / LAN", "puzzle", showChevron: true, () =>
         {
-            if (hasRd) DebridDisconnectRequested?.Invoke("realdebrid");
-            else SetStatus("Real-Debrid sincroniza automaticamente pela Conta Nuvio.");
+            if (hasRd) OpenConnectedDebridActions("realdebrid", "Real-Debrid");
+            else SetStatus("Real-Debrid: sincronize pela Conta Nuvio ou cole a API Key em Diagnóstico Técnico → Controle LAN.");
         });
 
         AddSectionLabel(L.T("settings.section_system"));

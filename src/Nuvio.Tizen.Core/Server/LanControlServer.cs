@@ -19,6 +19,7 @@ public sealed class LanControlCallbacks
     public Func<string, Task>? RemoveAddonAsync { get; init; }
     public Action<string>? SearchRequested { get; init; }
     public Func<string, Task<(bool Ok, string Message)>>? SaveMdbListApiKeyAsync { get; init; }
+    public Func<string, string, Task<(bool Ok, string Message)>>? SaveDebridApiKeyAsync { get; init; }
 }
 
 public sealed record LanServerStateSnapshot(
@@ -531,6 +532,22 @@ public sealed class LanControlServer : IDisposable
                 return;
             }
 
+            if (method == "POST" && path == "/api/debrid/apikey")
+            {
+                if (_callbacks.SaveDebridApiKeyAsync is null)
+                {
+                    await WriteJsonErrorAsync(stream, 501, "Debrid indisponível nesta versão", ct).ConfigureAwait(false);
+                    return;
+                }
+                var obj = JsonNode.Parse(req.Value.Body)?.AsObject();
+                var provider = (obj?["provider"]?.GetValue<string>() ?? string.Empty).Trim().ToLowerInvariant();
+                var apiKey = (obj?["apiKey"]?.GetValue<string>() ?? string.Empty).Trim();
+                var (ok, message) = await _callbacks.SaveDebridApiKeyAsync(provider, apiKey).ConfigureAwait(false);
+                var json = JsonSerializer.Serialize(new { ok, message }, JsonOptions);
+                await WriteResponseAsync(stream, ok ? 200 : 400, ok ? "OK" : "Bad Request", "application/json", json, ct).ConfigureAwait(false);
+                return;
+            }
+
             await WriteResponseAsync(stream, 404, "Not Found", "application/json", """{"error":"Not found"}""", ct).ConfigureAwait(false);
         }
         catch (Exception ex)
@@ -922,6 +939,18 @@ public sealed class LanControlServer : IDisposable
         <div id="mdbMsg" class="msg"></div>
       </div>
       <div class="card">
+        <h3 style="margin:0 0 6px">Debrid API Key (Real-Debrid / TorBox / Premiumize)</h3>
+        <p class="sub" style="margin-bottom:8px">Valide e salve sua chave Debrid na TV com sincronização automática para a Conta Nuvio (deixe vazio para remover).</p>
+        <select id="debridProvider" style="width:100%;padding:11px;border-radius:10px;border:1px solid #2b3246;background:#0e121c;color:#fff;margin-bottom:8px;font-size:15px">
+          <option value="realdebrid">Real-Debrid</option>
+          <option value="torbox">TorBox</option>
+          <option value="premiumize">Premiumize</option>
+        </select>
+        <input id="debridApiKey" type="password" placeholder="Cole a API Key do provedor Debrid" />
+        <button onclick="saveDebridKey()">Validar e Salvar Debrid</button>
+        <div id="debridMsg" class="msg"></div>
+      </div>
+      <div class="card">
         <h3 style="margin:0 0 6px">Telemetria</h3>
         <pre id="telemetry">Carregando...</pre>
       </div>
@@ -1045,6 +1074,20 @@ public sealed class LanControlServer : IDisposable
       msg.className = d.ok ? 'msg ok' : 'msg err';
       msg.textContent = d.message || (d.ok ? 'Salvo!' : (d.error || 'Erro'));
       if (d.ok) document.getElementById('mdbApiKey').value = '';
+    }
+
+    async function saveDebridKey() {
+      const provider = document.getElementById('debridProvider').value;
+      const apiKey = document.getElementById('debridApiKey').value.trim();
+      const msg = document.getElementById('debridMsg');
+      msg.className = 'msg';
+      msg.textContent = 'Validando conta Debrid...';
+      const r = await apiFetch('/api/debrid/apikey', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ provider, apiKey }) });
+      if (!r) return;
+      const d = await r.json().catch(() => ({}));
+      msg.className = d.ok ? 'msg ok' : 'msg err';
+      msg.textContent = d.message || (d.ok ? 'Salvo!' : (d.error || 'Erro'));
+      if (d.ok) document.getElementById('debridApiKey').value = '';
     }
 
     function escapeHtml(s) {

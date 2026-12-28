@@ -1089,6 +1089,8 @@ public sealed record SyncPullResult
     public Dictionary<string, string> AddonNames { get; init; } = new(StringComparer.OrdinalIgnoreCase);
     public DebridKeys DebridKeys { get; init; } = new();
     public string MdbListApiKey { get; init; } = string.Empty;
+    public string AnimeSkipClientId { get; init; } = string.Empty;
+    public string? ProfileSettingsBlobJson { get; init; }
     public List<WatchProgressEntry> WatchProgress { get; init; } = new();
     public List<LibraryItem> LibraryItems { get; init; } = new();
     public List<WatchedItemEntry> WatchedItems { get; init; } = new();

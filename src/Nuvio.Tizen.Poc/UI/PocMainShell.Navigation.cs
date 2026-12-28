@@ -452,7 +452,13 @@ public sealed partial class PocMainShell
     {
         var prev = _store.Current.Settings;
         var prevLang = prev.AppLanguage;
-        _store.Update(p => p with { Settings = next });
+        _store.UpdateDeferred(p => p with { Settings = next });
+        SchedulePushProfileSettingsBlob();
+        if (!string.Equals(prev.MdbListApiKey, next.MdbListApiKey, StringComparison.Ordinal) ||
+            !string.Equals(prev.AnimeSkipClientId, next.AnimeSkipClientId, StringComparison.Ordinal))
+        {
+            PushProviderCredentialsInBackground();
+        }
         NuvioThemeTokens.ApplyAccentTheme(next.AccentTheme);
         if (!string.Equals(prevLang, next.AppLanguage, StringComparison.OrdinalIgnoreCase))
         {

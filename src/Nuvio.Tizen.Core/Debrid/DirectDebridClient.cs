@@ -964,6 +964,115 @@ public sealed class DirectDebridClient : IDisposable
         return pool.OrderByDescending(c => c.SizeBytes).First();
     }
 
+    public async Task<(bool Valid, string Summary)> ValidateProviderKeyAsync(
+        string providerId,
+        string apiKey,
+        CancellationToken ct = default)
+    {
+        var norm = (providerId ?? string.Empty).Trim().ToLowerInvariant();
+        var key = (apiKey ?? string.Empty).Trim();
+        if (string.IsNullOrWhiteSpace(key))
+        {
+            return (false, "API Key vazia.");
+        }
+
+        try
+        {
+            switch (norm)
+            {
+                case "torbox":
+                {
+                    using var req = new HttpRequestMessage(HttpMethod.Get, $"{_torboxBaseUrl}/v1/api/user/me");
+                    req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
+                    using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
+                    var body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+                    if (!resp.IsSuccessStatusCode)
+                    {
+                        return (false, $"TorBox rejeitou a chave (HTTP {(int)resp.StatusCode}).");
+                    }
+                    var node = JsonNode.Parse(body);
+                    if (node?["success"]?.GetValue<bool?>() != true)
+                    {
+                        var detail = node?["detail"]?.GetValue<string>() ?? "Chave TorBox inválida.";
+                        return (false, detail);
+                    }
+                    var data = node["data"];
+                    var email = data?["email"]?.GetValue<string>() ?? string.Empty;
+                    int planNum = data?["plan"]?.GetValue<int?>() ?? -1;
+                    string plan = planNum switch
+                    {
+                        0 => "Free",
+                        1 => "Essential",
+                        2 => "Pro",
+                        3 => "Standard",
+                        _ => "Ativo"
+                    };
+                    var expiresRaw = data?["premium_expires_at"]?.GetValue<string>();
+                    string expPart = DateTimeOffset.TryParse(expiresRaw, out var exp)
+                        ? $" · expira {exp.ToLocalTime():dd/MM/yyyy}"
+                        : string.Empty;
+                    string who = string.IsNullOrWhiteSpace(email) ? string.Empty : $" ({email})";
+                    return (true, $"TorBox {plan}{who}{expPart}");
+                }
+
+                case "realdebrid":
+                case "real-debrid":
+                {
+                    using var req = new HttpRequestMessage(HttpMethod.Get, $"{_realDebridBaseUrl}/user");
+                    req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
+                    using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
+                    var body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+                    if (!resp.IsSuccessStatusCode)
+                    {
+                        return (false, $"Real-Debrid rejeitou a chave (HTTP {(int)resp.StatusCode}).");
+                    }
+                    var node = JsonNode.Parse(body);
+                    var username = node?["username"]?.GetValue<string>() ?? string.Empty;
+                    var type = node?["type"]?.GetValue<string>() ?? "ativo";
+                    var expiresRaw = node?["expiration"]?.GetValue<string>();
+                    string expPart = DateTimeOffset.TryParse(expiresRaw, out var exp)
+                        ? $" · expira {exp.ToLocalTime():dd/MM/yyyy}"
+                        : string.Empty;
+                    string who = string.IsNullOrWhiteSpace(username) ? string.Empty : $" (@{username})";
+                    return (true, $"Real-Debrid {type}{who}{expPart}");
+                }
+
+                case "premiumize":
+                {
+                    using var req = new HttpRequestMessage(HttpMethod.Get, $"{_premiumizeBaseUrl}/api/account/info");
+                    req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
+                    using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
+                    var body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+                    if (!resp.IsSuccessStatusCode)
+                    {
+                        return (false, $"Premiumize rejeitou a chave (HTTP {(int)resp.StatusCode}).");
+                    }
+                    var node = JsonNode.Parse(body);
+                    var status = node?["status"]?.GetValue<string>() ?? string.Empty;
+                    if (!status.Equals("success", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var msg = node?["message"]?.GetValue<string>() ?? "Chave Premiumize inválida.";
+                        return (false, msg);
+                    }
+                    var customerId = node?["customer_id"]?.ToString() ?? string.Empty;
+                    long? premiumUntil = node?["premium_until"]?.GetValue<long?>();
+                    string expPart = premiumUntil is > 0
+                        ? $" · expira {DateTimeOffset.FromUnixTimeSeconds(premiumUntil.Value).ToLocalTime():dd/MM/yyyy}"
+                        : " · Free";
+                    string who = string.IsNullOrWhiteSpace(customerId) ? string.Empty : $" (#{customerId})";
+                    return (true, $"Premiumize{who}{expPart}");
+                }
+
+                default:
+                    return (false, $"Provedor Debrid desconhecido: {providerId}");
+            }
+        }
+        catch (Exception ex)
+        {
+            return (false, $"Erro ao validar {providerId}: {ex.Message}");
+        }
+    }
+
     private static string? BuildMagnetUri(string? infoHash)
     {
         var hash = (infoHash ?? string.Empty).Trim();

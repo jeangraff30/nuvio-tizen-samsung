@@ -482,6 +482,7 @@ public sealed partial class PocMainShell : IDisposable
         _settingsView.MdbListSyncRequested += () => _ = SyncMdbListNowAsync(showToast: true);
         _settingsView.MdbListDisconnectRequested += () => _ = DisconnectMdbListAsync();
         _settingsView.DebridConnectRequested += providerId => _ = StartDebridDeviceAuthFlowAsync(providerId);
+        _settingsView.DebridTestRequested += providerId => _ = TestDebridProviderAsync(providerId);
         _settingsView.DebridDisconnectRequested += DisconnectDebridProvider;
         _settingsView.ClearCacheRequested += () =>
         {

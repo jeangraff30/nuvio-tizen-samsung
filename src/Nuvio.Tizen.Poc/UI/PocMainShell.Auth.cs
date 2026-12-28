@@ -213,9 +213,15 @@ public sealed partial class PocMainShell
                         : prev.DebridKeys.RealDebridApiKey
                 };
 
-                var nextSettings = !string.IsNullOrWhiteSpace(result.MdbListApiKey)
-                    ? prev.Settings with { MdbListApiKey = result.MdbListApiKey }
-                    : prev.Settings;
+                var nextSettings = NuvioSupabaseClient.ApplyProfileSettingsBlob(prev.Settings, result.ProfileSettingsBlobJson);
+                if (!string.IsNullOrWhiteSpace(result.MdbListApiKey))
+                {
+                    nextSettings = nextSettings with { MdbListApiKey = result.MdbListApiKey };
+                }
+                if (!string.IsNullOrWhiteSpace(result.AnimeSkipClientId))
+                {
+                    nextSettings = nextSettings with { AnimeSkipClientId = result.AnimeSkipClientId };
+                }
 
                 var mergedProgress = MergeWatchProgress(prev.WatchProgress, result.WatchProgress);
                 var mergedLibrary = MergeLibrary(prev.LibraryItems, result.LibraryItems);
@@ -440,6 +446,7 @@ public sealed partial class PocMainShell
                 };
                 return prev with { AddonUrls = nextUrls, AddonNames = nextNames };
             });
+            PushAddonsInBackground();
 
             UiThreadDispatcher.Post(() =>
             {
@@ -467,6 +474,7 @@ public sealed partial class PocMainShell
                 .ToList();
             return prev with { AddonUrls = nextUrls };
         });
+        PushAddonsInBackground();
 
         UiThreadDispatcher.Post(() =>
         {
@@ -498,6 +506,7 @@ public sealed partial class PocMainShell
             (nextUrls[idx], nextUrls[targetIdx]) = (nextUrls[targetIdx], nextUrls[idx]);
             return prev with { AddonUrls = nextUrls };
         });
+        PushAddonsInBackground();
 
         RefreshAccountView();
         RefreshAddonsManagerView();
@@ -516,6 +525,7 @@ public sealed partial class PocMainShell
                 RealDebridApiKey = realDebrid is not null ? realDebrid.Trim() : prev.DebridKeys.RealDebridApiKey
             }
         });
+        PushProviderCredentialsInBackground();
 
         UiThreadDispatcher.Post(() =>
         {
@@ -523,6 +533,204 @@ public sealed partial class PocMainShell
             SetStatusMessage("Chaves Debrid salvas com sucesso.");
         });
         return Task.CompletedTask;
+    }
+
+    private CancellationTokenSource? _settingsPushDebounceCts;
+
+    private void PersistRefreshedSessionIfChanged(NuvioAuthSession before, NuvioAuthSession after)
+    {
+        if (!string.Equals(before.AccessToken, after.AccessToken, StringComparison.Ordinal))
+        {
+            _store.UpdateDeferred(p => p with { AuthSession = after });
+        }
+    }
+
+    private void SchedulePushProfileSettingsBlob()
+    {
+        var prevCts = Interlocked.Exchange(ref _settingsPushDebounceCts, new CancellationTokenSource());
+        try { prevCts?.Cancel(); prevCts?.Dispose(); } catch { }
+        var cts = _settingsPushDebounceCts;
+        if (cts is null) return;
+        var ct = cts.Token;
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(1200, ct).ConfigureAwait(false);
+                var state = _store.Current;
+                if (state.AuthSession is not { IsAuthenticated: true } session) return;
+                var next = await _supabase.PushProfileSettingsBlobAsync(
+                    state.ServerConfig, session, state.ActiveProfileId, state.Settings, ct).ConfigureAwait(false);
+                PersistRefreshedSessionIfChanged(session, next);
+                NuvioDiagnosticsLog.Write("SYNC", $"Push de configurações do perfil #{state.ActiveProfileId} concluído.");
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex)
+            {
+                NuvioDiagnosticsLog.Write("SYNC", $"Falha ao enviar configurações do perfil: {ex.Message}");
+            }
+        });
+    }
+
+    private void PushProviderCredentialsInBackground()
+    {
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                var state = _store.Current;
+                if (state.AuthSession is not { IsAuthenticated: true } session) return;
+                var next = await _supabase.PushProviderCredentialsAsync(
+                    state.ServerConfig,
+                    session,
+                    state.ActiveProfileId,
+                    state.DebridKeys,
+                    state.Settings.MdbListApiKey,
+                    state.Settings.AnimeSkipClientId).ConfigureAwait(false);
+                PersistRefreshedSessionIfChanged(session, next);
+                NuvioDiagnosticsLog.Write("SYNC", $"Push de credenciais (Debrid/MDBList/AnimeSkip) concluído para perfil #{state.ActiveProfileId}.");
+            }
+            catch (Exception ex)
+            {
+                NuvioDiagnosticsLog.Write("SYNC", $"Falha ao enviar credenciais: {ex.Message}");
+            }
+        });
+    }
+
+    private void PushAddonsInBackground()
+    {
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                var state = _store.Current;
+                if (state.AuthSession is not { IsAuthenticated: true } session) return;
+                var activeProfile = state.Profiles.FirstOrDefault(p => p.Id == state.ActiveProfileId);
+                if (activeProfile is { Id: > 1, UsesPrimaryAddons: true })
+                {
+                    return;
+                }
+                var next = await _supabase.PushAddonsAsync(
+                    state.ServerConfig, session, state.ActiveProfileId, state.AddonUrls, state.AddonNames).ConfigureAwait(false);
+                PersistRefreshedSessionIfChanged(session, next);
+                NuvioDiagnosticsLog.Write("SYNC", $"Push de {state.AddonUrls.Count} addons concluído para perfil #{state.ActiveProfileId}.");
+            }
+            catch (Exception ex)
+            {
+                NuvioDiagnosticsLog.Write("SYNC", $"Falha ao enviar addons: {ex.Message}");
+            }
+        });
+    }
+
+    public void PushHomeCatalogSettingsInBackground()
+    {
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                var state = _store.Current;
+                if (state.AuthSession is not { IsAuthenticated: true } session) return;
+                var next = await _supabase.PushHomeCatalogSettingsAsync(
+                    state.ServerConfig, session, state.ActiveProfileId, state.HomeCatalogOrder).ConfigureAwait(false);
+                PersistRefreshedSessionIfChanged(session, next);
+                NuvioDiagnosticsLog.Write("SYNC", $"Push de catálogos da Home ({state.HomeCatalogOrder.Count} itens) concluído.");
+            }
+            catch (Exception ex)
+            {
+                NuvioDiagnosticsLog.Write("SYNC", $"Falha ao enviar catálogos da Home: {ex.Message}");
+            }
+        });
+    }
+
+    public void PushCollectionsInBackground()
+    {
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                var state = _store.Current;
+                if (state.AuthSession is not { IsAuthenticated: true } session) return;
+                var next = await _supabase.PushCollectionsAsync(
+                    state.ServerConfig, session, state.ActiveProfileId, state.Collections).ConfigureAwait(false);
+                PersistRefreshedSessionIfChanged(session, next);
+                NuvioDiagnosticsLog.Write("SYNC", $"Push de {state.Collections.Count} coleções concluído.");
+            }
+            catch (Exception ex)
+            {
+                NuvioDiagnosticsLog.Write("SYNC", $"Falha ao enviar coleções: {ex.Message}");
+            }
+        });
+    }
+
+    public void PushProfilesInBackground()
+    {
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                var state = _store.Current;
+                if (state.AuthSession is not { IsAuthenticated: true } session) return;
+                if (state.Profiles.Count == 0) return;
+                var next = await _supabase.PushProfilesAsync(
+                    state.ServerConfig, session, state.Profiles).ConfigureAwait(false);
+                PersistRefreshedSessionIfChanged(session, next);
+                NuvioDiagnosticsLog.Write("SYNC", $"Push de {state.Profiles.Count} perfis concluído.");
+            }
+            catch (Exception ex)
+            {
+                NuvioDiagnosticsLog.Write("SYNC", $"Falha ao enviar perfis: {ex.Message}");
+            }
+        });
+    }
+
+    public async Task<string?> PushLocalProfileStateToCloudAsync(CancellationToken ct = default)
+    {
+        var state = _store.Current;
+        if (state.AuthSession is not { IsAuthenticated: true } session)
+        {
+            return "Não autenticado na Conta Nuvio.";
+        }
+
+        try
+        {
+            var next = await _supabase.PushProfileSettingsBlobAsync(
+                state.ServerConfig, session, state.ActiveProfileId, state.Settings, ct).ConfigureAwait(false);
+            next = await _supabase.PushProviderCredentialsAsync(
+                state.ServerConfig, next, state.ActiveProfileId, state.DebridKeys,
+                state.Settings.MdbListApiKey, state.Settings.AnimeSkipClientId, ct).ConfigureAwait(false);
+
+            var activeProfile = state.Profiles.FirstOrDefault(p => p.Id == state.ActiveProfileId);
+            if (activeProfile is not { Id: > 1, UsesPrimaryAddons: true })
+            {
+                next = await _supabase.PushAddonsAsync(
+                    state.ServerConfig, next, state.ActiveProfileId, state.AddonUrls, state.AddonNames, ct).ConfigureAwait(false);
+            }
+            if (state.HomeCatalogOrder.Count > 0)
+            {
+                next = await _supabase.PushHomeCatalogSettingsAsync(
+                    state.ServerConfig, next, state.ActiveProfileId, state.HomeCatalogOrder, ct).ConfigureAwait(false);
+            }
+            if (state.Collections.Count > 0)
+            {
+                next = await _supabase.PushCollectionsAsync(
+                    state.ServerConfig, next, state.ActiveProfileId, state.Collections, ct).ConfigureAwait(false);
+            }
+            if (state.Profiles.Count > 0)
+            {
+                next = await _supabase.PushProfilesAsync(
+                    state.ServerConfig, next, state.Profiles, ct).ConfigureAwait(false);
+            }
+
+            PersistRefreshedSessionIfChanged(session, next);
+            NuvioDiagnosticsLog.Write("SYNC", $"Push completo do perfil #{state.ActiveProfileId} concluído.");
+            return null;
+        }
+        catch (Exception ex)
+        {
+            NuvioDiagnosticsLog.Write("SYNC", $"Falha no push completo: {ex.Message}");
+            return ex.Message;
+        }
     }
 
     private async Task InitializeStartupDataAsync()

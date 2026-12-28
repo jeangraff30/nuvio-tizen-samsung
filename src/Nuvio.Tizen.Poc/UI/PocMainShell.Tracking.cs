@@ -112,13 +112,14 @@ public sealed partial class PocMainShell
                             : s.DebridKeys with { PremiumizeApiKey = token }
                     });
                     _debrid.ClearResolvedCache();
+                    PushProviderCredentialsInBackground();
                     NuvioDiagnosticsLog.Write("DEBRID", $"{displayName} conectado via Device Code/QR.");
                     UiThreadDispatcher.Post(() =>
                     {
                         _trackingAuthModal.Close(notifyCancel: false);
                         RefreshAccountView();
                         BindSettingsViewState(preservePosition: true);
-                        _settingsView.SetStatus($"{displayName} conectado com sucesso!");
+                        _settingsView.SetStatus($"{displayName} conectado e sincronizado!");
                         FocusManager.Instance.SetCurrentFocusView(_settingsView.GetResumeFocusView() ?? _nuvioTopPill);
                     });
                     return;
@@ -150,7 +151,7 @@ public sealed partial class PocMainShell
     private void DisconnectDebridProvider(string providerId)
     {
         var norm = (providerId ?? string.Empty).Trim().ToLowerInvariant();
-        _store.Update(s => s with
+        _store.UpdateDeferred(s => s with
         {
             DebridKeys = norm switch
             {
@@ -161,9 +162,87 @@ public sealed partial class PocMainShell
             }
         });
         _debrid.ClearResolvedCache();
+        PushProviderCredentialsInBackground();
         RefreshAccountView();
         BindSettingsViewState(preservePosition: true);
         _settingsView.SetStatus($"Provedor {norm} desconectado.");
+    }
+
+    private async Task TestDebridProviderAsync(string providerId)
+    {
+        var norm = (providerId ?? string.Empty).Trim().ToLowerInvariant();
+        var key = _store.Current.DebridKeys.ApiKeyFor(norm);
+        if (string.IsNullOrWhiteSpace(key))
+        {
+            UiThreadDispatcher.Post(() => _settingsView.SetStatus($"Nenhuma chave configurada para {norm}."));
+            return;
+        }
+
+        UiThreadDispatcher.Post(() => _settingsView.SetStatus($"Validando conta {norm}..."));
+        var (valid, summary) = await _debrid.ValidateProviderKeyAsync(norm, key).ConfigureAwait(false);
+        NuvioDiagnosticsLog.Write("DEBRID", $"Validação {norm}: ok={valid} · {summary}");
+        UiThreadDispatcher.Post(() => _settingsView.SetStatus(valid ? $"OK: {summary}" : $"Falha: {summary}"));
+    }
+
+    public async Task<(bool Ok, string Message)> SaveDebridApiKeyFromLanAsync(string providerId, string apiKey)
+    {
+        var norm = (providerId ?? string.Empty).Trim().ToLowerInvariant();
+        if (norm is not ("torbox" or "premiumize" or "realdebrid" or "real-debrid"))
+        {
+            return (false, "Provedor inválido. Use realdebrid, torbox ou premiumize.");
+        }
+        if (norm == "real-debrid") norm = "realdebrid";
+
+        var trimmed = (apiKey ?? string.Empty).Trim();
+        if (string.IsNullOrWhiteSpace(trimmed))
+        {
+            _store.UpdateDeferred(s => s with
+            {
+                DebridKeys = norm switch
+                {
+                    "torbox" => s.DebridKeys with { TorboxApiKey = string.Empty },
+                    "premiumize" => s.DebridKeys with { PremiumizeApiKey = string.Empty },
+                    _ => s.DebridKeys with { RealDebridApiKey = string.Empty }
+                }
+            });
+            _debrid.ClearResolvedCache();
+            PushProviderCredentialsInBackground();
+            UiThreadDispatcher.Post(() =>
+            {
+                RefreshAccountView();
+                BindSettingsViewState();
+                _settingsView.SetStatus($"Chave {norm} removida via LAN.");
+            });
+            return (true, $"Chave {norm} removida e sincronizada.");
+        }
+
+        var (valid, summary) = await _debrid.ValidateProviderKeyAsync(norm, trimmed).ConfigureAwait(false);
+        if (!valid)
+        {
+            return (false, summary);
+        }
+
+        _store.UpdateDeferred(s => s with
+        {
+            DebridKeys = norm switch
+            {
+                "torbox" => s.DebridKeys with { TorboxApiKey = trimmed },
+                "premiumize" => s.DebridKeys with { PremiumizeApiKey = trimmed },
+                _ => s.DebridKeys with { RealDebridApiKey = trimmed }
+            },
+            Settings = s.Settings with { DebridEnabled = true }
+        });
+        _debrid.ClearResolvedCache();
+        PushProviderCredentialsInBackground();
+        SchedulePushProfileSettingsBlob();
+        NuvioDiagnosticsLog.Write("DEBRID", $"{summary} salvo via LAN.");
+        UiThreadDispatcher.Post(() =>
+        {
+            RefreshAccountView();
+            BindSettingsViewState();
+            _settingsView.SetStatus($"{summary} conectado via LAN!");
+        });
+        return (true, $"{summary} conectado e sincronizado!");
     }
 
     private void CancelTrackingAuthFlow()
@@ -612,8 +691,9 @@ public sealed partial class PocMainShell
         var trimmed = (apiKey ?? string.Empty).Trim();
         if (string.IsNullOrWhiteSpace(trimmed))
         {
-            _store.Update(s => s with { Settings = s.Settings with { MdbListApiKey = string.Empty } });
+            _store.UpdateDeferred(s => s with { Settings = s.Settings with { MdbListApiKey = string.Empty } });
             _mdbList.ClearRatingsCache();
+            PushProviderCredentialsInBackground();
             UiThreadDispatcher.Post(() =>
             {
                 BindSettingsViewState();
@@ -629,8 +709,10 @@ public sealed partial class PocMainShell
             return (false, "API Key do MDBList inválida. Verifique a chave em mdblist.com/preferences.");
         }
 
-        _store.Update(s => s with { Settings = s.Settings with { MdbListApiKey = trimmed, MdbListEnabled = true } });
+        _store.UpdateDeferred(s => s with { Settings = s.Settings with { MdbListApiKey = trimmed, MdbListEnabled = true } });
         _mdbList.ClearRatingsCache();
+        PushProviderCredentialsInBackground();
+        SchedulePushProfileSettingsBlob();
         UiThreadDispatcher.Post(() =>
         {
             BindSettingsViewState();

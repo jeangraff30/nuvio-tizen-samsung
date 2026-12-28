@@ -101,6 +101,10 @@ internal sealed class Program : NUIApplication
             SaveMdbListApiKeyAsync = key =>
                 _shell is not null
                     ? _shell.SaveMdbListApiKeyFromLanAsync(key)
+                    : Task.FromResult((false, "App ainda inicializando.")),
+            SaveDebridApiKeyAsync = (provider, key) =>
+                _shell is not null
+                    ? _shell.SaveDebridApiKeyFromLanAsync(provider, key)
                     : Task.FromResult((false, "App ainda inicializando."))
         };
 
