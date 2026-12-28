@@ -2162,15 +2162,99 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
         });
     }
 
+    private const int CwFrostBlurMaxFiles = 180;
+    private const int CwFrostBlurPruneInterval = 20;
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> _cwFrostBlurCache = new(StringComparer.Ordinal);
+    private static int _cwFrostBlurInitialPruned;
+    private static int _cwFrostBlurWritesSincePrune;
+    private static int _cwFrostBlurPruning;
+
+    private static void ScheduleFrostBlurCachePrune(bool force = false)
+    {
+        if (!force && System.Threading.Interlocked.Increment(ref _cwFrostBlurWritesSincePrune) < CwFrostBlurPruneInterval)
+        {
+            return;
+        }
+        if (System.Threading.Interlocked.CompareExchange(ref _cwFrostBlurPruning, 1, 0) != 0)
+        {
+            return;
+        }
+        System.Threading.Interlocked.Exchange(ref _cwFrostBlurWritesSincePrune, 0);
+
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                var tempDir = new System.IO.DirectoryInfo(System.IO.Path.GetTempPath());
+                if (!tempDir.Exists) return;
+
+                // Remove arquivos temporários órfãos de gravações interrompidas
+                var staleCutoff = DateTime.UtcNow.AddMinutes(-5);
+                foreach (var orphan in tempDir.EnumerateFiles("nuvio_cw_frost_v3_*.tmp"))
+                {
+                    try
+                    {
+                        if (orphan.LastWriteTimeUtc < staleCutoff) orphan.Delete();
+                    }
+                    catch { }
+                }
+
+                var files = tempDir.GetFiles("nuvio_cw_frost_v3_*.png");
+                if (files.Length <= CwFrostBlurMaxFiles) return;
+
+                Array.Sort(files, static (a, b) => b.LastWriteTimeUtc.CompareTo(a.LastWriteTimeUtc));
+                var removedPaths = new HashSet<string>(StringComparer.Ordinal);
+                for (int i = CwFrostBlurMaxFiles; i < files.Length; i++)
+                {
+                    try
+                    {
+                        var fullPath = files[i].FullName;
+                        files[i].Delete();
+                        removedPaths.Add(fullPath);
+                    }
+                    catch { }
+                }
+
+                if (removedPaths.Count > 0)
+                {
+                    foreach (var kv in _cwFrostBlurCache)
+                    {
+                        if (removedPaths.Contains(kv.Value))
+                        {
+                            _cwFrostBlurCache.TryRemove(kv.Key, out _);
+                        }
+                    }
+                }
+            }
+            catch { }
+            finally
+            {
+                System.Threading.Interlocked.Exchange(ref _cwFrostBlurPruning, 0);
+            }
+        });
+    }
+
+    private static void TouchFrostBlurFileAsync(string path)
+    {
+        _ = Task.Run(() =>
+        {
+            try { System.IO.File.SetLastWriteTimeUtc(path, DateTime.UtcNow); } catch { }
+        });
+    }
 
     /// <summary>
     /// Gera e faz cache em disco/RAM de um PNG RGBA 182x124 com blur gaussiano real (3 passadas box blur separável)
     /// e transição progressiva smoothstep no canal alpha (0..54% nítido, 54%..84% transição suave, 84%..100% fosco).
+    /// Mantém no máximo os 180 arquivos mais recentes (LRU) em disco para evitar crescimento ilimitado na TV.
     /// Sem AlphaMaskURL, o CornerRadius nativo da GPU recorta os cantos em 18px perfeitamente.
     /// </summary>
     internal static void ApplyContinueWatchingFrostBlur(ImageView sourceImg, ImageView targetBlurImg, string sourceResourceUrl)
     {
+        if (System.Threading.Interlocked.Exchange(ref _cwFrostBlurInitialPruned, 1) == 0)
+        {
+            ScheduleFrostBlurCachePrune(force: true);
+        }
+
         var localPath = sourceResourceUrl;
         if (localPath.StartsWith("file://", StringComparison.OrdinalIgnoreCase))
         {
@@ -2192,6 +2276,7 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
         if (System.IO.File.Exists(outPath))
         {
             _cwFrostBlurCache[localPath] = outPath;
+            TouchFrostBlurFileAsync(outPath);
             targetBlurImg.ResourceUrl = outPath;
             targetBlurImg.Opacity = 1f;
             return;
@@ -2291,6 +2376,7 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
                 WriteRgbaPng(tmpPath, w, h, scanlines);
                 System.IO.File.Move(tmpPath, outPath, overwrite: true);
                 _cwFrostBlurCache[localPath] = outPath;
+                ScheduleFrostBlurCachePrune();
 
                 UiThreadDispatcher.Post(() =>
                 {
