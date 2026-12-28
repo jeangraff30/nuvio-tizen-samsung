@@ -825,47 +825,41 @@ public static class NuvioUiComponents
             }
 
             if (iconFile is null || scoreText is null) continue;
-            container.Add(CreateMdbListGlassPill(iconFile, iconW, iconH, scoreText, pillH, fontPx));
+            container.Add(CreateMdbListRatingItem(iconFile, iconW, iconH, scoreText, pillH, fontPx));
             count++;
         }
 
         return count;
     }
 
-    private static View CreateMdbListGlassPill(string iconFile, float iconW, float iconH, string scoreText, float pillH, float fontPx)
+    private static View CreateMdbListRatingItem(string iconFile, float iconW, float iconH, string scoreText, float rowH, float fontPx)
     {
-        float padL = 9f;
-        float gap = 6f;
-        float padR = 10f;
-        float scoreW = MathF.Ceiling(EstimateBoldTextWidth(scoreText, fontPx)) + 4f;
-        float totalW = padL + iconW + gap + scoreW + padR;
+        float gap = 5f;
+        float scoreW = MathF.Ceiling(EstimateBoldTextWidth(scoreText, fontPx)) + 2f;
+        float totalW = iconW + gap + scoreW;
 
-        var pill = new View
+        var item = new View
         {
-            Size = new Size(totalW, pillH),
-            BackgroundColor = new Color(0.10f, 0.11f, 0.15f, 0.58f),
-            CornerRadius = NuvioThemeTokens.UniformRadius(pillH * 0.5f),
-            CornerRadiusPolicy = VisualTransformPolicyType.Absolute,
-            BorderlineWidth = 1.0f,
-            BorderlineColor = new Color(1f, 1f, 1f, 0.18f)
+            Size = new Size(totalW, rowH),
+            BackgroundColor = Color.Transparent
         };
 
         var iconPath = IconPath(iconFile);
         var icon = new ImageView
         {
-            Position = new Position(padL, (pillH - iconH) * 0.5f),
+            Position = new Position(0f, (rowH - iconH) * 0.5f),
             Size = new Size(iconW, iconH),
             ResourceUrl = iconPath,
             FittingMode = FittingModeType.ShrinkToFit,
             DesiredWidth = (int)MathF.Ceiling(iconW * 2f),
             DesiredHeight = (int)MathF.Ceiling(iconH * 2f)
         };
-        pill.Add(icon);
+        item.Add(icon);
 
         var valLbl = new TextLabel
         {
-            Position = new Position(padL + iconW + gap, 0f),
-            Size = new Size(scoreW, pillH),
+            Position = new Position(iconW + gap, 0f),
+            Size = new Size(scoreW, rowH),
             Text = scoreText,
             FontFamily = NuvioThemeTokens.PrimaryFontFamily,
             PixelSize = fontPx,
@@ -876,8 +870,8 @@ public static class NuvioUiComponents
             Ellipsis = false
         };
         ApplyFontWeight(valLbl, "bold");
-        pill.Add(valLbl);
+        item.Add(valLbl);
 
-        return pill;
+        return item;
     }
 }

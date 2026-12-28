@@ -1162,7 +1162,7 @@ public sealed class DetailView : View
             Layout = new LinearLayout
             {
                 LinearOrientation = LinearLayout.Orientation.Horizontal,
-                CellPadding = new Size2D(12, 0),
+                CellPadding = new Size2D(16, 0),
                 VerticalAlignment = VerticalAlignment.Center
             }
         };
@@ -1172,11 +1172,11 @@ public sealed class DetailView : View
         if (!string.IsNullOrWhiteSpace(meta.Runtime)) dateRuntimeParts.Add(meta.Runtime!);
         if (dateRuntimeParts.Count > 0)
         {
-            string dateRuntimeText = string.Join("  ·  ", dateRuntimeParts);
-            float dateRuntimeW = Math.Clamp(dateRuntimeText.Length * 11.2f + 10f, 80f, 280f);
+            string dateRuntimeText = string.Join(" · ", dateRuntimeParts);
             infoRow.Add(new TextLabel
             {
-                Size = new Size(dateRuntimeW, 30),
+                WidthSpecification = LayoutParamPolicies.WrapContent,
+                SizeHeight = 30f,
                 Text = dateRuntimeText,
                 FontFamily = NuvioThemeTokens.PrimaryFontFamily,
                 PixelSize = 20f,
@@ -1187,12 +1187,13 @@ public sealed class DetailView : View
 
         _mdbListRatingsStrip = new View
         {
-            Size = new Size(940, 32),
+            WidthSpecification = LayoutParamPolicies.WrapContent,
+            SizeHeight = 30f,
             BackgroundColor = Color.Transparent,
             Layout = new LinearLayout
             {
                 LinearOrientation = LinearLayout.Orientation.Horizontal,
-                CellPadding = new Size2D(8, 0),
+                CellPadding = new Size2D(14, 0),
                 VerticalAlignment = VerticalAlignment.Center
             }
         };

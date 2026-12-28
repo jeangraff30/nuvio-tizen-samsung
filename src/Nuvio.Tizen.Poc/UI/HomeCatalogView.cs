@@ -2432,7 +2432,7 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
                 Layout = new LinearLayout
                 {
                     LinearOrientation = LinearLayout.Orientation.Horizontal,
-                    CellPadding = new Size2D(7, 0),
+                    CellPadding = new Size2D(12, 0),
                     VerticalAlignment = VerticalAlignment.Center
                 }
             };
