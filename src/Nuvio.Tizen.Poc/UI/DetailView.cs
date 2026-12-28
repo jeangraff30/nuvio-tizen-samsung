@@ -1575,17 +1575,19 @@ public sealed class DetailView : View
             var episode = eps[idx];
             var card = epCards[idx];
 
-            // Top 16:9 Thumbnail with REAL GPU curved corners (hidratação sob demanda)
+            // Top 16:9 Thumbnail with REAL GPU curved corners + vidro progressivo do Continuar Assistindo
+            var thumbBacking = NuvioThemeTokens.FromHex("#121216");
             var thumbBox = new View
             {
                 Position = new Position(0, 0),
                 Size = new Size(418f, 234f),
-                BackgroundColor = NuvioThemeTokens.Surface
+                BackgroundColor = thumbBacking
             };
             NuvioUiComponents.ApplyRoundedCorners(thumbBox, NuvioUiComponents.CardCornerRadius);
             var thumbImg = new ImageView
             {
-                Size = new Size(418f, 234f),
+                Position = new Position(0, 0),
+                Size = new Size(418f, 232.5f),
                 FittingMode = FittingModeType.ScaleToFill
             };
             NuvioUiComponents.ApplyRoundedCorners(thumbImg, NuvioUiComponents.CardCornerRadius);
@@ -1593,6 +1595,28 @@ public sealed class DetailView : View
             epThumbImgByIdx[idx] = thumbImg;
             epThumbUrlByIdx[idx] = thumbUrl;
             thumbBox.Add(thumbImg);
+
+            var thumbBlurImg = new ImageView
+            {
+                Position = new Position(0, 0),
+                Size = new Size(418f, 234f),
+                FittingMode = FittingModeType.ScaleToFill,
+                Opacity = 0f
+            };
+            NuvioUiComponents.ApplyRoundedCorners(thumbBlurImg, NuvioUiComponents.CardCornerRadius);
+            thumbBox.Add(thumbBlurImg);
+            thumbImg.ResourceReady += (_, _) =>
+            {
+                try
+                {
+                    var srcUrl = thumbImg.ResourceUrl;
+                    if (!string.IsNullOrEmpty(srcUrl))
+                    {
+                        HomeCatalogView.ApplyContinueWatchingFrostBlur(thumbImg, thumbBlurImg, srcUrl);
+                    }
+                }
+                catch { }
+            };
 
             // Subtle unfocused dim veil (removed on focus so the focused episode pops bright white vs resting gray)
             var thumbDimVeil = new View
@@ -1604,10 +1628,12 @@ public sealed class DetailView : View
             thumbBox.Add(thumbDimVeil);
 
             var epScrim = PlayerVisualHelper.CreateVerticalGradient(
-                0f, 152f, 418f, 82f,
+                0f, 88f, 418f, 146f,
                 NuvioThemeTokens.BottomRadius(NuvioUiComponents.CardCornerRadius),
-                (0.0f, Color.Transparent),
-                (1.0f, NuvioThemeTokens.FromHex("#000000", 0.78f)));
+                (0.00f, Color.Transparent),
+                (0.42f, NuvioThemeTokens.FromHex("#16181E", 0.14f)),
+                (0.74f, NuvioThemeTokens.FromHex("#14161C", 0.36f)),
+                (1.00f, NuvioThemeTokens.FromHex("#12141A", 0.50f)));
             thumbBox.Add(epScrim);
 
             var progKey = WatchProgressEntry.BuildProgressKey(contentId, episode.Season, episode.Episode);
@@ -2084,13 +2110,14 @@ public sealed class DetailView : View
         section.Add(row);
 
         var cards = new List<View>();
+        var trailerBacking = NuvioThemeTokens.FromHex("#121216");
         foreach (var tr in meta.Trailers.Take(8))
         {
             var card = new NuvioFocusableCard(
                 width: 384f,
                 height: 216f,
-                normalBackground: NuvioThemeTokens.Surface,
-                focusedBackground: NuvioThemeTokens.Surface,
+                normalBackground: trailerBacking,
+                focusedBackground: trailerBacking,
                 focusRingColor: Color.Transparent,
                 cornerRadius: NuvioUiComponents.CardCornerRadius,
                 focusedScale: 1.08f,
@@ -2100,7 +2127,8 @@ public sealed class DetailView : View
 
             var img = new ImageView
             {
-                Size = new Size(384f, 216f),
+                Position = new Position(0, 0),
+                Size = new Size(384f, 214.5f),
                 FittingMode = FittingModeType.ScaleToFill
             };
             NuvioUiComponents.ApplyRoundedCorners(img, NuvioUiComponents.CardCornerRadius);
@@ -2110,11 +2138,35 @@ public sealed class DetailView : View
             }
             card.Add(img);
 
+            var trBlurImg = new ImageView
+            {
+                Position = new Position(0, 0),
+                Size = new Size(384f, 216f),
+                FittingMode = FittingModeType.ScaleToFill,
+                Opacity = 0f
+            };
+            NuvioUiComponents.ApplyRoundedCorners(trBlurImg, NuvioUiComponents.CardCornerRadius);
+            card.Add(trBlurImg);
+            img.ResourceReady += (_, _) =>
+            {
+                try
+                {
+                    var srcUrl = img.ResourceUrl;
+                    if (!string.IsNullOrEmpty(srcUrl))
+                    {
+                        HomeCatalogView.ApplyContinueWatchingFrostBlur(img, trBlurImg, srcUrl);
+                    }
+                }
+                catch { }
+            };
+
             var trScrim = PlayerVisualHelper.CreateVerticalGradient(
-                0f, 114f, 384f, 102f,
+                0f, 80f, 384f, 136f,
                 NuvioThemeTokens.BottomRadius(NuvioUiComponents.CardCornerRadius),
-                (0.0f, Color.Transparent),
-                (1.0f, NuvioThemeTokens.FromHex("#000000", 0.88f)));
+                (0.00f, Color.Transparent),
+                (0.42f, NuvioThemeTokens.FromHex("#16181E", 0.14f)),
+                (0.74f, NuvioThemeTokens.FromHex("#14161C", 0.36f)),
+                (1.00f, NuvioThemeTokens.FromHex("#12141A", 0.50f)));
             card.Add(trScrim);
 
             card.Add(new TextLabel
@@ -2125,6 +2177,7 @@ public sealed class DetailView : View
                 FontFamily = NuvioThemeTokens.PrimaryFontFamily,
                 PixelSize = 20f,
                 TextColor = Color.White,
+                TextShadow = new TextShadow(new Color(0f, 0f, 0f, 0.34f), new Vector2(0f, 1f), 5f),
                 Ellipsis = true
             });
             var langHint = tr.Language.Equals("pt", StringComparison.OrdinalIgnoreCase)
@@ -2137,7 +2190,8 @@ public sealed class DetailView : View
                 Text = $"▶  {tr.Type} · {langHint}",
                 FontFamily = NuvioThemeTokens.PrimaryFontFamily,
                 PixelSize = 16f,
-                TextColor = new Color(1f, 1f, 1f, 0.78f)
+                TextColor = new Color(1f, 1f, 1f, 0.84f),
+                TextShadow = new TextShadow(new Color(0f, 0f, 0f, 0.30f), new Vector2(0f, 1f), 4f)
             });
 
             var capturedTrailer = tr;
@@ -2197,47 +2251,7 @@ public sealed class DetailView : View
             }
             card.Add(img);
 
-            var relScrim = PlayerVisualHelper.CreateVerticalGradient(
-                0f, 240f, 252f, 134f,
-                NuvioThemeTokens.BottomRadius(NuvioUiComponents.CardCornerRadius),
-                (0.0f, Color.Transparent),
-                (1.0f, NuvioThemeTokens.FromHex("#000000", 0.92f)));
-            card.Add(relScrim);
-
-            card.Add(new TextLabel
-            {
-                Position = new Position(14, 304),
-                Size = new Size(224, 30),
-                Text = rec.Name,
-                FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-                PixelSize = 19f,
-                TextColor = Color.White,
-                HorizontalAlignment = HorizontalAlignment.Center,
-                Ellipsis = true
-            });
-
-            var typeStr = rec.Type.Equals("series", StringComparison.OrdinalIgnoreCase) ? "Programa de TV" : "Filme";
-            if (!string.IsNullOrWhiteSpace(rec.ReleaseInfo)) typeStr += $" · {rec.ReleaseInfo}";
-            var recTypeLbl = new TextLabel
-            {
-                Position = new Position(14, 338),
-                Size = new Size(224, 24),
-                Text = typeStr,
-                FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-                PixelSize = 15f,
-                TextColor = NuvioUiComponents.CardSecondaryUnfocusedColor,
-                HorizontalAlignment = HorizontalAlignment.Center,
-                Ellipsis = true
-            };
-            NuvioUiComponents.ApplyFontWeight(recTypeLbl, "semibold");
-            card.Add(recTypeLbl);
-
-            card.FocusGained += (_, _) =>
-            {
-                SetActiveSectionHeader(headerIdx);
-                recTypeLbl.TextColor = Color.White;
-            };
-            card.FocusLost += (_, _) => recTypeLbl.TextColor = NuvioUiComponents.CardSecondaryUnfocusedColor;
+            card.FocusGained += (_, _) => SetActiveSectionHeader(headerIdx);
             card.Activated += (_, _) => RecommendationActivated?.Invoke(rec);
             row.AddItem(card);
             cards.Add(card);
@@ -2260,7 +2274,7 @@ public sealed class DetailView : View
 
         if (members.Count == 0) return new List<View>();
 
-        const float sectionH = 368f;
+        const float sectionH = 416f;
         var section = new View
         {
             Size = new Size(NuvioThemeTokens.ViewportWidth, sectionH),
@@ -2269,7 +2283,7 @@ public sealed class DetailView : View
 
         int headerIdx = RegisterSectionHeader(section, "Elenco e equipe", unfocusedY: 14f, focusedY: 0f);
 
-        var row = new NuvioScrollRow(NuvioThemeTokens.ViewportWidth, 336f, itemWidth: 232f, gap: 30f, paddingLeft: 68f, paddingTop: 22f)
+        var row = new NuvioScrollRow(NuvioThemeTokens.ViewportWidth, 372f, itemWidth: 232f, gap: 36f, paddingLeft: 68f, paddingTop: 28f)
         {
             Position = new Position(0, 44)
         };
@@ -2278,24 +2292,27 @@ public sealed class DetailView : View
         // Strict Nuvio TV surface palette for cast fallbacks + REAL circular rounded photo ImageView!
         Color[] palette = { NuvioThemeTokens.Surface, NuvioThemeTokens.Secondary, NuvioThemeTokens.Border };
         var cards = new List<View>();
+        var unfocusedNameColor = new Color(0.96f, 0.97f, 0.99f, 0.94f);
+        var unfocusedRoleColor = new Color(0.70f, 0.73f, 0.78f, 0.78f);
+        var focusedRoleColor = new Color(0.78f, 0.81f, 0.86f, 0.90f);
 
         for (int i = 0; i < Math.Min(14, members.Count); i++)
         {
             var m = members[i];
             var holder = new NuvioFocusableCard(
                 width: 232f,
-                height: 298f,
+                height: 308f,
                 normalBackground: Color.Transparent,
                 focusedBackground: Color.Transparent,
                 focusRingColor: Color.Transparent,
                 cornerRadius: 24f,
-                focusedScale: 1.09f,
+                focusedScale: 1.15f,
                 borderless: true);
 
             // Exact Nuvio TV 216x216 Circular Portrait with real circular photo masking + depth shadow!
             var circle = new View
             {
-                Position = new Position(8, 6),
+                Position = new Position(8, 4),
                 Size = new Size(216f, 216f),
                 BackgroundColor = palette[i % palette.Length],
                 CornerRadius = NuvioThemeTokens.UniformRadius(108f),
@@ -2329,35 +2346,90 @@ public sealed class DetailView : View
             }
             holder.Add(circle);
 
-            holder.Add(new TextLabel
+            // Caixa de vidro fosco igual à descrição dos episódios (aparece ao focar; nome branco forte, personagem em cinza)
+            bool hasRole = !string.IsNullOrWhiteSpace(m.Character);
+            const float infoBoxH = 74f;
+            var castInfoBox = new View
             {
-                Position = new Position(0, 232),
-                Size = new Size(232, 30),
+                Position = new Position(0, 230),
+                Size = new Size(232f, infoBoxH),
+                BackgroundColor = Color.Transparent,
+                CornerRadius = NuvioThemeTokens.UniformRadius(16f),
+                CornerRadiusPolicy = VisualTransformPolicyType.Absolute,
+                BorderlineWidth = 0f
+            };
+            var castBlurBg = new View
+            {
+                Position = new Position(0, 0),
+                Size = new Size(232f, infoBoxH),
+                BackgroundColor = new Color(1f, 1f, 1f, 0.16f),
+                CornerRadius = NuvioThemeTokens.UniformRadius(16f),
+                CornerRadiusPolicy = VisualTransformPolicyType.Absolute,
+                BorderlineWidth = 0f
+            };
+            bool castBlurApplied = false;
+            castBlurBg.Hide();
+            castInfoBox.Add(castBlurBg);
+
+            var castNameLbl = new TextLabel
+            {
+                Position = new Position(12, hasRole ? 10f : 22f),
+                Size = new Size(208, 28),
                 Text = m.Name,
                 FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-                PixelSize = 21f,
-                TextColor = Color.White,
+                PixelSize = 20.5f,
+                TextColor = unfocusedNameColor,
+                TextShadow = new TextShadow(new Color(0f, 0f, 0f, 0.30f), new Vector2(0f, 1.5f), 5f),
                 HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
                 Ellipsis = true
-            });
+            };
+            NuvioUiComponents.ApplyFontWeight(castNameLbl, "extraBold");
+            castInfoBox.Add(castNameLbl);
 
-            if (!string.IsNullOrWhiteSpace(m.Character))
+            TextLabel? castRoleLbl = null;
+            if (hasRole)
             {
-                holder.Add(new TextLabel
+                castRoleLbl = new TextLabel
                 {
-                    Position = new Position(0, 264),
-                    Size = new Size(232, 24),
-                    Text = m.Character,
+                    Position = new Position(12, 41),
+                    Size = new Size(208, 24),
+                    Text = m.Character!,
                     FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-                    PixelSize = 17f,
-                    TextColor = new Color(1f, 1f, 1f, 0.68f),
+                    PixelSize = 16.5f,
+                    TextColor = unfocusedRoleColor,
+                    TextShadow = new TextShadow(new Color(0f, 0f, 0f, 0.26f), new Vector2(0f, 1f), 4f),
                     HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
                     Ellipsis = true
-                });
+                };
+                NuvioUiComponents.ApplyFontWeight(castRoleLbl, "semibold");
+                castInfoBox.Add(castRoleLbl);
             }
+            holder.Add(castInfoBox);
 
             var capturedMember = m;
-            holder.FocusGained += (_, _) => SetActiveSectionHeader(headerIdx);
+            holder.FocusGained += (_, _) =>
+            {
+                SetActiveSectionHeader(headerIdx);
+                castNameLbl.TextColor = Color.White;
+                if (castRoleLbl is not null) castRoleLbl.TextColor = focusedRoleColor;
+                if (!castBlurApplied)
+                {
+                    castBlurApplied = true;
+                    if (!UiAnimationHelper.TryApplyBackgroundBlur(castBlurBg, 28f))
+                    {
+                        castBlurBg.BackgroundColor = new Color(1f, 1f, 1f, 0.20f);
+                    }
+                }
+                castBlurBg.Show();
+            };
+            holder.FocusLost += (_, _) =>
+            {
+                castNameLbl.TextColor = unfocusedNameColor;
+                if (castRoleLbl is not null) castRoleLbl.TextColor = unfocusedRoleColor;
+                castBlurBg.Hide();
+            };
             holder.Activated += (_, _) => CastMemberActivated?.Invoke(capturedMember);
             row.AddItem(holder);
             cards.Add(holder);

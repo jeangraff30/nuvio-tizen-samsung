@@ -2169,7 +2169,7 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
     /// e transição progressiva smoothstep no canal alpha (0..54% nítido, 54%..84% transição suave, 84%..100% fosco).
     /// Sem AlphaMaskURL, o CornerRadius nativo da GPU recorta os cantos em 18px perfeitamente.
     /// </summary>
-    private static void ApplyContinueWatchingFrostBlur(ImageView sourceImg, ImageView targetBlurImg, string sourceResourceUrl)
+    internal static void ApplyContinueWatchingFrostBlur(ImageView sourceImg, ImageView targetBlurImg, string sourceResourceUrl)
     {
         var localPath = sourceResourceUrl;
         if (localPath.StartsWith("file://", StringComparison.OrdinalIgnoreCase))
