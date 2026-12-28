@@ -335,15 +335,15 @@ public sealed partial class PocMainShell : IDisposable
         _dashboardContainer.Add(_homeView);
         _dashboardContainer.Add(_workspace);
 
-        // 3. Floating Nuvio TV Top-Left Pill: compact frosted glass matching sidebar (146x54 pill, 5px concentric inset, 44px circle, tight-hugging chevron)
+        // 3. Floating Nuvio TV Top-Left Pill: compact frosted glass matching sidebar (146x54 pill, 5px concentric inset, 44px circle, thin rim, -25% SVGs)
         _nuvioTopPillContainer = new View
         {
             Position = new Position(46, 30),
             Size = new Size(320, 56),
             BackgroundColor = Color.Transparent
         };
-        _nuvioTopPillContainer.Add(NuvioUiComponents.CreateMonochromeIcon("ic_nuvio_chevron_left.svg", 0f, 11f, 34f, new Color(1f, 1f, 1f, 0.90f)));
-        var topPillGlassRim = new Color(1f, 1f, 1f, 0.20f);
+        _nuvioTopPillContainer.Add(NuvioUiComponents.CreateMonochromeIcon("ic_nuvio_chevron_left.svg", 0f, 15f, 26f, new Color(1f, 1f, 1f, 0.90f)));
+        var topPillGlassRim = new Color(1f, 1f, 1f, 0.18f);
         _nuvioTopPill = new NuvioFocusableCard(
             width: 146f,
             height: 54f,
@@ -355,8 +355,8 @@ public sealed partial class PocMainShell : IDisposable
             borderless: true,
             enableDepthShadow: true)
         {
-            Position = new Position(25, 1),
-            BorderlineWidth = 1.0f,
+            Position = new Position(20, 1),
+            BorderlineWidth = 0.7f,
             BorderlineColor = topPillGlassRim
         };
         if (!UiAnimationHelper.TryApplyBackgroundBlur(_nuvioTopPill, NuvioUiComponents.GlassBlurRadius))
@@ -371,7 +371,7 @@ public sealed partial class PocMainShell : IDisposable
             CornerRadius = NuvioThemeTokens.UniformRadius(22f),
             CornerRadiusPolicy = VisualTransformPolicyType.Absolute
         };
-        _nuvioTopPillIcon = NuvioUiComponents.CreateMonochromeIcon("ic_nav_home.svg", 4f, 4f, 36f, Color.White);
+        _nuvioTopPillIcon = NuvioUiComponents.CreateMonochromeIcon("ic_nav_home.svg", 8.5f, 8.5f, 27f, Color.White);
         _nuvioTopPillIconBg.Add(_nuvioTopPillIcon);
         _nuvioTopPill.Add(_nuvioTopPillIconBg);
         _nuvioTopPillLabel = new TextLabel
@@ -397,7 +397,7 @@ public sealed partial class PocMainShell : IDisposable
         };
         _nuvioTopPill.FocusLost += (_, _) =>
         {
-            _nuvioTopPill.BorderlineWidth = 1.0f;
+            _nuvioTopPill.BorderlineWidth = 0.7f;
             _nuvioTopPill.BorderlineColor = topPillGlassRim;
             _nuvioTopPillIconBg.BackgroundColor = new Color(1f, 1f, 1f, 0.22f);
             _nuvioTopPillIcon.Color = Color.White;

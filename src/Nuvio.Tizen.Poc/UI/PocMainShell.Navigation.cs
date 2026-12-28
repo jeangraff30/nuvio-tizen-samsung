@@ -704,7 +704,7 @@ public sealed partial class PocMainShell
         float pillW = 58f + textW + 20f;
         _nuvioTopPillLabel.SizeWidth = textW;
         _nuvioTopPill.SizeWidth = pillW;
-        _nuvioTopPillContainer.SizeWidth = Math.Max(240f, 25f + pillW + 12f);
+        _nuvioTopPillContainer.SizeWidth = Math.Max(240f, 20f + pillW + 12f);
     }
 
     private void SyncTopNavDownExit()

@@ -57,7 +57,8 @@ public sealed class NuvioSidebarOverlay : View
             DrawerX, DrawerY, DrawerW, DrawerH,
             cornerRadius: 49f,
             pivotPoint: Position.PivotPointTopLeft,
-            borderWidth: 0f);
+            borderWidth: 0.7f);
+        _drawer.BorderlineColor = new Color(1f, 1f, 1f, 0.18f);
         Add(_drawer);
 
         // 1. Top Profile Avatar + Name + Live Clock (concentric 14px inset matching 49px outer corner!)

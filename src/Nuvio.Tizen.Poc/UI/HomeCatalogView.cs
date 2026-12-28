@@ -44,16 +44,38 @@ public sealed class HomeCatalogView : View
         public View? AgeBadge;
         public string? CurrentAccentUrl;
         public bool IsFocused;
-        public Color UnfocusedMetaColor = new(0.92f, 0.92f, 0.94f, 0.86f);
-        public Color FocusedMetaColor = new(1f, 1f, 1f, 0.98f);
-        public Color UnfocusedDescColor = new(0.90f, 0.90f, 0.93f, 0.76f);
-        public Color FocusedDescColor = new(0.96f, 0.96f, 0.98f, 0.90f);
+        public Color UnfocusedMetaColor = new(0.96f, 0.97f, 0.99f, 0.95f);
+        public Color FocusedMetaColor = new(1f, 1f, 1f, 1.0f);
+        public Color UnfocusedDescColor = new(0.92f, 0.94f, 0.97f, 0.82f);
+        public Color FocusedDescColor = new(0.97f, 0.98f, 1.0f, 0.94f);
 
         public EditorialCardState(NuvioFocusableCard card, View frostedOverlay, View metaRow)
         {
             Card = card;
             FrostedOverlay = frostedOverlay;
             MetaRow = metaRow;
+        }
+    }
+
+    private sealed class ThematicCardState
+    {
+        public View BottomScrim { get; }
+        public TextLabel? PrimaryText { get; }
+        public ImageView? SecondaryIcon { get; }
+        public bool IsContinueWatching { get; }
+        public int DesiredWidth { get; }
+        public string? CurrentAccentUrl;
+        public bool IsFocused;
+        public Color UnfocusedTextColor = new(0.92f, 0.94f, 0.97f, 0.84f);
+        public Color FocusedTextColor = new(0.98f, 0.99f, 1.0f, 0.98f);
+
+        public ThematicCardState(View bottomScrim, TextLabel? primaryText, ImageView? secondaryIcon, bool isContinueWatching, int desiredWidth)
+        {
+            BottomScrim = bottomScrim;
+            PrimaryText = primaryText;
+            SecondaryIcon = secondaryIcon;
+            IsContinueWatching = isContinueWatching;
+            DesiredWidth = desiredWidth;
         }
     }
 
@@ -142,6 +164,7 @@ public sealed class HomeCatalogView : View
     private readonly List<RowBinding> _rowBindings = new();
     private readonly Dictionary<string, List<CardVisualRef>> _cardRefsById = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<ImageView, CardVisualRef> _editorialCardRefByPosterImg = new();
+    private readonly Dictionary<ImageView, ThematicCardState> _thematicCardByPosterImg = new();
     private readonly HashSet<string> _enrichedRowKeys = new(StringComparer.OrdinalIgnoreCase);
     private readonly global::Tizen.NUI.Timer _autoRotateTimer;
 
@@ -264,10 +287,9 @@ public sealed class HomeCatalogView : View
         _heroBottomScrim = PlayerVisualHelper.CreateVerticalGradient(
             0f, HeroBottomScrimY, NuvioThemeTokens.ViewportWidth, HeroBottomScrimH,
             (0.0f, Color.Transparent),
-            (0.35f, NuvioThemeTokens.FromHex("#2B303D", 0.22f)),
-            (0.68f, NuvioThemeTokens.FromHex("#2B303D", 0.72f)),
-            (0.90f, NuvioThemeTokens.FromHex("#2B303D", 0.96f)),
-            (1.0f, NuvioThemeTokens.SlateBackground));
+            (0.45f, NuvioThemeTokens.FromHex("#000000", 0.14f)),
+            (0.78f, NuvioThemeTokens.FromHex("#000000", 0.34f)),
+            (1.0f, NuvioThemeTokens.FromHex("#000000", 0.52f)));
         Add(_heroBottomScrim);
 
         // 2. Hero Foreground Content (Photo 1)
@@ -803,6 +825,11 @@ public sealed class HomeCatalogView : View
                     continue;
                 }
 
+                if (rowIsHydrated && !string.IsNullOrWhiteSpace(artUrl) && _thematicCardByPosterImg.TryGetValue(r.PosterImg, out var thematicState))
+                {
+                    ApplyThematicCardTheme(thematicState, artUrl, isBackdrop: false);
+                }
+
                 // Prevent double logo: ONLY show Clearlogo / Title overlay when we have a clean textless poster!
                 if (updated.HasCleanTextlessPoster)
                 {
@@ -1050,6 +1077,7 @@ public sealed class HomeCatalogView : View
         _activeHeaderRowIdx = -1;
         _cardRefsById.Clear();
         _editorialCardRefByPosterImg.Clear();
+        _thematicCardByPosterImg.Clear();
         _enrichedRowKeys.Clear();
         _heroSpotlights.Clear();
         _lastHydratedRow = -1;
@@ -1255,13 +1283,13 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
         var imgUrl = !string.IsNullOrWhiteSpace(entry.Backdrop) ? entry.Backdrop : entry.Poster;
         targets.Add((img, imgUrl, true, 364, 248));
 
-        // Apply bottom CornerRadius directly inside GradientVisual so Tizen 9 renders smoothly!
+        // Degradê inferior temático (cor dominante da arte, estilo Apple TV)
         var cwScrim = PlayerVisualHelper.CreateVerticalGradient(
             0f, 108f, 364f, 140f,
             NuvioThemeTokens.BottomRadius(NuvioUiComponents.CardCornerRadius),
             (0.0f, Color.Transparent),
-            (0.55f, NuvioThemeTokens.FromHex("#000000", 0.78f)),
-            (1.0f, Color.Black));
+            (0.55f, NuvioThemeTokens.FromHex("#16181E", 0.56f)),
+            (1.0f, NuvioThemeTokens.FromHex("#12141A", 0.88f)));
         card.Add(cwScrim);
 
         var cwLogoImg = new ImageView
@@ -1297,8 +1325,9 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
             card.Add(fallbackLbl);
         }
 
-        // Exact Nuvio TV bottom-left: play triangle SVG + Bold footer (gray unfocused -> pure white focused)
-        var playIcon = NuvioUiComponents.CreateMonochromeIcon("ic_nuvio_play.svg", 18f, 203.5f, 23f, NuvioUiComponents.CardSecondaryUnfocusedColor);
+        // Exact Nuvio TV bottom-left: play triangle SVG + Bold frosted footer
+        var initialCwFrosted = new Color(0.92f, 0.94f, 0.97f, 0.84f);
+        var playIcon = NuvioUiComponents.CreateMonochromeIcon("ic_nuvio_play.svg", 18f, 203.5f, 23f, initialCwFrosted);
         card.Add(playIcon);
         var infoLbl = new TextLabel
         {
@@ -1306,20 +1335,24 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
             Size = new Size(298, 34),
             Text = BuildContinueWatchingFooter(entry),
             FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-            PixelSize = 21f,
-            TextColor = NuvioUiComponents.CardSecondaryUnfocusedColor,
+            PixelSize = 21.5f,
+            TextColor = initialCwFrosted,
+            TextShadow = new TextShadow(new Color(0f, 0f, 0f, 0.34f), new Vector2(0f, 1f), 5f),
             VerticalAlignment = VerticalAlignment.Center,
             Ellipsis = true
         };
-        NuvioUiComponents.ApplyFontWeight(infoLbl, "bold");
+        NuvioUiComponents.ApplyFontWeight(infoLbl, "extraBold");
         card.Add(infoLbl);
+        var cwState = new ThematicCardState(cwScrim, infoLbl, playIcon, isContinueWatching: true, desiredWidth: 364);
+        _thematicCardByPosterImg[img] = cwState;
 
         if (isFirst) card.KeyEvent += OnLeftEdgeOpenSidebar;
 
         card.FocusGained += (_, _) =>
         {
-            playIcon.Color = Color.White;
-            infoLbl.TextColor = Color.White;
+            cwState.IsFocused = true;
+            playIcon.Color = cwState.FocusedTextColor;
+            infoLbl.TextColor = cwState.FocusedTextColor;
             RememberCardFocus(card, rowIdx, colIdx);
             OnRowEntered(rowIdx, colIdx);
             ScheduleDetailBackdropPrefetch(entry.Backdrop ?? entry.Poster, entry.Logo);
@@ -1327,8 +1360,9 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
         };
         card.FocusLost += (_, _) =>
         {
-            playIcon.Color = NuvioUiComponents.CardSecondaryUnfocusedColor;
-            infoLbl.TextColor = NuvioUiComponents.CardSecondaryUnfocusedColor;
+            cwState.IsFocused = false;
+            playIcon.Color = cwState.UnfocusedTextColor;
+            infoLbl.TextColor = cwState.UnfocusedTextColor;
         };
         card.Activated += (_, _) => ContinueWatchingActivated?.Invoke(entry);
         card.LongPressed += (_, _) => ContinueWatchingLongPressed?.Invoke(entry);
@@ -1538,9 +1572,8 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
                 0f, bottomScrimY, cardW, bottomScrimH,
                 NuvioThemeTokens.BottomRadius(NuvioUiComponents.CardCornerRadius),
                 (0.0f, Color.Transparent),
-                (0.42f, NuvioThemeTokens.FromHex("#000000", 0.78f)),
-                (0.92f, Color.Black),
-                (1.0f, Color.Black));
+                (0.52f, NuvioThemeTokens.FromHex("#1A1D24", 0.28f)),
+                (1.0f, NuvioThemeTokens.FromHex("#14171E", 0.62f)));
         card.Add(bottomScrim);
 
         EditorialCardState? editorialState = null;
@@ -1642,6 +1675,7 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
             ? editorialState.UnfocusedMetaColor
             : NuvioUiComponents.CardSecondaryUnfocusedColor;
         TextLabel catLbl;
+        ThematicCardState? posterThematicState = null;
         if (editorialState is not null)
         {
             catLbl = new TextLabel
@@ -1650,14 +1684,14 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
                 HeightSpecification = LayoutParamPolicies.WrapContent,
                 Text = BuildEditorialMetaLine(item),
                 FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-                PixelSize = 21.5f,
+                PixelSize = 22f,
                 TextColor = unfocusedCatColor,
                 VerticalAlignment = VerticalAlignment.Center,
-                TextShadow = new TextShadow(new Color(0f, 0f, 0f, 0.35f), new Vector2(0f, 1f), 4f),
+                TextShadow = new TextShadow(new Color(0f, 0f, 0f, 0.34f), new Vector2(0f, 1.5f), 5f),
                 MultiLine = false,
                 Ellipsis = false
             };
-            NuvioUiComponents.ApplyFontWeight(catLbl, "bold");
+            NuvioUiComponents.ApplyFontWeight(catLbl, "extraBold");
             editorialState.MetaRow.Add(catLbl);
             card.Add(editorialState.MetaRow);
         }
@@ -1665,18 +1699,20 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
         {
             catLbl = new TextLabel
             {
-                Position = new Position(16, 352),
-                Size = new Size(cardW - 32f, 26),
+                Position = new Position(14, 348),
+                Size = new Size(cardW - 28f, 32),
                 Text = BuildCardCategory(item),
                 FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-                PixelSize = 18f,
-                TextColor = unfocusedCatColor,
+                PixelSize = 22f,
+                TextColor = new Color(0.92f, 0.94f, 0.97f, 0.84f),
+                TextShadow = new TextShadow(new Color(0f, 0f, 0f, 0.34f), new Vector2(0f, 1.5f), 5f),
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center,
                 Ellipsis = true
             };
-            NuvioUiComponents.ApplyFontWeight(catLbl, "semibold");
+            NuvioUiComponents.ApplyFontWeight(catLbl, "extraBold");
             card.Add(catLbl);
+            posterThematicState = new ThematicCardState(bottomScrim, catLbl, null, isContinueWatching: false, desiredWidth: imgW);
         }
 
         TextLabel? descLbl = null;
@@ -1684,20 +1720,20 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
         {
             descLbl = new TextLabel
             {
-                Position = new Position(28, 540),
-                Size = new Size(cardW - 56f, 78),
+                Position = new Position(28, 538),
+                Size = new Size(cardW - 56f, 82),
                 Text = FormatCardDescription(item.Description),
                 FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-                PixelSize = 20.5f,
+                PixelSize = 21f,
                 TextColor = editorialState!.UnfocusedDescColor,
                 HorizontalAlignment = HorizontalAlignment.Begin,
                 VerticalAlignment = VerticalAlignment.Top,
                 MultiLine = true,
                 LineWrapMode = LineWrapMode.Word,
-                TextShadow = new TextShadow(new Color(0f, 0f, 0f, 0.32f), new Vector2(0f, 1f), 4f),
+                TextShadow = new TextShadow(new Color(0f, 0f, 0f, 0.30f), new Vector2(0f, 1.5f), 6f),
                 Ellipsis = true
             };
-            NuvioUiComponents.ApplyFontWeight(descLbl, "semibold");
+            NuvioUiComponents.ApplyFontWeight(descLbl, "extraBold");
             card.Add(descLbl);
         }
 
@@ -1718,10 +1754,19 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
                 if (descRef is not null) descRef.TextColor = ed.UnfocusedDescColor;
             };
         }
-        else
+        else if (posterThematicState is not null)
         {
-            card.FocusGained += (_, _) => catLbl.TextColor = Color.White;
-            card.FocusLost += (_, _) => catLbl.TextColor = unfocusedCatColor;
+            var th = posterThematicState;
+            card.FocusGained += (_, _) =>
+            {
+                th.IsFocused = true;
+                catLbl.TextColor = th.FocusedTextColor;
+            };
+            card.FocusLost += (_, _) =>
+            {
+                th.IsFocused = false;
+                catLbl.TextColor = th.UnfocusedTextColor;
+            };
         }
 
         var cardRef = new CardVisualRef(img, logoImg, titleLbl, catLbl, descLbl, bottomScrim, isLandscape, imgW, imgH, logoW, logoH, editorialState);
@@ -1732,6 +1777,14 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
             if (hydrateNow && !string.IsNullOrWhiteSpace(artUrl))
             {
                 ApplyEditorialAccentTheme(cardRef, artUrl, useBackdrop);
+            }
+        }
+        else if (posterThematicState is not null)
+        {
+            _thematicCardByPosterImg[img] = posterThematicState;
+            if (hydrateNow && !string.IsNullOrWhiteSpace(artUrl))
+            {
+                ApplyThematicCardTheme(posterThematicState, artUrl, isBackdrop: false);
             }
         }
 
@@ -1842,14 +1895,8 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
 
             try
             {
-                // Degradê inferior tingido na cor dominante da arte (estilo Apple TV)
-                float midR = Math.Clamp(ambient.R * 0.56f, 0.07f, 0.34f);
-                float midG = Math.Clamp(ambient.G * 0.56f, 0.07f, 0.34f);
-                float midB = Math.Clamp(ambient.B * 0.56f, 0.07f, 0.34f);
-
-                float deepR = Math.Clamp(ambient.R * 0.38f, 0.05f, 0.24f);
-                float deepG = Math.Clamp(ambient.G * 0.38f, 0.05f, 0.24f);
-                float deepB = Math.Clamp(ambient.B * 0.38f, 0.05f, 0.24f);
+                // Degradê inferior com tom temático mais forte e saturado da arte (estilo Apple TV)
+                var (midR, midG, midB, deepR, deepG, deepB) = ComputeThematicTones(ambient, strongerEditorial: true);
 
                 PlayerVisualHelper.ApplyLinearGradient(
                     r.BottomScrim,
@@ -1857,15 +1904,19 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
                     new Vector2(0f, 0.5f),
                     NuvioThemeTokens.BottomRadius(NuvioUiComponents.CardCornerRadius),
                     (0.00f, Color.Transparent),
-                    (0.24f, new Color(midR, midG, midB, 0.36f)),
-                    (0.52f, new Color(midR, midG, midB, 0.84f)),
-                    (0.78f, new Color(deepR, deepG, deepB, 0.96f)),
+                    (0.22f, new Color(midR, midG, midB, 0.46f)),
+                    (0.50f, new Color(midR, midG, midB, 0.88f)),
+                    (0.76f, new Color(deepR, deepG, deepB, 0.97f)),
                     (1.00f, new Color(deepR, deepG, deepB, 0.99f)));
 
-                // Vibrância de vidro fosco: mistura sutil da cor dominante no brilho translúcido das letras e no véu inferior
-                float frostR = Math.Clamp(0.84f + ambient.R * 0.24f, 0.84f, 1.0f);
-                float frostG = Math.Clamp(0.84f + ambient.G * 0.24f, 0.84f, 1.0f);
-                float frostB = Math.Clamp(0.84f + ambient.B * 0.24f, 0.84f, 1.0f);
+                // Mesmo estilo de texto do destaque: características em branco nítido negrito + descrição com vibrância de vidro fosco
+                float metaR = Math.Clamp(0.93f + ambient.R * 0.10f, 0.93f, 1.0f);
+                float metaG = Math.Clamp(0.93f + ambient.G * 0.10f, 0.93f, 1.0f);
+                float metaB = Math.Clamp(0.93f + ambient.B * 0.10f, 0.93f, 1.0f);
+
+                float frostR = Math.Clamp(0.86f + ambient.R * 0.22f, 0.86f, 1.0f);
+                float frostG = Math.Clamp(0.86f + ambient.G * 0.22f, 0.86f, 1.0f);
+                float frostB = Math.Clamp(0.86f + ambient.B * 0.22f, 0.86f, 1.0f);
 
                 PlayerVisualHelper.ApplyLinearGradient(
                     ed.FrostedOverlay,
@@ -1873,27 +1924,119 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
                     new Vector2(0f, 0.5f),
                     NuvioThemeTokens.BottomRadius(NuvioUiComponents.CardCornerRadius),
                     (0.00f, Color.Transparent),
-                    (0.45f, new Color(frostR, frostG, frostB, 0.05f)),
-                    (1.00f, new Color(frostR, frostG, frostB, 0.085f)));
+                    (0.45f, new Color(frostR, frostG, frostB, 0.055f)),
+                    (1.00f, new Color(frostR, frostG, frostB, 0.09f)));
 
-                ed.UnfocusedMetaColor = new Color(frostR, frostG, frostB, 0.86f);
-                ed.FocusedMetaColor = new Color(Math.Min(1f, frostR + 0.08f), Math.Min(1f, frostG + 0.08f), Math.Min(1f, frostB + 0.08f), 0.98f);
-                ed.UnfocusedDescColor = new Color(frostR, frostG, frostB, 0.76f);
-                ed.FocusedDescColor = new Color(Math.Min(1f, frostR + 0.06f), Math.Min(1f, frostG + 0.06f), Math.Min(1f, frostB + 0.06f), 0.90f);
+                ed.UnfocusedMetaColor = new Color(metaR, metaG, metaB, 0.95f);
+                ed.FocusedMetaColor = new Color(1f, 1f, 1f, 1.0f);
+                ed.UnfocusedDescColor = new Color(frostR, frostG, frostB, 0.82f);
+                ed.FocusedDescColor = new Color(Math.Min(1f, frostR + 0.06f), Math.Min(1f, frostG + 0.06f), Math.Min(1f, frostB + 0.06f), 0.94f);
 
-                var softShadow = new TextShadow(new Color(deepR * 0.4f, deepG * 0.4f, deepB * 0.4f, 0.42f), new Vector2(0f, 1f), 4f);
+                float shadowR = Math.Clamp(ambient.R * 0.14f, 0f, 0.08f);
+                float shadowG = Math.Clamp(ambient.G * 0.14f, 0f, 0.08f);
+                float shadowB = Math.Clamp(ambient.B * 0.14f, 0f, 0.08f);
+                var metaShadow = new TextShadow(new Color(shadowR, shadowG, shadowB, 0.34f), new Vector2(0f, 1.5f), 5f);
+                var descShadow = new TextShadow(new Color(shadowR, shadowG, shadowB, 0.30f), new Vector2(0f, 1.5f), 6f);
                 r.CategoryLbl.TextColor = ed.IsFocused ? ed.FocusedMetaColor : ed.UnfocusedMetaColor;
-                r.CategoryLbl.TextShadow = softShadow;
+                r.CategoryLbl.TextShadow = metaShadow;
                 if (r.DescriptionLbl is not null)
                 {
                     r.DescriptionLbl.TextColor = ed.IsFocused ? ed.FocusedDescColor : ed.UnfocusedDescColor;
-                    r.DescriptionLbl.TextShadow = softShadow;
+                    r.DescriptionLbl.TextShadow = descShadow;
                 }
             }
             catch
             {
                 // Card pode ter sido descartado durante troca de filtro/perfil
             }
+        });
+    }
+
+    private static (float midR, float midG, float midB, float deepR, float deepG, float deepB) ComputeThematicTones(Color ambient, bool strongerEditorial)
+    {
+        // Realça a saturação/croma da cor dominante para evitar tons cinzentos apagados
+        float avg = (ambient.R + ambient.G + ambient.B) / 3f;
+        float satBoost = strongerEditorial ? 1.50f : 1.38f;
+        float vr = Math.Clamp(avg + (ambient.R - avg) * satBoost, 0f, 1f);
+        float vg = Math.Clamp(avg + (ambient.G - avg) * satBoost, 0f, 1f);
+        float vb = Math.Clamp(avg + (ambient.B - avg) * satBoost, 0f, 1f);
+
+        if (strongerEditorial)
+        {
+            return (
+                Math.Clamp(vr * 0.72f, 0.06f, 0.56f),
+                Math.Clamp(vg * 0.72f, 0.06f, 0.56f),
+                Math.Clamp(vb * 0.72f, 0.06f, 0.56f),
+                Math.Clamp(vr * 0.50f, 0.04f, 0.40f),
+                Math.Clamp(vg * 0.50f, 0.04f, 0.40f),
+                Math.Clamp(vb * 0.50f, 0.04f, 0.40f));
+        }
+
+        return (
+            Math.Clamp(vr * 0.68f, 0.05f, 0.66f),
+            Math.Clamp(vg * 0.68f, 0.05f, 0.66f),
+            Math.Clamp(vb * 0.68f, 0.05f, 0.66f),
+            Math.Clamp(vr * 0.48f, 0.04f, 0.54f),
+            Math.Clamp(vg * 0.48f, 0.04f, 0.54f),
+            Math.Clamp(vb * 0.48f, 0.04f, 0.54f));
+    }
+
+    private void ApplyThematicCardTheme(ThematicCardState state, string artUrl, bool isBackdrop)
+    {
+        if (string.IsNullOrWhiteSpace(artUrl)) return;
+        if (string.Equals(state.CurrentAccentUrl, artUrl, StringComparison.Ordinal)) return;
+        state.CurrentAccentUrl = artUrl;
+
+        _imageCache.ResolveAmbientColor(artUrl, isBackdrop, state.DesiredWidth, ambient =>
+        {
+            if (!string.Equals(state.CurrentAccentUrl, artUrl, StringComparison.Ordinal)) return;
+            try
+            {
+                var (midR, midG, midB, deepR, deepG, deepB) = ComputeThematicTones(ambient, strongerEditorial: false);
+                if (state.IsContinueWatching)
+                {
+                    PlayerVisualHelper.ApplyLinearGradient(
+                        state.BottomScrim,
+                        new Vector2(0f, -0.5f),
+                        new Vector2(0f, 0.5f),
+                        NuvioThemeTokens.BottomRadius(NuvioUiComponents.CardCornerRadius),
+                        (0.00f, Color.Transparent),
+                        (0.45f, new Color(midR, midG, midB, 0.54f)),
+                        (0.82f, new Color(deepR, deepG, deepB, 0.86f)),
+                        (1.00f, new Color(deepR, deepG, deepB, 0.94f)));
+                }
+                else
+                {
+                    // Cards de pôster: remove degradê preto duro e aplica tom temático suave da capa
+                    PlayerVisualHelper.ApplyLinearGradient(
+                        state.BottomScrim,
+                        new Vector2(0f, -0.5f),
+                        new Vector2(0f, 0.5f),
+                        NuvioThemeTokens.BottomRadius(NuvioUiComponents.CardCornerRadius),
+                        (0.00f, Color.Transparent),
+                        (0.50f, new Color(midR, midG, midB, 0.30f)),
+                        (0.84f, new Color(deepR, deepG, deepB, 0.64f)),
+                        (1.00f, new Color(deepR, deepG, deepB, 0.78f)));
+                }
+
+                float frostR = Math.Clamp(0.86f + ambient.R * 0.22f, 0.86f, 1.0f);
+                float frostG = Math.Clamp(0.86f + ambient.G * 0.22f, 0.86f, 1.0f);
+                float frostB = Math.Clamp(0.86f + ambient.B * 0.22f, 0.86f, 1.0f);
+                state.UnfocusedTextColor = new Color(frostR, frostG, frostB, 0.84f);
+                state.FocusedTextColor = new Color(Math.Min(1f, frostR + 0.08f), Math.Min(1f, frostG + 0.08f), Math.Min(1f, frostB + 0.08f), 0.98f);
+
+                var currentColor = state.IsFocused ? state.FocusedTextColor : state.UnfocusedTextColor;
+                if (state.PrimaryText is not null)
+                {
+                    state.PrimaryText.TextColor = currentColor;
+                    state.PrimaryText.TextShadow = new TextShadow(new Color(deepR * 0.35f, deepG * 0.35f, deepB * 0.35f, 0.38f), new Vector2(0f, 1.5f), 5f);
+                }
+                if (state.SecondaryIcon is not null)
+                {
+                    state.SecondaryIcon.Color = currentColor;
+                }
+            }
+            catch { }
         });
     }
 
@@ -2533,9 +2676,16 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
             if (!string.IsNullOrWhiteSpace(url))
             {
                 _imageCache.LoadInto(img, url, isBackdrop: isBg, desiredWidth: w, desiredHeight: h, fadeInOnLoad: true);
-                if (offset == 0 && _editorialCardRefByPosterImg.TryGetValue(img, out var editorialRef))
+                if (offset == 0)
                 {
-                    ApplyEditorialAccentTheme(editorialRef, url, isBg);
+                    if (_editorialCardRefByPosterImg.TryGetValue(img, out var editorialRef))
+                    {
+                        ApplyEditorialAccentTheme(editorialRef, url, isBg);
+                    }
+                    else if (_thematicCardByPosterImg.TryGetValue(img, out var thematicState))
+                    {
+                        ApplyThematicCardTheme(thematicState, url, isBg);
+                    }
                 }
             }
         }
