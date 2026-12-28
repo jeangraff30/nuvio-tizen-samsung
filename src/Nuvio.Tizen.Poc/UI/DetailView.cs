@@ -1910,8 +1910,14 @@ public sealed class DetailView : View
         void HydrateEpisodeThumbsAround(int centerIdx)
         {
             if (eps.Count == 0 || buildGen != _episodesBuildGen) return;
-            int start = Math.Max(0, centerIdx - 2);
+            var (visFirst, visLast) = epRow.GetVisibleCardRange(minVisiblePx: 1f);
+            int start = Math.Max(0, centerIdx - 4);
             int end = Math.Min(eps.Count - 1, centerIdx + 7);
+            if (visFirst >= 0 && visLast >= visFirst)
+            {
+                start = Math.Max(0, Math.Min(start, visFirst - 1));
+                end = Math.Min(eps.Count - 1, Math.Max(end, visLast + 2));
+            }
             for (int idx = start; idx <= end; idx++)
             {
                 MaterializeEpisodeCard(idx);
@@ -1921,10 +1927,22 @@ public sealed class DetailView : View
                 // Re-tenta automaticamente se o ImageView ficou sem textura ou invisível (Opacity < 0.05)
                 if (epThumbLoaded[idx] && !string.IsNullOrEmpty(imgView.ResourceUrl) && imgView.Opacity >= 0.05f) continue;
                 epThumbLoaded[idx] = true;
-                _imageCache.LoadInto(imgView, url, isBackdrop: true, desiredWidth: 418, desiredHeight: 234, fadeInOnLoad: true);
+                var fallbackBg = (!string.IsNullOrWhiteSpace(meta.Background) && !string.Equals(url, meta.Background, StringComparison.OrdinalIgnoreCase))
+                    ? meta.Background
+                    : null;
+                _imageCache.LoadInto(imgView, url, isBackdrop: true, desiredWidth: 418, desiredHeight: 234, fadeInOnLoad: true, lowResFallbackUrl: fallbackBg);
             }
 
-            // Gently pre-warm the next 6 episode thumbs to disk cache on the background preload lane
+            // Pré-aquece em background os vizinhos imediatos (esquerda e direita) no cache de disco
+            int preLeftStart = Math.Max(0, start - 3);
+            for (int idx = preLeftStart; idx < start; idx++)
+            {
+                var preUrl = !string.IsNullOrWhiteSpace(eps[idx].Thumbnail) ? eps[idx].Thumbnail : meta.Background;
+                if (!string.IsNullOrWhiteSpace(preUrl))
+                {
+                    _imageCache.Preload(preUrl!, isBackdrop: true, maxWidthHint: 418);
+                }
+            }
             int preStart = end + 1;
             int preEnd = Math.Min(eps.Count - 1, end + 6);
             for (int idx = preStart; idx <= preEnd; idx++)
@@ -2044,12 +2062,13 @@ public sealed class DetailView : View
             SetActiveSeasonHighlight(eps[featuredIdx].Season, scrollSeasonBar: true);
         }
 
-        HydrateEpisodeThumbsAround(0);
+        // Posiciona primeiro no episódio atual/temporada em andamento e hidrata a janela visível real
+        // (evita enfileirar downloads da Temporada 1 na frente quando a série já abre na Temporada 3+)
         if (featuredIdx > 0)
         {
-            HydrateEpisodeThumbsAround(featuredIdx);
             epRow.ScrollToIndex(featuredIdx, animate: false);
         }
+        HydrateEpisodeThumbsAround(featuredIdx);
 
         // Materializa progressivamente os episódios próximos em lotes minúsculos de 3 por frame na UI thread
         int bgStart = Math.Max(0, featuredIdx - 4);
@@ -2292,9 +2311,12 @@ public sealed class DetailView : View
         // Strict Nuvio TV surface palette for cast fallbacks + REAL circular rounded photo ImageView!
         Color[] palette = { NuvioThemeTokens.Surface, NuvioThemeTokens.Secondary, NuvioThemeTokens.Border };
         var cards = new List<View>();
-        var unfocusedNameColor = new Color(0.96f, 0.97f, 0.99f, 0.94f);
-        var unfocusedRoleColor = new Color(0.70f, 0.73f, 0.78f, 0.78f);
-        var focusedRoleColor = new Color(0.78f, 0.81f, 0.86f, 0.90f);
+        // Tipografia translúcida em vidro fosco idêntica à descrição do destaque (sem caixa atrás):
+        // nome do ator mais branco e nome do personagem voltado ao cinza abaixo
+        var unfocusedNameColor = new Color(0.96f, 0.97f, 0.99f, 0.90f);
+        var unfocusedRoleColor = new Color(0.72f, 0.75f, 0.80f, 0.76f);
+        var focusedRoleColor = new Color(0.80f, 0.83f, 0.88f, 0.88f);
+        var frostTextShadow = new TextShadow(new Color(0f, 0f, 0f, 0.30f), new Vector2(0f, 1.5f), 6f);
 
         for (int i = 0; i < Math.Min(14, members.Count); i++)
         {
@@ -2346,67 +2368,41 @@ public sealed class DetailView : View
             }
             holder.Add(circle);
 
-            // Caixa de vidro fosco igual à descrição dos episódios (aparece ao focar; nome branco forte, personagem em cinza)
-            bool hasRole = !string.IsNullOrWhiteSpace(m.Character);
-            const float infoBoxH = 74f;
-            var castInfoBox = new View
-            {
-                Position = new Position(0, 230),
-                Size = new Size(232f, infoBoxH),
-                BackgroundColor = Color.Transparent,
-                CornerRadius = NuvioThemeTokens.UniformRadius(16f),
-                CornerRadiusPolicy = VisualTransformPolicyType.Absolute,
-                BorderlineWidth = 0f
-            };
-            var castBlurBg = new View
-            {
-                Position = new Position(0, 0),
-                Size = new Size(232f, infoBoxH),
-                BackgroundColor = new Color(1f, 1f, 1f, 0.16f),
-                CornerRadius = NuvioThemeTokens.UniformRadius(16f),
-                CornerRadiusPolicy = VisualTransformPolicyType.Absolute,
-                BorderlineWidth = 0f
-            };
-            bool castBlurApplied = false;
-            castBlurBg.Hide();
-            castInfoBox.Add(castBlurBg);
-
             var castNameLbl = new TextLabel
             {
-                Position = new Position(12, hasRole ? 10f : 22f),
-                Size = new Size(208, 28),
+                Position = new Position(4, 232),
+                Size = new Size(224, 30),
                 Text = m.Name,
                 FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-                PixelSize = 20.5f,
+                PixelSize = 21f,
                 TextColor = unfocusedNameColor,
-                TextShadow = new TextShadow(new Color(0f, 0f, 0f, 0.30f), new Vector2(0f, 1.5f), 5f),
+                TextShadow = frostTextShadow,
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center,
                 Ellipsis = true
             };
             NuvioUiComponents.ApplyFontWeight(castNameLbl, "extraBold");
-            castInfoBox.Add(castNameLbl);
+            holder.Add(castNameLbl);
 
             TextLabel? castRoleLbl = null;
-            if (hasRole)
+            if (!string.IsNullOrWhiteSpace(m.Character))
             {
                 castRoleLbl = new TextLabel
                 {
-                    Position = new Position(12, 41),
-                    Size = new Size(208, 24),
+                    Position = new Position(4, 264),
+                    Size = new Size(224, 26),
                     Text = m.Character!,
                     FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-                    PixelSize = 16.5f,
+                    PixelSize = 17f,
                     TextColor = unfocusedRoleColor,
-                    TextShadow = new TextShadow(new Color(0f, 0f, 0f, 0.26f), new Vector2(0f, 1f), 4f),
+                    TextShadow = frostTextShadow,
                     HorizontalAlignment = HorizontalAlignment.Center,
                     VerticalAlignment = VerticalAlignment.Center,
                     Ellipsis = true
                 };
-                NuvioUiComponents.ApplyFontWeight(castRoleLbl, "semibold");
-                castInfoBox.Add(castRoleLbl);
+                NuvioUiComponents.ApplyFontWeight(castRoleLbl, "extraBold");
+                holder.Add(castRoleLbl);
             }
-            holder.Add(castInfoBox);
 
             var capturedMember = m;
             holder.FocusGained += (_, _) =>
@@ -2414,21 +2410,11 @@ public sealed class DetailView : View
                 SetActiveSectionHeader(headerIdx);
                 castNameLbl.TextColor = Color.White;
                 if (castRoleLbl is not null) castRoleLbl.TextColor = focusedRoleColor;
-                if (!castBlurApplied)
-                {
-                    castBlurApplied = true;
-                    if (!UiAnimationHelper.TryApplyBackgroundBlur(castBlurBg, 28f))
-                    {
-                        castBlurBg.BackgroundColor = new Color(1f, 1f, 1f, 0.20f);
-                    }
-                }
-                castBlurBg.Show();
             };
             holder.FocusLost += (_, _) =>
             {
                 castNameLbl.TextColor = unfocusedNameColor;
                 if (castRoleLbl is not null) castRoleLbl.TextColor = unfocusedRoleColor;
-                castBlurBg.Hide();
             };
             holder.Activated += (_, _) => CastMemberActivated?.Invoke(capturedMember);
             row.AddItem(holder);
