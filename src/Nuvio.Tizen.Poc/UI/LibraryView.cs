@@ -516,7 +516,7 @@ public sealed class LibraryView : View
         var catalog = item.ToCatalogItem();
         if (string.IsNullOrWhiteSpace(catalog.Poster) && !string.IsNullOrWhiteSpace(posterUrl))
         {
-            catalog.Poster = posterUrl;
+            catalog = catalog with { Poster = posterUrl };
         }
 
         var cardBacking = NuvioThemeTokens.FromHex("#141418");
