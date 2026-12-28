@@ -477,6 +477,8 @@ public sealed class WatchPartyPlayerPanel : View
                 AddFocusableItem(endBtn, y, 54f);
                 y += 62f;
             }
+
+            AddInfoNote("Para conversar, abra Assistir juntos no celular usando este perfil.", ref y);
         }
 
         float contentH = Math.Max(72f, y + 10f);

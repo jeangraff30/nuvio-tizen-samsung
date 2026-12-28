@@ -860,6 +860,18 @@ public sealed class WatchPartyView : View
             _activeRightControls.Add(endBtn);
         }
 
+        var phoneChatNote = new TextLabel
+        {
+            Size = new Size(rowW, 54f),
+            Text = "Para conversar, abra Assistir juntos no celular usando este perfil.",
+            FontFamily = NuvioThemeTokens.PrimaryFontFamily,
+            PixelSize = 17f,
+            TextColor = MutedText,
+            MultiLine = true,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        _membersList.AddEntry(phoneChatNote, 54f);
+
         // Strict D-pad wiring between left Watch button and right list
         _watchWithPartyBtn.RightFocusableView = _activeRightControls.Count > 0 ? _activeRightControls[0] : _watchWithPartyBtn;
         _watchWithPartyBtn.DownFocusableView = _watchWithPartyBtn;
