@@ -571,6 +571,7 @@ public sealed partial class PocMainShell
                 _libraryView.UpdateMdbListLists(GetCombinedExternalLibraryLists(_store.Current), _store.Current.Settings.MdbListHiddenListKeys, renderNow: false);
                 _libraryView.UpdateItems(_store.Current.LibraryItems, renderNow: true);
                 _libraryView.EnsureRendered();
+                _ = RefreshLibraryInBackgroundAsync(force: false);
                 break;
             case ActiveScreen.Addons:
                 RefreshAddonsManagerView();
@@ -824,8 +825,11 @@ public sealed partial class PocMainShell
 
     private void PushHomeDataToUi(int activeManifests)
     {
-        // Nunca reconstrói a Home/Search na UI thread enquanto o player está em tela cheia (evita travada ao pausar/checkpoint)
-        if (_player.IsInPlaybackMode)
+        // Nunca reconstrói a Home/Search na UI thread enquanto o player está em tela cheia ou o usuário está em outra tela (ex.: DetailView/LibraryView)
+        if (_player.IsInPlaybackMode ||
+            (_activeScreen is not (ActiveScreen.Home or ActiveScreen.Series or ActiveScreen.Movies) &&
+             !_profilePicker.Visibility &&
+             !_welcomeLogin.Visibility))
         {
             _homeDataDirtyFromPlayback = true;
             return;
@@ -908,6 +912,82 @@ public sealed partial class PocMainShell
         var st = _store.Current;
         _libraryView.UpdateMdbListLists(GetCombinedExternalLibraryLists(st), st.Settings.MdbListHiddenListKeys, renderNow: false);
         _libraryView.UpdateItems(st.LibraryItems);
+    }
+
+    /// <summary>
+    /// Padrão Nuvio Android (Stale-While-Revalidate): exibe imediatamente os itens pré-carregados
+    /// e dispara atualização silenciosa em segundo plano (Supabase + MDBList + Trakt + Simkl) com cooldown.
+    /// </summary>
+    private async Task RefreshLibraryInBackgroundAsync(bool force)
+    {
+        if (!force && (DateTimeOffset.UtcNow - _lastLibraryRefreshUtc) < LibraryRefreshCooldown)
+        {
+            return;
+        }
+        if (Interlocked.CompareExchange(ref _libraryRefreshInFlight, 1, 0) != 0)
+        {
+            return;
+        }
+
+        UiThreadDispatcher.Post(() => _libraryView.SetSyncStatus("Atualizando..."));
+        try
+        {
+            var st = _store.Current;
+            var tasks = new List<Task>(4);
+
+            if (st.AuthSession is { IsAuthenticated: true } supaSession)
+            {
+                tasks.Add(Task.Run(async () =>
+                {
+                    try
+                    {
+                        var (updatedSession, remoteItems) = await _supabase.PullLibraryItemsAsync(
+                            st.ServerConfig, supaSession, st.ActiveProfileId).ConfigureAwait(false);
+                        UpdateSessionIfRefreshed(updatedSession);
+                        if (remoteItems.Count > 0)
+                        {
+                            _store.UpdateDeferred(prev => prev with
+                            {
+                                LibraryItems = MergeLibrary(prev.LibraryItems, remoteItems)
+                            });
+                        }
+                    }
+                    catch { /* mantém cache local */ }
+                }));
+            }
+
+            if (st.MdbListSession is { IsAuthenticated: true })
+            {
+                tasks.Add(SyncMdbListNowAsync(showToast: false));
+            }
+            if (st.TraktSession is { IsAuthenticated: true })
+            {
+                tasks.Add(SyncTraktNowAsync(showToast: false));
+            }
+            if (st.SimklSession is { IsAuthenticated: true })
+            {
+                tasks.Add(SyncSimklNowAsync(showToast: false));
+            }
+
+            if (tasks.Count > 0)
+            {
+                await Task.WhenAll(tasks).ConfigureAwait(false);
+            }
+            _lastLibraryRefreshUtc = DateTimeOffset.UtcNow;
+        }
+        catch
+        {
+            // Mantém o cache exibido sem interromper o usuário
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _libraryRefreshInFlight, 0);
+            UiThreadDispatcher.Post(() =>
+            {
+                _libraryView.SetSyncStatus(null);
+                RefreshLibraryView();
+            });
+        }
     }
 
     private void StopSplashSpinner()

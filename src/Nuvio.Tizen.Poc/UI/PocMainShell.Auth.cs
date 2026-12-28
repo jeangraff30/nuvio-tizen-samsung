@@ -188,7 +188,7 @@ public sealed partial class PocMainShell
                 session,
                 state.ActiveProfileId).ConfigureAwait(false);
 
-            _store.Update(prev =>
+            _store.UpdateDeferred(prev =>
             {
                 var addons = result.AddonUrls.Count > 0 ? result.AddonUrls : prev.AddonUrls;
                 var names = new Dictionary<string, string>(prev.AddonNames, StringComparer.OrdinalIgnoreCase);
@@ -244,7 +244,16 @@ public sealed partial class PocMainShell
             NuvioDiagnosticsLog.Write("SYNC", $"Supabase sync OK (Perfil #{result.EffectiveProfileId}): {result.WatchProgress.Count} progressos, {result.WatchedItems.Count} assistidos, {result.LibraryItems.Count} biblioteca, {result.AddonUrls.Count} addons");
             UiThreadDispatcher.Post(() =>
             {
-                RefreshAllBoundViews();
+                if (_profilePicker.Visibility)
+                {
+                    // Evita reconstruir Settings/Collections/Library/Home vazia enquanto o perfil ainda está abrindo
+                    RefreshAccountView();
+                    RefreshLibraryView();
+                }
+                else
+                {
+                    RefreshAllBoundViews();
+                }
                 _addonsManagerView.SetStatus(_tvLoginStatus);
                 SetStatusMessage(_tvLoginStatus);
             });
@@ -273,31 +282,38 @@ public sealed partial class PocMainShell
     {
         try
         {
-            Task loadTask;
-            if (_store.Current.ActiveProfileId != profileId)
-            {
-                loadTask = SwitchProfileAsync(profileId);
-            }
-            else if (_startupLoadTask is { IsCompleted: false } startupTask)
-            {
-                loadTask = WaitThenEnsureProfileHomeLoadedAsync(startupTask, profileId);
-            }
-            else if (_activeHomeLoadTask is { IsCompleted: false } activeLoad)
-            {
-                loadTask = WaitThenEnsureProfileHomeLoadedAsync(activeLoad, profileId);
-            }
-            else if (!_homeFullLoadCompleted || _homeLoadedProfileId != profileId || _currentCatalogRows.Count == 0)
-            {
-                loadTask = RefreshCatalogsAsync();
-            }
-            else
-            {
-                loadTask = Task.CompletedTask;
-            }
+            bool switching = _store.Current.ActiveProfileId != profileId;
+            bool alreadyHasHomeForProfile = !switching &&
+                _currentCatalogRows.Count > 0 &&
+                (_homeLoadedProfileId == profileId || _homeFullLoadCompleted);
 
-            // Aguarda finalizar todo o carregamento do perfil (sync, catálogos, recomendações,
-            // Continue Watching, arte TMDB e pré-carregamento inicial) antes de abrir a Home.
-            await Task.WhenAny(loadTask, Task.Delay(30000)).ConfigureAwait(false);
+            if (!alreadyHasHomeForProfile)
+            {
+                var readyTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                _homeReadyToRevealTcs = readyTcs;
+
+                Task loadTask;
+                if (switching)
+                {
+                    loadTask = SwitchProfileAsync(profileId);
+                }
+                else if (_startupLoadTask is { IsCompleted: false } startupTask)
+                {
+                    loadTask = WaitThenEnsureProfileHomeLoadedAsync(startupTask, profileId);
+                }
+                else if (_activeHomeLoadTask is { IsCompleted: false } activeLoad)
+                {
+                    loadTask = WaitThenEnsureProfileHomeLoadedAsync(activeLoad, profileId);
+                }
+                else
+                {
+                    loadTask = RefreshCatalogsAsync();
+                }
+
+                // Revela a Home assim que o primeiro lote de catálogos + Hero estiver pronto
+                // (enriquecimento TMDB, recomendações e catálogos extras terminam em background).
+                await Task.WhenAny(readyTcs.Task, loadTask, Task.Delay(10000)).ConfigureAwait(false);
+            }
         }
         catch
         {
@@ -335,12 +351,13 @@ public sealed partial class PocMainShell
         if (_store.Current.ActiveProfileId == profileId) return;
         _homeFullLoadCompleted = false;
         _homeLoadedProfileId = 0;
+        _lastLibraryRefreshUtc = DateTimeOffset.MinValue;
         _currentCatalogRows = new List<CatalogRowData>();
         _homeRecommendationsCache = null;
         _enrichedHomeItems.Clear();
         _verifiedNextUpKeys.Clear();
 
-        _store.Update(s => s with
+        _store.UpdateDeferred(s => s with
         {
             ActiveProfileId = profileId,
             WatchProgress = new(),
@@ -350,7 +367,17 @@ public sealed partial class PocMainShell
             HomeCatalogOrder = new()
         });
         _tvLoginStatus = $"Alternando para Perfil #{profileId}...";
-        UiThreadDispatcher.Post(RefreshAllBoundViews);
+        UiThreadDispatcher.Post(() =>
+        {
+            if (_profilePicker.Visibility)
+            {
+                RefreshAccountView();
+            }
+            else
+            {
+                RefreshAllBoundViews();
+            }
+        });
 
         if (_store.Current.AuthSession is { IsAuthenticated: true })
         {

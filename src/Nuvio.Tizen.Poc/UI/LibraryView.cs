@@ -46,6 +46,10 @@ public sealed class LibraryView : View
     private readonly HashSet<int> _hydratedRows = new();
     private IReadOnlyList<LibraryItem> _allItems = Array.Empty<LibraryItem>();
     private IReadOnlyList<MdbListLibraryList> _mdbLists = Array.Empty<MdbListLibraryList>();
+    private string _itemsSignature = string.Empty;
+    private string _listsSignature = string.Empty;
+    private string _syncStatusSuffix = string.Empty;
+    private string _baseStatusText = string.Empty;
     private string _activeSourceKey = "library";
     private string _filter = "all";
     private View? _topNavReturnTarget;
@@ -153,11 +157,30 @@ public sealed class LibraryView : View
         _filterSeriesBtn.UpFocusableView = topNavTarget;
     }
 
+    public void SetSyncStatus(string? suffix)
+    {
+        _syncStatusSuffix = suffix ?? string.Empty;
+        ApplyStatusText();
+    }
+
+    private void ApplyStatusText()
+    {
+        _statusLabel.Text = string.IsNullOrWhiteSpace(_syncStatusSuffix)
+            ? _baseStatusText
+            : (string.IsNullOrWhiteSpace(_baseStatusText) ? _syncStatusSuffix : $"{_baseStatusText} · {_syncStatusSuffix}");
+    }
+
     public void UpdateItems(IReadOnlyList<LibraryItem> items, bool renderNow = false)
     {
+        var sig = BuildItemsSignature(items);
+        bool changed = !string.Equals(sig, _itemsSignature, StringComparison.Ordinal);
         _allItems = items;
-        _gridDirty = true;
-        if (renderNow || Visibility)
+        if (changed)
+        {
+            _itemsSignature = sig;
+            _gridDirty = true;
+        }
+        if (_gridDirty && (renderNow || Visibility))
         {
             RebuildGrid();
         }
@@ -168,19 +191,57 @@ public sealed class LibraryView : View
         var hidden = hiddenKeys is { Count: > 0 }
             ? new HashSet<string>(hiddenKeys, StringComparer.OrdinalIgnoreCase)
             : null;
-        _mdbLists = lists
+        var visibleLists = lists
             .Where(l => hidden is null || !hidden.Contains(l.Key))
             .ToList();
+        var sig = BuildListsSignature(visibleLists);
+        bool changed = !string.Equals(sig, _listsSignature, StringComparison.Ordinal);
+        _mdbLists = visibleLists;
         if (_activeSourceKey != "library" && !_mdbLists.Any(l => string.Equals(l.Key, _activeSourceKey, StringComparison.OrdinalIgnoreCase)))
         {
             _activeSourceKey = "library";
+            changed = true;
         }
-        RebuildMdbListPills();
-        _gridDirty = true;
-        if (renderNow || Visibility)
+        if (changed)
+        {
+            _listsSignature = sig;
+            RebuildMdbListPills();
+            _gridDirty = true;
+        }
+        if (_gridDirty && (renderNow || Visibility))
         {
             RebuildGrid();
         }
+    }
+
+    private static string BuildItemsSignature(IReadOnlyList<LibraryItem> items)
+    {
+        if (items.Count == 0) return "0";
+        var sb = new System.Text.StringBuilder(items.Count * 18);
+        sb.Append(items.Count);
+        for (int i = 0; i < items.Count; i++)
+        {
+            var it = items[i];
+            sb.Append('|').Append(it.Id).Append(':').Append(it.Type).Append(':').Append(it.Poster ?? string.Empty);
+        }
+        return sb.ToString();
+    }
+
+    private static string BuildListsSignature(IReadOnlyList<MdbListLibraryList> lists)
+    {
+        if (lists.Count == 0) return "0";
+        var sb = new System.Text.StringBuilder(lists.Count * 32);
+        sb.Append(lists.Count);
+        for (int i = 0; i < lists.Count; i++)
+        {
+            var l = lists[i];
+            sb.Append('|').Append(l.Key).Append('=').Append(l.Name).Append('(').Append(l.Items.Count).Append(')');
+            if (l.Items.Count > 0)
+            {
+                sb.Append(':').Append(l.Items[0].Id).Append(':').Append(l.Items[^1].Id);
+            }
+        }
+        return sb.ToString();
     }
 
     private void RebuildMdbListPills()
@@ -307,7 +368,8 @@ public sealed class LibraryView : View
 
         if (filtered.Count == 0)
         {
-            _statusLabel.Text = L.T("library.empty_title");
+            _baseStatusText = L.T("library.empty_title");
+            ApplyStatusText();
             var emptyLbl = new TextLabel
             {
                 Position = new Position(PaddingLeft, 120),
@@ -326,7 +388,8 @@ public sealed class LibraryView : View
             return;
         }
 
-        _statusLabel.Text = $"{filtered.Count} {(filtered.Count == 1 ? "título" : "títulos")} · Segure OK para opções";
+        _baseStatusText = $"{filtered.Count} {(filtered.Count == 1 ? "título" : "títulos")} · Segure OK para opções";
+        ApplyStatusText();
 
         for (int start = 0; start < filtered.Count; start += Columns)
         {

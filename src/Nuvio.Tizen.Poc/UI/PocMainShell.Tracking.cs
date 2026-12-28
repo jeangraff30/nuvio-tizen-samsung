@@ -354,7 +354,7 @@ public sealed partial class PocMainShell
         var (addedWatched, addedLib, addedPb) = MergeTrackingSnapshot(snapTask.Result);
         var traktLists = listsTask.Result;
         var traktStats = statsTask.Result;
-        _store.Update(s => s with
+        _store.UpdateDeferred(s => s with
         {
             TraktLists = traktLists,
             TraktStats = traktStats ?? s.TraktStats
@@ -367,7 +367,7 @@ public sealed partial class PocMainShell
             {
                 PushHomeDataToUi(_loadedManifests.Count);
                 RefreshLibraryView();
-                BindSettingsViewState();
+                if (showToast || _activeScreen == ActiveScreen.Settings) BindSettingsViewState();
                 if (showToast)
                 {
                     _settingsView.SetStatus($"Trakt sincronizado: +{addedWatched} assistidos, +{addedLib} biblioteca, +{addedPb} em andamento, {traktLists.Count} listas.");
@@ -385,7 +385,7 @@ public sealed partial class PocMainShell
         var (addedWatched, addedLib, addedPb) = MergeTrackingSnapshot(snap);
         if (snap.ExternalLists.Count > 0 || _store.Current.SimklLists.Count > 0)
         {
-            _store.Update(s => s with { SimklLists = snap.ExternalLists });
+            _store.UpdateDeferred(s => s with { SimklLists = snap.ExternalLists });
         }
         NuvioDiagnosticsLog.Write("SYNC", $"Simkl sync: +{addedWatched} assistidos, +{addedLib} biblioteca, +{addedPb} em andamento, {snap.ExternalLists.Count} listas");
         if (addedPb > 0 || addedWatched > 0) _ = EnrichContinueWatchingMetadataAsync();
@@ -527,7 +527,7 @@ public sealed partial class PocMainShell
         var lists = await _mdbList.PullUserListsAsync(session).ConfigureAwait(false);
         if (lists.Count > 0 || _store.Current.MdbListLists.Count > 0)
         {
-            _store.Update(s => s with { MdbListLists = lists });
+            _store.UpdateDeferred(s => s with { MdbListLists = lists });
         }
         NuvioDiagnosticsLog.Write("MDBLIST", $"MDBList sync: +{addedWatched} assistidos, +{addedLib} biblioteca, +{addedPb} em andamento, {lists.Count} listas");
         if (addedPb > 0 || addedWatched > 0) _ = EnrichContinueWatchingMetadataAsync();
@@ -537,7 +537,7 @@ public sealed partial class PocMainShell
             {
                 PushHomeDataToUi(_loadedManifests.Count);
                 RefreshLibraryView();
-                BindSettingsViewState();
+                if (showToast || _activeScreen == ActiveScreen.Settings) BindSettingsViewState();
                 if (showToast)
                 {
                     _settingsView.SetStatus($"MDBList sincronizado: +{addedWatched} assistidos, +{addedLib} biblioteca, +{addedPb} em andamento, {lists.Count} listas.");

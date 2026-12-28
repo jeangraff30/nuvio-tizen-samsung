@@ -304,38 +304,55 @@ public sealed class NuvioSupabaseClient : IDisposable
         }
 
         var activeSession = session;
+        using var refreshGate = new SemaphoreSlim(1, 1);
 
         async Task<string> ExecuteAuthed(HttpMethod method, string endpoint, string? jsonBody)
         {
+            var token = activeSession.AccessToken;
             try
             {
-                return await SendJsonAsync(server, method, endpoint, jsonBody, activeSession.AccessToken, ct).ConfigureAwait(false);
+                return await SendJsonAsync(server, method, endpoint, jsonBody, token, ct).ConfigureAwait(false);
             }
             catch (SupabaseHttpException ex) when (IsJwtExpired(ex) && !string.IsNullOrWhiteSpace(activeSession.RefreshToken))
             {
-                activeSession = await RefreshSessionAsync(server, activeSession.RefreshToken, activeSession.Email, ct).ConfigureAwait(false);
+                await refreshGate.WaitAsync(ct).ConfigureAwait(false);
+                try
+                {
+                    if (string.Equals(activeSession.AccessToken, token, StringComparison.Ordinal))
+                    {
+                        activeSession = await RefreshSessionAsync(server, activeSession.RefreshToken, activeSession.Email, ct).ConfigureAwait(false);
+                    }
+                }
+                finally
+                {
+                    refreshGate.Release();
+                }
                 return await SendJsonAsync(server, method, endpoint, jsonBody, activeSession.AccessToken, ct).ConfigureAwait(false);
             }
         }
 
-        // 1. Resolve sync owner ID
+        // 1 & 2. Resolve sync owner ID and pull profiles concurrently
         string ownerId = activeSession.UserId;
-        try
+        var ownerTask = Task.Run(async () =>
         {
-            var ownerBody = await ExecuteAuthed(HttpMethod.Post, "/rest/v1/rpc/get_sync_owner", "{}").ConfigureAwait(false);
-            var parsedOwner = JsonSerializer.Deserialize<string>(ownerBody);
-            if (!string.IsNullOrWhiteSpace(parsedOwner))
+            try
             {
-                ownerId = parsedOwner.Trim();
+                var ownerBody = await ExecuteAuthed(HttpMethod.Post, "/rest/v1/rpc/get_sync_owner", "{}").ConfigureAwait(false);
+                var parsedOwner = JsonSerializer.Deserialize<string>(ownerBody);
+                if (!string.IsNullOrWhiteSpace(parsedOwner))
+                {
+                    ownerId = parsedOwner.Trim();
+                }
             }
-        }
-        catch
-        {
-            // Fall back to own UserId if get_sync_owner fails.
-        }
+            catch
+            {
+                // Fall back to own UserId if get_sync_owner fails.
+            }
+        }, ct);
 
-        // 2. Pull profiles (+ resolve avatar_id -> public storage URL matching Nuvio Android AvatarRepository)
         var profiles = new List<NuvioProfile>();
+        var profilesTask = Task.Run(async () =>
+        {
         try
         {
             var profilesBody = await ExecuteAuthed(HttpMethod.Post, "/rest/v1/rpc/sync_pull_profiles", "{}").ConfigureAwait(false);
@@ -421,6 +438,9 @@ public sealed class NuvioSupabaseClient : IDisposable
         {
             // Keep default profile if profiles RPC fails.
         }
+        }, ct);
+
+        await Task.WhenAll(ownerTask, profilesTask).ConfigureAwait(false);
 
         if (profiles.Count == 0)
         {
@@ -431,14 +451,16 @@ public sealed class NuvioSupabaseClient : IDisposable
         var activeProfile = profiles.FirstOrDefault(p => p.Id == targetProfileId) ?? profiles[0];
         int effectiveAddonProfileId = (activeProfile.Id != 1 && activeProfile.UsesPrimaryAddons) ? 1 : activeProfile.Id;
 
-        // 3. Pull addons for effective profile
+        // 3..9. Pull addons, credentials, catalog order, progress, library, watched, and collections in parallel!
+        var addonUrls = new List<string>();
+        var addonNames = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var addonsTask = Task.Run(async () =>
+        {
         var addonsBody = await ExecuteAuthed(
             HttpMethod.Get,
             $"/rest/v1/addons?user_id=eq.{Uri.EscapeDataString(ownerId)}&profile_id=eq.{effectiveAddonProfileId}&select=*&order=sort_order.asc",
             null).ConfigureAwait(false);
 
-        var addonUrls = new List<string>();
-        var addonNames = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         if (JsonNode.Parse(addonsBody) is JsonArray addonsArr)
         {
             var sorted = addonsArr
@@ -467,6 +489,7 @@ public sealed class NuvioSupabaseClient : IDisposable
                 }
             }
         }
+        }, ct);
 
         // 4. Pull provider credentials (Debrid + MDBList API keys)
         var credPayload = new JsonObject { ["p_profile_id"] = activeProfile.Id }.ToJsonString();
@@ -474,6 +497,8 @@ public sealed class NuvioSupabaseClient : IDisposable
         string premiumize = string.Empty;
         string realDebrid = string.Empty;
         string mdbListApiKey = string.Empty;
+        var credsTask = Task.Run(async () =>
+        {
         try
         {
             var credBody = await ExecuteAuthed(HttpMethod.Post, "/rest/v1/rpc/sync_pull_provider_credentials", credPayload).ConfigureAwait(false);
@@ -506,9 +531,12 @@ public sealed class NuvioSupabaseClient : IDisposable
         {
             // Continue with synced addons even if provider credentials RPC isn't present.
         }
+        }, ct);
 
         // 5. Pull Home catalog order/settings
         var homeCatalogOrder = new List<HomeCatalogOrderEntry>();
+        var homeOrderTask = Task.Run(async () =>
+        {
         try
         {
             var hcPayload = new JsonObject
@@ -543,9 +571,12 @@ public sealed class NuvioSupabaseClient : IDisposable
         {
             // Optional RPC.
         }
+        }, ct);
 
         // 6. Pull Watch Progress (Continue Watching) — sem limite 100 (paridade Android WatchProgressSyncService)
         var watchProgress = new List<WatchProgressEntry>();
+        var watchProgressTask = Task.Run(async () =>
+        {
         try
         {
             var wpPayload = new JsonObject
@@ -585,9 +616,12 @@ public sealed class NuvioSupabaseClient : IDisposable
         {
             // Optional RPC.
         }
+        }, ct);
 
         // 7. Pull Library items
         var libraryItems = new List<LibraryItem>();
+        var libraryTask = Task.Run(async () =>
+        {
         try
         {
             var libPayload = new JsonObject
@@ -597,48 +631,18 @@ public sealed class NuvioSupabaseClient : IDisposable
                 ["p_offset"] = 0
             }.ToJsonString();
             var libBody = await ExecuteAuthed(HttpMethod.Post, "/rest/v1/rpc/sync_pull_library", libPayload).ConfigureAwait(false);
-            if (JsonNode.Parse(libBody) is JsonArray libArr)
-            {
-                foreach (var row in libArr.OfType<JsonObject>())
-                {
-                    var contentId = GetString(row, "content_id");
-                    var name = GetString(row, "name");
-                    if (string.IsNullOrWhiteSpace(contentId)) continue;
-                    var genres = new List<string>();
-                    if (row["genres"] is JsonArray ga)
-                    {
-                        foreach (var g in ga)
-                        {
-                            var gs = g is JsonValue gv && gv.TryGetValue<string>(out var s) ? s : g?.ToString();
-                            if (!string.IsNullOrWhiteSpace(gs)) genres.Add(gs!);
-                        }
-                    }
-
-                    var ratingVal = row["imdb_rating"]?.GetValue<double?>();
-                    libraryItems.Add(new LibraryItem
-                    {
-                        Id = contentId,
-                        Type = string.IsNullOrWhiteSpace(GetString(row, "content_type")) ? "movie" : GetString(row, "content_type"),
-                        Name = string.IsNullOrWhiteSpace(name) ? contentId : name,
-                        Poster = row["poster"]?.GetValue<string?>(),
-                        Background = row["background"]?.GetValue<string?>(),
-                        Description = row["description"]?.GetValue<string?>(),
-                        ReleaseInfo = row["release_info"]?.GetValue<string?>(),
-                        ImdbRating = ratingVal is > 0 ? ratingVal.Value.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) : null,
-                        Genres = genres,
-                        AddonBaseUrl = row["addon_base_url"]?.GetValue<string?>() ?? string.Empty,
-                        AddedAtMs = row["added_at"]?.GetValue<long?>() ?? 0
-                    });
-                }
-            }
+            libraryItems.AddRange(ParseLibraryItemsJson(libBody));
         }
         catch
         {
             // Optional RPC.
         }
+        }, ct);
 
         // 8. Pull Watched items (paginado em blocos de 900, paridade Android WatchedItemsSyncService)
         var watchedItems = new List<WatchedItemEntry>();
+        var watchedTask = Task.Run(async () =>
+        {
         try
         {
             const int watchedPageSize = 900;
@@ -682,9 +686,12 @@ public sealed class NuvioSupabaseClient : IDisposable
         {
             // Optional RPC.
         }
+        }, ct);
 
         // 9. Pull Synced Collections
         var collections = new List<SyncedCollectionSummary>();
+        var collectionsTask = Task.Run(async () =>
+        {
         try
         {
             var colPayload = new JsonObject { ["p_profile_id"] = activeProfile.Id }.ToJsonString();
@@ -733,6 +740,9 @@ public sealed class NuvioSupabaseClient : IDisposable
         {
             // Optional RPC.
         }
+        }, ct);
+
+        await Task.WhenAll(addonsTask, credsTask, homeOrderTask, watchProgressTask, libraryTask, watchedTask, collectionsTask).ConfigureAwait(false);
 
         activeSession = activeSession with { EffectiveOwnerId = ownerId };
 
@@ -757,6 +767,83 @@ public sealed class NuvioSupabaseClient : IDisposable
             WatchedItems = watchedItems,
             Collections = collections
         };
+    }
+
+    public async Task<(NuvioAuthSession Session, List<LibraryItem> Items)> PullLibraryItemsAsync(
+        NuvioServerConfig server,
+        NuvioAuthSession session,
+        int profileId,
+        CancellationToken ct = default)
+    {
+        EnsureServerConfigured(server);
+        if (!session.IsAuthenticated)
+        {
+            return (session, new List<LibraryItem>());
+        }
+
+        var activeSession = session;
+        var payload = new JsonObject
+        {
+            ["p_profile_id"] = profileId <= 0 ? 1 : profileId,
+            ["p_limit"] = 200,
+            ["p_offset"] = 0
+        }.ToJsonString();
+
+        string body;
+        try
+        {
+            body = await SendJsonAsync(server, HttpMethod.Post, "/rest/v1/rpc/sync_pull_library", payload, activeSession.AccessToken, ct).ConfigureAwait(false);
+        }
+        catch (SupabaseHttpException ex) when (IsJwtExpired(ex) && !string.IsNullOrWhiteSpace(activeSession.RefreshToken))
+        {
+            activeSession = await RefreshSessionAsync(server, activeSession.RefreshToken, activeSession.Email, ct).ConfigureAwait(false);
+            body = await SendJsonAsync(server, HttpMethod.Post, "/rest/v1/rpc/sync_pull_library", payload, activeSession.AccessToken, ct).ConfigureAwait(false);
+        }
+
+        var items = ParseLibraryItemsJson(body)
+            .OrderByDescending(l => l.AddedAtMs)
+            .ToList();
+        return (activeSession, items);
+    }
+
+    private static List<LibraryItem> ParseLibraryItemsJson(string? libBody)
+    {
+        var list = new List<LibraryItem>();
+        if (string.IsNullOrWhiteSpace(libBody)) return list;
+        if (JsonNode.Parse(libBody) is not JsonArray libArr) return list;
+
+        foreach (var row in libArr.OfType<JsonObject>())
+        {
+            var contentId = GetString(row, "content_id");
+            var name = GetString(row, "name");
+            if (string.IsNullOrWhiteSpace(contentId)) continue;
+            var genres = new List<string>();
+            if (row["genres"] is JsonArray ga)
+            {
+                foreach (var g in ga)
+                {
+                    var gs = g is JsonValue gv && gv.TryGetValue<string>(out var s) ? s : g?.ToString();
+                    if (!string.IsNullOrWhiteSpace(gs)) genres.Add(gs!);
+                }
+            }
+
+            var ratingVal = row["imdb_rating"]?.GetValue<double?>();
+            list.Add(new LibraryItem
+            {
+                Id = contentId,
+                Type = string.IsNullOrWhiteSpace(GetString(row, "content_type")) ? "movie" : GetString(row, "content_type"),
+                Name = string.IsNullOrWhiteSpace(name) ? contentId : name,
+                Poster = row["poster"]?.GetValue<string?>(),
+                Background = row["background"]?.GetValue<string?>(),
+                Description = row["description"]?.GetValue<string?>(),
+                ReleaseInfo = row["release_info"]?.GetValue<string?>(),
+                ImdbRating = ratingVal is > 0 ? ratingVal.Value.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) : null,
+                Genres = genres,
+                AddonBaseUrl = row["addon_base_url"]?.GetValue<string?>() ?? string.Empty,
+                AddedAtMs = row["added_at"]?.GetValue<long?>() ?? 0
+            });
+        }
+        return list;
     }
 
     public async Task<NuvioAuthSession> PushWatchProgressAsync(

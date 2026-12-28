@@ -118,8 +118,12 @@ public sealed partial class PocMainShell : IDisposable
     private int _firstLoginWallPreloadStarted;
     private Task? _startupLoadTask;
     private Task? _activeHomeLoadTask;
+    private TaskCompletionSource<bool>? _homeReadyToRevealTcs;
     private bool _homeFullLoadCompleted;
     private int _homeLoadedProfileId;
+    private int _libraryRefreshInFlight;
+    private DateTimeOffset _lastLibraryRefreshUtc = DateTimeOffset.MinValue;
+    private static readonly TimeSpan LibraryRefreshCooldown = TimeSpan.FromSeconds(45);
 
     private readonly SemaphoreSlim _syncGate = new(1, 1);
     private readonly List<RemoteKeyRecord> _recentKeys = new();

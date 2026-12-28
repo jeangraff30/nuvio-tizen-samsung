@@ -54,6 +54,42 @@ public sealed partial class PocMainShell
         return tcs.Task;
     }
 
+    /// <summary>
+    /// Pré-carrega rapidamente (máx. 1s) apenas o backdrop e logo do primeiro destaque do Hero
+    /// para liberar a tela de seleção de perfil com a Home já nítida.
+    /// </summary>
+    private async Task PreloadHeroQuickAsync(CancellationToken ct)
+    {
+        try
+        {
+            var firstHero = _homeView.HeroSpotlights.FirstOrDefault();
+            if (firstHero is null) return;
+
+            using var quickCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            quickCts.CancelAfter(TimeSpan.FromSeconds(1.0));
+            var qct = quickCts.Token;
+
+            var tasks = new List<Task>(2);
+            var heroArt = !string.IsNullOrWhiteSpace(firstHero.Background) ? firstHero.Background : firstHero.Poster;
+            if (!string.IsNullOrWhiteSpace(heroArt))
+            {
+                tasks.Add(_imageCache.PreloadBatchAsync(new[] { heroArt }, 1280, qct, isBackdrop: true));
+            }
+            if (!string.IsNullOrWhiteSpace(firstHero.Logo))
+            {
+                tasks.Add(_imageCache.PreloadBatchAsync(new[] { firstHero.Logo }, 500, qct, isBackdrop: true));
+            }
+            if (tasks.Count > 0)
+            {
+                await Task.WhenAll(tasks).ConfigureAwait(false);
+            }
+        }
+        catch
+        {
+            // Timeout ou cancelamento não bloqueia a revelação da Home.
+        }
+    }
+
     private async Task PreloadHomeInitialImagesAsync(List<CatalogRowData> rows, CancellationToken ct)
     {
         try
@@ -138,14 +174,24 @@ public sealed partial class PocMainShell
 
         try
         {
-            using var manifestGate = new SemaphoreSlim(4, 4);
+            var cachedByUrl = _loadedManifests
+                .Where(m => !string.IsNullOrWhiteSpace(m.BaseUrl))
+                .GroupBy(m => StremioAddonClient.CanonicalizeAddonUrl(m.BaseUrl), StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+
+            using var manifestGate = new SemaphoreSlim(6, 6);
             var manifestTasks = state.AddonUrls.Select(async u =>
             {
+                var canonical = StremioAddonClient.CanonicalizeAddonUrl(u);
+                if (cachedByUrl.TryGetValue(canonical, out var cachedManifest))
+                {
+                    return cachedManifest;
+                }
                 await manifestGate.WaitAsync(ct).ConfigureAwait(false);
                 try
                 {
                     using var mTimeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                    mTimeout.CancelAfter(TimeSpan.FromSeconds(6));
+                    mTimeout.CancelAfter(TimeSpan.FromSeconds(4.5));
                     return await SafeFetchManifestAsync(u, mTimeout.Token).ConfigureAwait(false);
                 }
                 finally
@@ -164,7 +210,7 @@ public sealed partial class PocMainShell
 
             if (manifests.Count > 0)
             {
-                _store.Update(prev =>
+                _store.UpdateDeferred(prev =>
                 {
                     var nextNames = new Dictionary<string, string>(prev.AddonNames, StringComparer.OrdinalIgnoreCase);
                     foreach (var m in manifests)
@@ -213,7 +259,7 @@ public sealed partial class PocMainShell
                 : null;
             var cwEnrichTask = EnrichContinueWatchingMetadataAsync();
 
-            using var catalogGate = new SemaphoreSlim(4, 4);
+            using var catalogGate = new SemaphoreSlim(6, 6);
             var orderedSlots = new CatalogRowData?[selected.Count];
             int readyCount = 0;
             int firstPaintSent = 0;
@@ -282,7 +328,7 @@ public sealed partial class PocMainShell
                 try
                 {
                     using var rowTimeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                    rowTimeout.CancelAfter(TimeSpan.FromSeconds(6));
+                    rowTimeout.CancelAfter(TimeSpan.FromSeconds(4.5));
 
                     var items = await _addons.FetchCatalogAsync(
                         pair.Manifest.BaseUrl,
@@ -310,16 +356,18 @@ public sealed partial class PocMainShell
                         Items = items
                     };
 
-                    // First paint rápido apenas quando a Home já está aberta (fora da tela de perfis)
-                    if (!_profilePicker.Visibility &&
-                        Interlocked.Increment(ref readyCount) >= Math.Min(4, selected.Count) &&
-                        Interlocked.CompareExchange(ref firstPaintSent, 1, 0) == 0 &&
-                        selected.Count > 4)
+                    // First paint progressivo (inclusive ao abrir perfil): publica assim que os 4 primeiros catálogos chegarem
+                    if (Interlocked.Increment(ref readyCount) >= Math.Min(4, selected.Count) &&
+                        Interlocked.CompareExchange(ref firstPaintSent, 1, 0) == 0)
                     {
                         var partial = orderedSlots.Where(r => r is not null).Cast<CatalogRowData>().ToList();
                         if (partial.Count > 0)
                         {
-                            PublishRowsToUi(partial, isFinal: false);
+                            _currentCatalogRows = partial;
+                            _homeLoadedProfileId = profileIdAtStart;
+                            await PostToUiAndWaitAsync(() => ApplyPublishedRowsOnUi(partial, isFinal: false), ct).ConfigureAwait(false);
+                            await PreloadHeroQuickAsync(ct).ConfigureAwait(false);
+                            _homeReadyToRevealTcs?.TrySetResult(true);
                         }
                     }
                 }
@@ -372,6 +420,8 @@ public sealed partial class PocMainShell
                 PublishRowsToUi(finalRows, isFinal: true);
             }
             await PostToUiAndWaitAsync(() => ApplyPublishedRowsOnUi(finalRows, isFinal: true), ct).ConfigureAwait(false);
+            _homeLoadedProfileId = profileIdAtStart;
+            _homeReadyToRevealTcs?.TrySetResult(true);
 
             var postTasks = new List<Task>(2) { cwEnrichTask };
             if (_tmdb.IsConfigured)
@@ -419,6 +469,7 @@ public sealed partial class PocMainShell
         }
         catch (Exception ex)
         {
+            _homeReadyToRevealTcs?.TrySetResult(true);
             UiThreadDispatcher.Post(() =>
             {
                 _homeView.SetLoadingMessage($"Erro ao carregar catálogos: {ex.Message}");

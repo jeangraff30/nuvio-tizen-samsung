@@ -774,7 +774,7 @@ public sealed partial class PocMainShell
             i.Type.Equals(meta.Type, StringComparison.OrdinalIgnoreCase));
 
         LibraryItem? added = null;
-        _store.Update(prev =>
+        _store.UpdateDeferred(prev =>
         {
             if (exists)
             {
@@ -853,7 +853,7 @@ public sealed partial class PocMainShell
         var removedProgressKeys = new List<string>();
         var removedWatchedKeys = new List<(string ContentId, int? Season, int? Episode)>();
 
-        _store.Update(prev =>
+        _store.UpdateDeferred(prev =>
         {
             bool existsInWatched = prev.WatchedItems.Any(w =>
                 (w.ContentId.Equals(contentId, StringComparison.OrdinalIgnoreCase) ||
@@ -971,7 +971,7 @@ public sealed partial class PocMainShell
             PushHomeDataToUi(_loadedManifests.Count);
             if (_currentMeta is not null && ReferenceEquals(_currentMeta, meta))
             {
-                BindDetailToCurrentMeta(preservePosition: true);
+                RefreshDetailProgressInPlaceOrBind();
             }
         });
 
@@ -1121,7 +1121,7 @@ public sealed partial class PocMainShell
         var completedProgressEntries = new List<WatchProgressEntry>();
         var removedProgressKeys = new List<string>();
 
-        _store.Update(prev =>
+        _store.UpdateDeferred(prev =>
         {
             var nextWatched = prev.WatchedItems.ToList();
             var nextProg = prev.WatchProgress.ToList();
@@ -1228,7 +1228,7 @@ public sealed partial class PocMainShell
             PushHomeDataToUi(_loadedManifests.Count);
             if (_currentMeta is not null && ReferenceEquals(_currentMeta, meta))
             {
-                BindDetailToCurrentMeta(preservePosition: true);
+                RefreshDetailProgressInPlaceOrBind();
             }
             SetStatusMessage(watched
                 ? $"Temporada {season} de {meta.Name} marcada como assistida."
@@ -1394,7 +1394,7 @@ public sealed partial class PocMainShell
         if (keysToRemove.Count == 0) keysToRemove.Add(progressKey);
         var removeSet = new HashSet<string>(keysToRemove, StringComparer.OrdinalIgnoreCase);
 
-        _store.Update(prev => prev with
+        _store.UpdateDeferred(prev => prev with
         {
             WatchProgress = prev.WatchProgress.Where(w => !removeSet.Contains(w.ProgressKey)).ToList()
         });
@@ -1510,6 +1510,23 @@ public sealed partial class PocMainShell
         if (!_detailView.TryRefreshProgressInPlace(_currentMeta, inLib, movieWatched, progMap, epWatched, epWatchedTs))
         {
             _detailView.BindMeta(_currentMeta, inLib, movieWatched, progMap, epWatched, preservePosition: true, watchedEpisodeTimestamps: epWatchedTs);
+        }
+    }
+
+    private void RefreshDetailProgressInPlaceOrBind()
+    {
+        if (_currentMeta is null) return;
+        var state = _store.Current;
+        var contentId = !string.IsNullOrWhiteSpace(_currentMeta.ImdbId) ? _currentMeta.ImdbId! : _currentMeta.Id;
+        bool inLib = state.LibraryItems.Any(i => i.Id.Equals(contentId, StringComparison.OrdinalIgnoreCase) || i.Id.Equals(_currentMeta.Id, StringComparison.OrdinalIgnoreCase));
+        bool movieWatched = IsContentWatched(contentId) || IsContentWatched(_currentMeta.Id);
+
+        var progMap = state.WatchProgress.ToDictionary(w => w.ProgressKey, w => w, StringComparer.OrdinalIgnoreCase);
+        var (epWatched, epWatchedTs) = BuildWatchedEpisodesLookup(state, _currentMeta, contentId);
+
+        if (!_detailView.TryRefreshProgressInPlace(_currentMeta, inLib, movieWatched, progMap, epWatched, epWatchedTs))
+        {
+            _detailView.BindMeta(_currentMeta, inLib, movieWatched, progMap, epWatched, preservePosition: true, epWatchedTs);
         }
     }
 
