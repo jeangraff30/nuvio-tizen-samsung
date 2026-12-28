@@ -95,6 +95,8 @@ public sealed partial class PocMainShell
         };
 
         // Wire player lifecycle hooks for Watch Party
+        _player.PartySeekInterceptor = OnPartySeekIntercept;
+        _player.UserSeekPerformed += OnPlayerUserSeekForParty;
         _player.ManualPauseChanged += OnPlayerManualPauseForParty;
         _player.PlaybackExiting += OnPlayerExitingForParty;
         _playerOverlay.PlaybackSpeedChanged += OnPlayerSpeedChangedForParty;
@@ -191,6 +193,9 @@ public sealed partial class PocMainShell
                 LogoUrl = media.Logo,
                 ContentId = media.MetaId,
                 ContentType = media.MetaType,
+                VideoId = !string.IsNullOrWhiteSpace(media.VideoId)
+                    ? media.VideoId
+                    : (media.Season.HasValue && media.Episode.HasValue ? $"{media.MetaId}:{media.Season}:{media.Episode}" : media.MetaId),
                 Season = media.Season,
                 Episode = media.Episode,
                 Url = shared.Url,
@@ -306,6 +311,44 @@ public sealed partial class PocMainShell
         }
     }
 
+    private long? OnPartySeekIntercept(long targetMs)
+    {
+        if (_partyApplyingRemoteAction || _partyManager is null) return targetMs;
+        var party = _partyManager.CurrentParty;
+        var media = BuildCurrentPlayerPartyMedia();
+        if (party is null || media is null || !string.Equals(party.Media.Key, media.Key, StringComparison.Ordinal)) return targetMs;
+        if (party.CanControl) return targetMs;
+
+        var pb = _partyManager.CurrentPlayback;
+        if (pb is null) return targetMs;
+        long partyPosMs = PartySync.ExpectedPositionMs(pb, _partyManager.NowMs(), Math.Max(0L, _player.DurationMs));
+        switch (PartySync.EvaluateOwnSeek(targetMs, partyPosMs, _partyBehind))
+        {
+            case OwnSeekResult.Behind behind:
+                _partyBehind = true;
+                RefreshWatchPartyUi();
+                return behind.PositionMs;
+            case OwnSeekResult.CatchUp:
+                CatchUpPartyPlayback();
+                return null;
+            default:
+                _playerOverlay.ShowPartyBanner("Só o organizador pode controlar a reprodução");
+                return null;
+        }
+    }
+
+    private void OnPlayerUserSeekForParty(long targetMs)
+    {
+        if (_partyApplyingRemoteAction || _partyManager is null) return;
+        var party = _partyManager.CurrentParty;
+        var media = BuildCurrentPlayerPartyMedia();
+        if (party is null || media is null || !string.Equals(party.Media.Key, media.Key, StringComparison.Ordinal)) return;
+        if (!party.CanControl) return;
+
+        _lastPartySeekTicks = Stopwatch.GetTimestamp();
+        _partyManager.PublishPlayback(_player.IsPaused, Math.Max(0L, targetMs), _partyManager.CurrentPlayback?.Rate ?? _player.PlaybackSpeed);
+    }
+
     private void OnPlayerManualPauseForParty(bool paused)
     {
         if (_partyApplyingRemoteAction || _partyManager is null) return;
@@ -323,6 +366,11 @@ public sealed partial class PocMainShell
             _playerOverlay.ShowPartyBanner("Pausado só para você");
             RefreshWatchPartyUi();
         }
+        else if (!_partyBehind && _partyManager.CurrentPlayback?.Paused == true)
+        {
+            ApplyRemotePauseState(paused: true, force: true);
+            _playerOverlay.ShowPartyBanner("Só o organizador pode controlar a reprodução");
+        }
     }
 
     private void OnPlayerSpeedChangedForParty(float rate)
@@ -338,6 +386,7 @@ public sealed partial class PocMainShell
         }
         else
         {
+            ApplyRemoteSpeed(_partyManager.CurrentPlayback?.Rate ?? 1f);
             _playerOverlay.ShowPartyBanner("Só o organizador pode controlar a reprodução");
         }
     }
@@ -667,7 +716,7 @@ public sealed partial class PocMainShell
             _partyApplyingRemoteAction = true;
             try
             {
-                _player.SeekToMs(Math.Max(0L, positionMs), resumeAfterSeek);
+                _player.SeekToMs(Math.Max(0L, positionMs), resumeAfterSeek, isRemotePartySync: true);
             }
             finally
             {
@@ -731,6 +780,9 @@ public sealed partial class PocMainShell
             Type = req.ContentType,
             MetaId = req.ContentId,
             MetaType = req.ContentType,
+            VideoId = !string.IsNullOrWhiteSpace(req.VideoId)
+                ? req.VideoId
+                : (req.Season.HasValue && req.Episode.HasValue ? $"{req.ContentId}:{req.Season}:{req.Episode}" : req.ContentId),
             Season = req.Season,
             Episode = req.Episode,
             Title = req.Title,

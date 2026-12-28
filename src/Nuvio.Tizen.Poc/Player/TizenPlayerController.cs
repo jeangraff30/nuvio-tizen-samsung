@@ -249,6 +249,8 @@ public sealed class TizenPlayerController : IDisposable
     public event Action<StreamPlaybackRequest, string>? PlaybackStartupFailed;
     public event Action<string>? AspectModeChanged;
     public event Action<bool>? ManualPauseChanged;
+    public event Action<long>? UserSeekPerformed;
+    public Func<long, long?>? PartySeekInterceptor { get; set; }
     public event Action<bool>? SeekLoadingStateChanged;
     public event Action<string>? AudioLanguagePreferenceChanged;
     public event Action<string>? SubtitleLanguagePreferenceChanged;
@@ -559,7 +561,7 @@ public sealed class TizenPlayerController : IDisposable
                 if (!ct.IsCancellationRequested && _isInPlaybackMode)
                 {
                     NuvioDiagnosticsLog.Write("PLAYER", $"Resume(Playing) tentando -> {request.ResumePositionMs}ms");
-                    SeekToMs(request.ResumePositionMs);
+                    SeekToMs(request.ResumePositionMs, isRemotePartySync: true);
                 }
             }
         }
@@ -1451,7 +1453,7 @@ public sealed class TizenPlayerController : IDisposable
         });
     }
 
-    public void SeekToMs(long positionMs, bool resumeAfterSeek = false)
+    public void SeekToMs(long positionMs, bool resumeAfterSeek = false, bool isRemotePartySync = false)
     {
         UiThreadDispatcher.Post(() =>
         {
@@ -1459,19 +1461,34 @@ public sealed class TizenPlayerController : IDisposable
             {
                 _resumeAfterSeek = true;
             }
-            ExecuteCoalescedSeekOnUi(positionMs);
+            ExecuteCoalescedSeekOnUi(positionMs, isRemotePartySync);
         });
     }
 
-    private void ExecuteCoalescedSeekOnUi(long positionMs)
+    private void ExecuteCoalescedSeekOnUi(long positionMs, bool isRemotePartySync = false)
     {
         long maxPos = _durationMs > 1000
             ? _durationMs - 1000
             : (_durationMs > 0 ? _durationMs : int.MaxValue);
         long target = Math.Clamp(positionMs, 0L, maxPos);
 
+        if (!isRemotePartySync && PartySeekInterceptor is not null)
+        {
+            var filtered = PartySeekInterceptor(target);
+            if (!filtered.HasValue)
+            {
+                _resumeAfterSeek = false;
+                return;
+            }
+            target = Math.Clamp(filtered.Value, 0L, maxPos);
+        }
+
         // Atualiza posição e legenda imediatamente para feedback instantâneo sem efeito elástico
         _lastPositionMs = target;
+        if (!isRemotePartySync)
+        {
+            UserSeekPerformed?.Invoke(target);
+        }
         _seekLockTargetMs = target;
         _seekLockUntilTicks = Environment.TickCount64 + 1800;
         ResetLibassClock(target);
