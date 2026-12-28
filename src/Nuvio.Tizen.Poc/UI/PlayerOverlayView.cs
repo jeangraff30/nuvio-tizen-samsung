@@ -2572,47 +2572,107 @@ public sealed class PlayerOverlayView : View
 
         var thumbViews = new ImageView[items.Count];
         var thumbUrls = new string?[items.Count];
+        var thumbFallbacks = new string?[items.Count];
         var thumbLoaded = new bool[items.Count];
 
         void HydrateAround(int centerIdx)
         {
-            int start = Math.Max(0, centerIdx - 2);
-            int end = Math.Min(items.Count - 1, centerIdx + 6);
+            if (items.Count == 0) return;
+            var (visFirst, visLast) = row.GetVisibleCardRange(minVisiblePx: 1f);
+            int start = Math.Max(0, centerIdx - 3);
+            int end = Math.Min(items.Count - 1, centerIdx + 7);
+            if (visFirst >= 0 && visLast >= visFirst)
+            {
+                start = Math.Max(0, Math.Min(start, visFirst - 1));
+                end = Math.Min(items.Count - 1, Math.Max(end, visLast + 2));
+            }
             for (int i = start; i <= end; i++)
             {
-                if (thumbLoaded[i] || string.IsNullOrWhiteSpace(thumbUrls[i])) continue;
+                var imgView = thumbViews[i];
+                var url = thumbUrls[i];
+                if (imgView is null || string.IsNullOrWhiteSpace(url)) continue;
+                if (thumbLoaded[i] && !string.IsNullOrEmpty(imgView.ResourceUrl) && imgView.Opacity >= 0.05f) continue;
                 thumbLoaded[i] = true;
-                _imageCache.LoadInto(thumbViews[i], thumbUrls[i]!, isBackdrop: true, desiredWidth: 344, desiredHeight: 194, fadeInOnLoad: true);
+                _imageCache.LoadInto(imgView, url, isBackdrop: true, desiredWidth: 344, desiredHeight: 194, fadeInOnLoad: true, lowResFallbackUrl: thumbFallbacks[i]);
+            }
+
+            int preLeftStart = Math.Max(0, start - 3);
+            for (int i = preLeftStart; i < start; i++)
+            {
+                if (!string.IsNullOrWhiteSpace(thumbUrls[i]))
+                {
+                    _imageCache.Preload(thumbUrls[i]!, isBackdrop: true, maxWidthHint: 344);
+                }
+            }
+            int preEnd = Math.Min(items.Count - 1, end + 5);
+            for (int i = end + 1; i <= preEnd; i++)
+            {
+                if (!string.IsNullOrWhiteSpace(thumbUrls[i]))
+                {
+                    _imageCache.Preload(thumbUrls[i]!, isBackdrop: true, maxWidthHint: 344);
+                }
             }
         }
 
+        var cardBacking = NuvioThemeTokens.FromHex("#121216");
         for (int idx = 0; idx < items.Count; idx++)
         {
             int localIdx = idx;
             var captured = items[idx];
             var card = new NuvioFocusableCard(
                 width: 344f, height: 194f,
-                normalBackground: NuvioThemeTokens.Surface,
-                focusedBackground: NuvioThemeTokens.Surface,
+                normalBackground: cardBacking,
+                focusedBackground: cardBacking,
                 focusRingColor: Color.Transparent,
                 cornerRadius: 20f, focusedScale: 1.07f, borderless: true, enableDepthShadow: true, focusAnimDurationMs: 200);
             NuvioUiComponents.ApplyRoundedCorners(card, 20f);
 
             var img = new ImageView
             {
-                Size = new Size(344, 194),
-                FittingMode = FittingModeType.ScaleToFill
+                Size = new Size(344, 192.5f),
+                FittingMode = FittingModeType.ScaleToFill,
+                Opacity = 0f
             };
             NuvioUiComponents.ApplyRoundedCorners(img, 20f);
+            string? primaryUrl = !string.IsNullOrWhiteSpace(captured.Backdrop) ? captured.Backdrop : captured.Poster;
+            string? fallbackUrl = (!string.IsNullOrWhiteSpace(captured.Poster) && !string.Equals(primaryUrl, captured.Poster, StringComparison.OrdinalIgnoreCase))
+                ? captured.Poster
+                : null;
             thumbViews[idx] = img;
-            thumbUrls[idx] = captured.Backdrop ?? captured.Poster;
+            thumbUrls[idx] = primaryUrl;
+            thumbFallbacks[idx] = fallbackUrl;
             card.Add(img);
 
+            // Efeito de vidro fosco progressivo igual aos cards de Continuar Assistindo da Home
+            var thumbBlurImg = new ImageView
+            {
+                Position = new Position(0f, 0f),
+                Size = new Size(344f, 194f),
+                FittingMode = FittingModeType.ScaleToFill,
+                Opacity = 0f
+            };
+            NuvioUiComponents.ApplyRoundedCorners(thumbBlurImg, 20f);
+            card.Add(thumbBlurImg);
+            img.ResourceReady += (_, _) =>
+            {
+                try
+                {
+                    var srcUrl = img.ResourceUrl;
+                    if (!string.IsNullOrEmpty(srcUrl))
+                    {
+                        HomeCatalogView.ApplyContinueWatchingFrostBlur(img, thumbBlurImg, srcUrl);
+                    }
+                }
+                catch { }
+            };
+
             card.Add(PlayerVisualHelper.CreateVerticalGradient(
-                0f, 84f, 344f, 110f,
+                0f, 76f, 344f, 118f,
                 NuvioThemeTokens.BottomRadius(20f),
-                (0.0f, Color.Transparent),
-                (1.0f, Color.Black)));
+                (0.00f, Color.Transparent),
+                (0.42f, NuvioThemeTokens.FromHex("#16181E", 0.16f)),
+                (0.74f, NuvioThemeTokens.FromHex("#14161C", 0.40f)),
+                (1.00f, NuvioThemeTokens.FromHex("#12141A", 0.56f))));
 
             var nameLbl = new TextLabel
             {
@@ -2657,7 +2717,7 @@ public sealed class PlayerOverlayView : View
         HydrateAround(0);
     }
 
-    // ── Tray Tab 3: Episódios (Borderless cards directly over player gradient + lazy thumbnail hydration!) ──
+    // ── Tray Tab 3: Episódios (Borderless frosted glass cards + robust lazy thumbnail hydration with fallback!) ──
     private void BuildEpisodesTrayContent()
     {
         if (_currentMeta is null || _currentMeta.Videos.Count == 0) return;
@@ -2672,22 +2732,52 @@ public sealed class PlayerOverlayView : View
 
         var thumbViews = new ImageView[eps.Count];
         var thumbUrls = new string?[eps.Count];
+        var thumbFallbacks = new string?[eps.Count];
         var thumbLoaded = new bool[eps.Count];
 
         void HydrateAround(int centerIdx)
         {
-            int start = Math.Max(0, centerIdx - 2);
-            int end = Math.Min(eps.Count - 1, centerIdx + 6);
+            if (eps.Count == 0) return;
+            var (visFirst, visLast) = row.GetVisibleCardRange(minVisiblePx: 1f);
+            int start = Math.Max(0, centerIdx - 3);
+            int end = Math.Min(eps.Count - 1, centerIdx + 7);
+            if (visFirst >= 0 && visLast >= visFirst)
+            {
+                start = Math.Max(0, Math.Min(start, visFirst - 1));
+                end = Math.Min(eps.Count - 1, Math.Max(end, visLast + 2));
+            }
             for (int idx = start; idx <= end; idx++)
             {
-                if (thumbLoaded[idx] || string.IsNullOrWhiteSpace(thumbUrls[idx])) continue;
+                var imgView = thumbViews[idx];
+                var url = thumbUrls[idx];
+                if (imgView is null || string.IsNullOrWhiteSpace(url)) continue;
+                // Re-tenta automaticamente se o ImageView ficou sem textura ou invisível (paridade DetailView)
+                if (thumbLoaded[idx] && !string.IsNullOrEmpty(imgView.ResourceUrl) && imgView.Opacity >= 0.05f) continue;
                 thumbLoaded[idx] = true;
-                _imageCache.LoadInto(thumbViews[idx], thumbUrls[idx]!, isBackdrop: true, desiredWidth: 344, desiredHeight: 194, fadeInOnLoad: true);
+                _imageCache.LoadInto(imgView, url, isBackdrop: true, desiredWidth: 344, desiredHeight: 194, fadeInOnLoad: true, lowResFallbackUrl: thumbFallbacks[idx]);
+            }
+
+            int preLeftStart = Math.Max(0, start - 3);
+            for (int idx = preLeftStart; idx < start; idx++)
+            {
+                if (!string.IsNullOrWhiteSpace(thumbUrls[idx]))
+                {
+                    _imageCache.Preload(thumbUrls[idx]!, isBackdrop: true, maxWidthHint: 344);
+                }
+            }
+            int preEnd = Math.Min(eps.Count - 1, end + 5);
+            for (int idx = end + 1; idx <= preEnd; idx++)
+            {
+                if (!string.IsNullOrWhiteSpace(thumbUrls[idx]))
+                {
+                    _imageCache.Preload(thumbUrls[idx]!, isBackdrop: true, maxWidthHint: 344);
+                }
             }
         }
 
         int currentIndex = -1;
         View? currentCard = null;
+        var cardBacking = NuvioThemeTokens.FromHex("#121216");
 
         for (int i = 0; i < eps.Count; i++)
         {
@@ -2699,27 +2789,66 @@ public sealed class PlayerOverlayView : View
 
             var card = new NuvioFocusableCard(
                 width: 344f, height: 194f,
-                normalBackground: NuvioThemeTokens.Surface,
-                focusedBackground: NuvioThemeTokens.Surface,
+                normalBackground: cardBacking,
+                focusedBackground: cardBacking,
                 focusRingColor: Color.Transparent,
                 cornerRadius: 20f, focusedScale: 1.07f, borderless: true, enableDepthShadow: true, focusAnimDurationMs: 200);
             NuvioUiComponents.ApplyRoundedCorners(card, 20f);
 
             var img = new ImageView
             {
-                Size = new Size(344, 194),
-                FittingMode = FittingModeType.ScaleToFill
+                Size = new Size(344, 192.5f),
+                FittingMode = FittingModeType.ScaleToFill,
+                Opacity = 0f
             };
             NuvioUiComponents.ApplyRoundedCorners(img, 20f);
+            string? primaryUrl = !string.IsNullOrWhiteSpace(ep.Thumbnail)
+                ? ep.Thumbnail
+                : (!string.IsNullOrWhiteSpace(_currentMeta.Background) ? _currentMeta.Background : _currentMeta.Poster);
+            string? fallbackUrl = null;
+            if (!string.IsNullOrWhiteSpace(_currentMeta.Background) && !string.Equals(primaryUrl, _currentMeta.Background, StringComparison.OrdinalIgnoreCase))
+            {
+                fallbackUrl = _currentMeta.Background;
+            }
+            else if (!string.IsNullOrWhiteSpace(_currentMeta.Poster) && !string.Equals(primaryUrl, _currentMeta.Poster, StringComparison.OrdinalIgnoreCase))
+            {
+                fallbackUrl = _currentMeta.Poster;
+            }
             thumbViews[i] = img;
-            thumbUrls[i] = ep.Thumbnail ?? _currentMeta.Background ?? _currentMeta.Poster;
+            thumbUrls[i] = primaryUrl;
+            thumbFallbacks[i] = fallbackUrl;
             card.Add(img);
 
+            // Efeito de vidro fosco progressivo igual aos cards de Continuar Assistindo da Home
+            var thumbBlurImg = new ImageView
+            {
+                Position = new Position(0f, 0f),
+                Size = new Size(344f, 194f),
+                FittingMode = FittingModeType.ScaleToFill,
+                Opacity = 0f
+            };
+            NuvioUiComponents.ApplyRoundedCorners(thumbBlurImg, 20f);
+            card.Add(thumbBlurImg);
+            img.ResourceReady += (_, _) =>
+            {
+                try
+                {
+                    var srcUrl = img.ResourceUrl;
+                    if (!string.IsNullOrEmpty(srcUrl))
+                    {
+                        HomeCatalogView.ApplyContinueWatchingFrostBlur(img, thumbBlurImg, srcUrl);
+                    }
+                }
+                catch { }
+            };
+
             card.Add(PlayerVisualHelper.CreateVerticalGradient(
-                0f, 84f, 344f, 110f,
+                0f, 76f, 344f, 118f,
                 NuvioThemeTokens.BottomRadius(20f),
-                (0.0f, Color.Transparent),
-                (1.0f, Color.Black)));
+                (0.00f, Color.Transparent),
+                (0.42f, NuvioThemeTokens.FromHex("#16181E", 0.16f)),
+                (0.74f, NuvioThemeTokens.FromHex("#14161C", 0.40f)),
+                (1.00f, NuvioThemeTokens.FromHex("#12141A", 0.56f))));
 
             var statusPrefix = isCurrent ? "● Assistindo · " : (isWatched ? "✓ " : string.Empty);
             var titleLbl = new TextLabel
