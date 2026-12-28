@@ -1015,9 +1015,17 @@ public sealed record MdbListLibraryList
     public string Key { get; init; } = string.Empty;
     public long Id { get; init; }
     public string Name { get; init; } = string.Empty;
-    public string Kind { get; init; } = "personal"; // personal, dynamic, external, liked
+    public string Kind { get; init; } = "personal"; // personal, dynamic, external, liked, trakt, simkl
     public string? Description { get; init; }
     public List<LibraryItem> Items { get; init; } = new();
+}
+
+public sealed record TraktUserStats
+{
+    public int MoviesWatched { get; init; }
+    public int ShowsWatched { get; init; }
+    public int EpisodesWatched { get; init; }
+    public int TotalWatchedHours { get; init; }
 }
 
 public sealed record RememberedStreamSource
@@ -1049,6 +1057,9 @@ public sealed record AppPersistedState
     public List<WatchProgressEntry> WatchProgress { get; init; } = new();
     public List<LibraryItem> LibraryItems { get; init; } = new();
     public List<MdbListLibraryList> MdbListLists { get; init; } = new();
+    public List<MdbListLibraryList> TraktLists { get; init; } = new();
+    public List<MdbListLibraryList> SimklLists { get; init; } = new();
+    public TraktUserStats? TraktStats { get; init; }
     public List<WatchedItemEntry> WatchedItems { get; init; } = new();
     public List<HomeCatalogOrderEntry> HomeCatalogOrder { get; init; } = new();
     public List<SyncedCollectionSummary> Collections { get; init; } = new();

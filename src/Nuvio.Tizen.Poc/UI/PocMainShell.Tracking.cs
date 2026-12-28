@@ -58,7 +58,8 @@ public sealed partial class PocMainShell
             mdbListSession: st.MdbListSession,
             mdbListConfigured: _mdbList.IsConfigured,
             mdbListEnvApiKeyConfigured: !string.IsNullOrWhiteSpace(NuvioBuildConfig.MdbListApiKey),
-            mdbListLists: st.MdbListLists);
+            mdbListLists: st.MdbListLists,
+            traktStats: st.TraktStats);
     }
 
     private async Task StartDebridDeviceAuthFlowAsync(string providerId)
@@ -346,19 +347,30 @@ public sealed partial class PocMainShell
             _store.Update(s => s with { TraktSession = session });
         }
 
-        var snap = await _trakt.PullSyncSnapshotAsync(session).ConfigureAwait(false);
-        var (addedWatched, addedLib, addedPb) = MergeTrackingSnapshot(snap);
-        NuvioDiagnosticsLog.Write("SYNC", $"Trakt sync: +{addedWatched} assistidos, +{addedLib} biblioteca, +{addedPb} em andamento");
+        var snapTask = _trakt.PullSyncSnapshotAsync(session);
+        var listsTask = _trakt.PullUserListsAsync(session);
+        var statsTask = _trakt.GetUserStatsAsync(session);
+        await Task.WhenAll(snapTask, listsTask, statsTask).ConfigureAwait(false);
+        var (addedWatched, addedLib, addedPb) = MergeTrackingSnapshot(snapTask.Result);
+        var traktLists = listsTask.Result;
+        var traktStats = statsTask.Result;
+        _store.Update(s => s with
+        {
+            TraktLists = traktLists,
+            TraktStats = traktStats ?? s.TraktStats
+        });
+        NuvioDiagnosticsLog.Write("SYNC", $"Trakt sync: +{addedWatched} assistidos, +{addedLib} biblioteca, +{addedPb} em andamento, {traktLists.Count} listas");
         if (addedPb > 0 || addedWatched > 0) _ = EnrichContinueWatchingMetadataAsync();
-        if (showToast || addedPb > 0 || addedWatched > 0 || addedLib > 0)
+        if (showToast || addedPb > 0 || addedWatched > 0 || addedLib > 0 || traktLists.Count > 0)
         {
             UiThreadDispatcher.Post(() =>
             {
                 PushHomeDataToUi(_loadedManifests.Count);
                 RefreshLibraryView();
+                BindSettingsViewState();
                 if (showToast)
                 {
-                    _settingsView.SetStatus($"Trakt sincronizado: +{addedWatched} assistidos, +{addedLib} biblioteca, +{addedPb} em andamento.");
+                    _settingsView.SetStatus($"Trakt sincronizado: +{addedWatched} assistidos, +{addedLib} biblioteca, +{addedPb} em andamento, {traktLists.Count} listas.");
                 }
             });
         }
@@ -371,9 +383,13 @@ public sealed partial class PocMainShell
 
         var snap = await _simkl.PullSyncSnapshotAsync(session).ConfigureAwait(false);
         var (addedWatched, addedLib, addedPb) = MergeTrackingSnapshot(snap);
-        NuvioDiagnosticsLog.Write("SYNC", $"Simkl sync: +{addedWatched} assistidos, +{addedLib} biblioteca, +{addedPb} em andamento");
+        if (snap.ExternalLists.Count > 0 || _store.Current.SimklLists.Count > 0)
+        {
+            _store.Update(s => s with { SimklLists = snap.ExternalLists });
+        }
+        NuvioDiagnosticsLog.Write("SYNC", $"Simkl sync: +{addedWatched} assistidos, +{addedLib} biblioteca, +{addedPb} em andamento, {snap.ExternalLists.Count} listas");
         if (addedPb > 0 || addedWatched > 0) _ = EnrichContinueWatchingMetadataAsync();
-        if (showToast || addedPb > 0 || addedWatched > 0 || addedLib > 0)
+        if (showToast || addedPb > 0 || addedWatched > 0 || addedLib > 0 || snap.ExternalLists.Count > 0)
         {
             UiThreadDispatcher.Post(() =>
             {
@@ -381,7 +397,7 @@ public sealed partial class PocMainShell
                 RefreshLibraryView();
                 if (showToast)
                 {
-                    _settingsView.SetStatus($"Simkl sincronizado: +{addedWatched} assistidos, +{addedLib} biblioteca, +{addedPb} em andamento.");
+                    _settingsView.SetStatus($"Simkl sincronizado: +{addedWatched} assistidos, +{addedLib} biblioteca, +{addedPb} em andamento, {snap.ExternalLists.Count} listas.");
                 }
             });
         }
@@ -390,21 +406,23 @@ public sealed partial class PocMainShell
     private async Task DisconnectTraktAsync()
     {
         var cur = _store.Current.TraktSession;
-        _store.Update(s => s with { TraktSession = null });
+        _store.Update(s => s with { TraktSession = null, TraktLists = new List<MdbListLibraryList>(), TraktStats = null });
         await _trakt.RevokeAsync(cur).ConfigureAwait(false);
         UiThreadDispatcher.Post(() =>
         {
             BindSettingsViewState();
+            RefreshLibraryView();
             _settingsView.SetStatus("Trakt desconectado.");
         });
     }
 
     private Task DisconnectSimklAsync()
     {
-        _store.Update(s => s with { SimklSession = null });
+        _store.Update(s => s with { SimklSession = null, SimklLists = new List<MdbListLibraryList>() });
         UiThreadDispatcher.Post(() =>
         {
             BindSettingsViewState();
+            RefreshLibraryView();
             _settingsView.SetStatus("Simkl desconectado.");
         });
         return Task.CompletedTask;
@@ -544,19 +562,48 @@ public sealed partial class PocMainShell
 
     private async Task ClearMdbListPlaybackAsync(string contentId, string contentType, int? season, int? episode)
     {
-        try
+        var st = _store.Current;
+        if (st.MdbListSession is { IsAuthenticated: true } mdbSess)
         {
-            var mdbSess = _store.Current.MdbListSession;
-            if (mdbSess is not { IsAuthenticated: true }) return;
-            var valid = await _mdbList.EnsureValidSessionAsync(mdbSess).ConfigureAwait(false);
-            if (valid is null) return;
-            if (!ReferenceEquals(valid, mdbSess)) _store.Update(s => s with { MdbListSession = valid });
-            bool ok = await _mdbList.ClearPlaybackAsync(valid, contentId, contentType, season, episode).ConfigureAwait(false);
-            NuvioDiagnosticsLog.Write("MDBLIST", $"ClearPlayback {contentId} (S{season}E{episode}) -> {(ok ? "OK" : "FAIL")}");
+            try
+            {
+                var valid = await _mdbList.EnsureValidSessionAsync(mdbSess).ConfigureAwait(false);
+                if (valid is not null)
+                {
+                    if (!ReferenceEquals(valid, mdbSess)) _store.Update(s => s with { MdbListSession = valid });
+                    bool ok = await _mdbList.ClearPlaybackAsync(valid, contentId, contentType, season, episode).ConfigureAwait(false);
+                    NuvioDiagnosticsLog.Write("MDBLIST", $"ClearPlayback {contentId} (S{season}E{episode}) -> {(ok ? "OK" : "FAIL")}");
+                }
+            }
+            catch (Exception ex)
+            {
+                NuvioDiagnosticsLog.Write("MDBLIST", $"ClearPlayback exceção: {ex.Message}");
+            }
         }
-        catch (Exception ex)
+
+        if (st.TraktSession is { IsAuthenticated: true } traktSess)
         {
-            NuvioDiagnosticsLog.Write("MDBLIST", $"ClearPlayback exceção: {ex.Message}");
+            try
+            {
+                var valid = await _trakt.EnsureValidSessionAsync(traktSess).ConfigureAwait(false);
+                if (valid is not null)
+                {
+                    if (!ReferenceEquals(valid, traktSess)) _store.Update(s => s with { TraktSession = valid });
+                    bool ok = await _trakt.ClearPlaybackAsync(valid, contentId, contentType, season, episode).ConfigureAwait(false);
+                    NuvioDiagnosticsLog.Write("SYNC", $"Trakt ClearPlayback {contentId} (S{season}E{episode}) -> {(ok ? "OK" : "FAIL")}");
+                }
+            }
+            catch { /* ignore */ }
+        }
+
+        if (st.SimklSession is { IsAuthenticated: true } simklSess)
+        {
+            try
+            {
+                bool ok = await _simkl.ClearPlaybackAsync(simklSess, contentId, contentType, season, episode).ConfigureAwait(false);
+                NuvioDiagnosticsLog.Write("SYNC", $"Simkl ClearPlayback {contentId} (S{season}E{episode}) -> {(ok ? "OK" : "FAIL")}");
+            }
+            catch { /* ignore */ }
         }
     }
 

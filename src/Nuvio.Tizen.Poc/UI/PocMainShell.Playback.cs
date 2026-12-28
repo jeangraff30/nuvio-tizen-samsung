@@ -1326,7 +1326,8 @@ public sealed partial class PocMainShell
             var skipImdbId = contentId.StartsWith("tt", StringComparison.OrdinalIgnoreCase)
                 ? contentId
                 : (_currentMeta?.ImdbId is { Length: > 2 } mid && mid.StartsWith("tt", StringComparison.OrdinalIgnoreCase) ? mid : null);
-            if (_currentEpisode?.Episode is > 0 && (!string.IsNullOrEmpty(skipImdbId) || !string.IsNullOrEmpty(contentId)))
+            if ((_currentEpisode?.Episode is > 0 && (!string.IsNullOrEmpty(skipImdbId) || !string.IsNullOrEmpty(contentId))) ||
+                (_currentEpisode is null && !string.IsNullOrEmpty(skipImdbId)))
             {
                 _ = FetchAndApplyIntroSegmentAsync(
                     contentId,

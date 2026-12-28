@@ -516,10 +516,19 @@ public sealed partial class PocMainShell
 
     private async Task LoadDetailRecommendationsAsync(MetaDetail meta, long detailGen, CancellationToken ct)
     {
-        if (!_tmdb.IsConfigured) return;
         try
         {
-            var recs = await _tmdb.GetRecommendationsAsync(meta.Type, meta.Id, meta.ImdbId, "pt-BR", ct).ConfigureAwait(false);
+            var recs = _tmdb.IsConfigured
+                ? await _tmdb.GetRecommendationsAsync(meta.Type, meta.Id, meta.ImdbId, "pt-BR", ct).ConfigureAwait(false)
+                : new List<CatalogItem>();
+            if (recs.Count == 0 && _trakt.IsConfigured)
+            {
+                recs = await _trakt.GetRelatedAsync(!string.IsNullOrWhiteSpace(meta.ImdbId) ? meta.ImdbId! : meta.Id, meta.Type, limit: 16, ct).ConfigureAwait(false);
+            }
+            if (recs.Count == 0 && _simkl.IsConfigured)
+            {
+                recs = await _simkl.GetRelatedAsync(!string.IsNullOrWhiteSpace(meta.ImdbId) ? meta.ImdbId! : meta.Id, meta.Type, limit: 16, ct).ConfigureAwait(false);
+            }
             ct.ThrowIfCancellationRequested();
             if (Volatile.Read(ref _detailGeneration) != detailGen) return;
             if (recs.Count > 0)

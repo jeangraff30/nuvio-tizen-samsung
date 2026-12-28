@@ -29,6 +29,7 @@ public sealed record TrackingSyncSnapshot
     public List<WatchedItemEntry> WatchedItems { get; init; } = new();
     public List<LibraryItem> WatchlistItems { get; init; } = new();
     public List<WatchProgressEntry> PlaybackProgress { get; init; } = new();
+    public List<MdbListLibraryList> ExternalLists { get; init; } = new();
 }
 
 /// <summary>
@@ -443,6 +444,229 @@ public sealed class TraktClient
         {
             return false;
         }
+    }
+
+    /// <summary>Remove progresso do Continue Assistindo no Trakt (DELETE /sync/playback/{id}).</summary>
+    public async Task<bool> ClearPlaybackAsync(
+        TraktAuthSession session,
+        string contentId,
+        string contentType,
+        int? season = null,
+        int? episode = null,
+        CancellationToken ct = default)
+    {
+        if (!IsConfigured || !session.IsAuthenticated || string.IsNullOrWhiteSpace(contentId)) return false;
+        try
+        {
+            bool isSeries = contentType.Equals("series", StringComparison.OrdinalIgnoreCase);
+            string playbackType = isSeries ? "episodes" : "movies";
+            using var getReq = CreateRequest(HttpMethod.Get, $"/sync/playback/{playbackType}?limit=100", session.AccessToken, null);
+            using var getResp = await _http.SendAsync(getReq, ct).ConfigureAwait(false);
+            if (!getResp.IsSuccessStatusCode) return false;
+
+            var arr = JsonNode.Parse(await getResp.Content.ReadAsStringAsync(ct).ConfigureAwait(false)) as JsonArray;
+            if (arr is null) return false;
+
+            var cleanTarget = contentId.Trim().Split(':')[0];
+            var matchedIds = new List<long>();
+            foreach (var node in arr.OfType<JsonObject>())
+            {
+                long pbId = node["id"]?.GetValue<long?>() ?? 0;
+                if (pbId <= 0) continue;
+                if (isSeries && node["show"] is JsonObject show && node["episode"] is JsonObject ep)
+                {
+                    var showId = ExtractPrimaryId(show["ids"] as JsonObject);
+                    if (!string.Equals(showId, cleanTarget, StringComparison.OrdinalIgnoreCase)) continue;
+                    int sNum = ep["season"]?.GetValue<int?>() ?? 0;
+                    int eNum = ep["number"]?.GetValue<int?>() ?? 0;
+                    if ((season is null or <= 0 || sNum == season.Value) && (episode is null or <= 0 || eNum == episode.Value))
+                    {
+                        matchedIds.Add(pbId);
+                    }
+                }
+                else if (!isSeries && node["movie"] is JsonObject movie)
+                {
+                    var movieId = ExtractPrimaryId(movie["ids"] as JsonObject);
+                    if (string.Equals(movieId, cleanTarget, StringComparison.OrdinalIgnoreCase))
+                    {
+                        matchedIds.Add(pbId);
+                    }
+                }
+            }
+
+            bool anyOk = false;
+            foreach (var pbId in matchedIds)
+            {
+                using var delReq = CreateRequest(HttpMethod.Delete, $"/sync/playback/{pbId}", session.AccessToken, null);
+                using var delResp = await _http.SendAsync(delReq, ct).ConfigureAwait(false);
+                if (delResp.IsSuccessStatusCode || delResp.StatusCode == HttpStatusCode.NotFound) anyOk = true;
+            }
+            return anyOk;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Busca estatísticas do usuário no Trakt (/users/me/stats).</summary>
+    public async Task<TraktUserStats?> GetUserStatsAsync(TraktAuthSession session, CancellationToken ct = default)
+    {
+        if (!IsConfigured || !session.IsAuthenticated) return null;
+        try
+        {
+            using var req = CreateRequest(HttpMethod.Get, "/users/me/stats", session.AccessToken, null);
+            using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode) return null;
+            var root = JsonNode.Parse(await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false)) as JsonObject;
+            if (root is null) return null;
+            int movies = root["movies"]?["watched"]?.GetValue<int?>() ?? 0;
+            int shows = root["shows"]?["watched"]?.GetValue<int?>() ?? 0;
+            int episodes = root["episodes"]?["watched"]?.GetValue<int?>() ?? 0;
+            int movieMins = root["movies"]?["minutes"]?.GetValue<int?>() ?? 0;
+            int epMins = root["episodes"]?["minutes"]?.GetValue<int?>() ?? 0;
+            return new TraktUserStats
+            {
+                MoviesWatched = movies,
+                ShowsWatched = shows,
+                EpisodesWatched = episodes,
+                TotalWatchedHours = (movieMins + epMins) / 60
+            };
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Sincroniza listas pessoais do usuário no Trakt (/users/me/lists + /items).</summary>
+    public async Task<List<MdbListLibraryList>> PullUserListsAsync(TraktAuthSession session, CancellationToken ct = default)
+    {
+        var result = new List<MdbListLibraryList>();
+        if (!IsConfigured || !session.IsAuthenticated) return result;
+        try
+        {
+            using var req = CreateRequest(HttpMethod.Get, "/users/me/lists", session.AccessToken, null);
+            using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode) return result;
+            var arr = JsonNode.Parse(await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false)) as JsonArray;
+            if (arr is null) return result;
+
+            foreach (var listObj in arr.OfType<JsonObject>().Take(8))
+            {
+                long listId = listObj["ids"]?["trakt"]?.GetValue<long?>() ?? 0;
+                var slug = listObj["ids"]?["slug"]?.GetValue<string>() ?? listId.ToString();
+                var name = listObj["name"]?.GetValue<string>()?.Trim();
+                if (listId <= 0 || string.IsNullOrWhiteSpace(name)) continue;
+
+                var items = await PullSingleListItemsAsync(session.AccessToken, slug, ct).ConfigureAwait(false);
+                result.Add(new MdbListLibraryList
+                {
+                    Key = $"trakt:list:{listId}",
+                    Id = listId,
+                    Name = $"Trakt · {name}",
+                    Kind = "trakt",
+                    Description = listObj["description"]?.GetValue<string>(),
+                    Items = items
+                });
+            }
+        }
+        catch { /* ignore */ }
+        return result;
+    }
+
+    private async Task<List<LibraryItem>> PullSingleListItemsAsync(string accessToken, string slug, CancellationToken ct)
+    {
+        var items = new List<LibraryItem>();
+        try
+        {
+            using var req = CreateRequest(HttpMethod.Get, $"/users/me/lists/{Uri.EscapeDataString(slug)}/items", accessToken, null);
+            using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode) return items;
+            var arr = JsonNode.Parse(await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false)) as JsonArray;
+            if (arr is null) return items;
+            foreach (var entry in arr.OfType<JsonObject>())
+            {
+                var type = entry["type"]?.GetValue<string>() ?? string.Empty;
+                long ts = ParseIsoToMs(entry["listed_at"]?.GetValue<string>());
+                if (type.Equals("movie", StringComparison.OrdinalIgnoreCase) && entry["movie"] is JsonObject mv)
+                {
+                    var id = ExtractPrimaryId(mv["ids"] as JsonObject);
+                    if (!string.IsNullOrWhiteSpace(id))
+                    {
+                        items.Add(new LibraryItem { Id = id, Type = "movie", Name = mv["title"]?.GetValue<string>() ?? id, AddedAtMs = ts });
+                    }
+                }
+                else if (type.Equals("show", StringComparison.OrdinalIgnoreCase) && entry["show"] is JsonObject sh)
+                {
+                    var id = ExtractPrimaryId(sh["ids"] as JsonObject);
+                    if (!string.IsNullOrWhiteSpace(id))
+                    {
+                        items.Add(new LibraryItem { Id = id, Type = "series", Name = sh["title"]?.GetValue<string>() ?? id, AddedAtMs = ts });
+                    }
+                }
+            }
+        }
+        catch { /* ignore */ }
+        return items;
+    }
+
+    /// <summary>Define ou remove nota do usuário (1-10; 0 remove) via /sync/ratings.</summary>
+    public async Task<bool> SetUserRatingAsync(TraktAuthSession session, string contentId, string contentType, int rating, CancellationToken ct = default)
+    {
+        if (!IsConfigured || !session.IsAuthenticated || string.IsNullOrWhiteSpace(contentId)) return false;
+        var ids = BuildIdsObject(contentId);
+        if (ids.Count == 0) return false;
+        try
+        {
+            bool isSeries = contentType.Equals("series", StringComparison.OrdinalIgnoreCase);
+            var mediaObj = new JsonObject { ["ids"] = ids };
+            string endpoint = rating is >= 1 and <= 10 ? "/sync/ratings" : "/sync/ratings/remove";
+            if (rating is >= 1 and <= 10) mediaObj["rating"] = rating;
+            var payload = new JsonObject { [isSeries ? "shows" : "movies"] = new JsonArray { mediaObj } };
+            using var req = CreateRequest(HttpMethod.Post, endpoint, session.AccessToken, payload.ToJsonString());
+            using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
+            return resp.IsSuccessStatusCode;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Busca títulos relacionados no Trakt (/movies/{id}/related ou /shows/{id}/related).</summary>
+    public async Task<List<CatalogItem>> GetRelatedAsync(string contentId, string contentType, int limit = 16, CancellationToken ct = default)
+    {
+        var list = new List<CatalogItem>();
+        if (!IsConfigured || string.IsNullOrWhiteSpace(contentId)) return list;
+        var cleanId = contentId.Trim().Split(':')[0];
+        if (!cleanId.StartsWith("tt", StringComparison.OrdinalIgnoreCase)) return list;
+        try
+        {
+            bool isSeries = contentType.Equals("series", StringComparison.OrdinalIgnoreCase);
+            var path = $"/{(isSeries ? "shows" : "movies")}/{Uri.EscapeDataString(cleanId)}/related?limit={Math.Clamp(limit, 1, 20)}";
+            using var req = CreateRequest(HttpMethod.Get, path, accessToken: null, jsonBody: null);
+            using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode) return list;
+            var arr = JsonNode.Parse(await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false)) as JsonArray;
+            if (arr is null) return list;
+            foreach (var obj in arr.OfType<JsonObject>())
+            {
+                var id = ExtractPrimaryId(obj["ids"] as JsonObject);
+                var title = obj["title"]?.GetValue<string>();
+                if (string.IsNullOrWhiteSpace(id) || string.IsNullOrWhiteSpace(title)) continue;
+                var year = obj["year"]?.GetValue<int?>();
+                list.Add(new CatalogItem
+                {
+                    Id = id,
+                    Type = isSeries ? "series" : "movie",
+                    Name = title,
+                    ReleaseInfo = year is > 1900 ? year.Value.ToString() : null
+                });
+            }
+        }
+        catch { /* ignore */ }
+        return list;
     }
 
     public async Task<TrackingSyncSnapshot> PullSyncSnapshotAsync(TraktAuthSession session, CancellationToken ct = default)

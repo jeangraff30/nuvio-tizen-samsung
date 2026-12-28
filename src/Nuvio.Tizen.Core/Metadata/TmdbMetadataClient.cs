@@ -18,6 +18,7 @@ public sealed class TmdbMetadataClient : IDisposable
 
     private readonly string _apiKey;
     private readonly string _baseUrl;
+    private readonly string _seriesGraphBaseUrl;
     private readonly HttpClient _http;
     private readonly bool _ownsHttp;
     private readonly SkipIntroService _skipIntroService;
@@ -83,10 +84,12 @@ public sealed class TmdbMetadataClient : IDisposable
     public TmdbMetadataClient(
         string apiKey,
         HttpClient? httpClient = null,
-        string baseUrl = "https://api.themoviedb.org/3")
+        string baseUrl = "https://api.themoviedb.org/3",
+        string seriesGraphBaseUrl = "https://seriesgraph.com")
     {
         _apiKey = (apiKey ?? string.Empty).Trim();
         _baseUrl = baseUrl.TrimEnd('/');
+        _seriesGraphBaseUrl = (seriesGraphBaseUrl ?? string.Empty).Trim().TrimEnd('/');
         if (httpClient is null)
         {
             _http = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
@@ -792,8 +795,16 @@ public sealed class TmdbMetadataClient : IDisposable
         try
         {
             using var tmdbCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            tmdbCts.CancelAfter(TimeSpan.FromSeconds(3.0));
-            var tasks = seasons.Select(async seasonNum =>
+            tmdbCts.CancelAfter(TimeSpan.FromSeconds(3.5));
+
+            // Paridade com ImdbEpisodeRatingsRepository (SeriesGraph API: api/shows/{tmdbId}/season-ratings)
+            if (!string.IsNullOrWhiteSpace(_seriesGraphBaseUrl))
+            {
+                await TryFetchSeriesGraphRatingsAsync(tmdbId, result, tmdbCts.Token).ConfigureAwait(false);
+            }
+
+            var missingSeasons = seasons.Where(s => videos.Any(v => v.Season == s && !result.ContainsKey((v.Season, v.Episode)))).ToList();
+            var tasks = missingSeasons.Select(async seasonNum =>
             {
                 var url = $"{_baseUrl}/tv/{tmdbId}/season/{seasonNum}?api_key={Uri.EscapeDataString(_apiKey)}&language={Uri.EscapeDataString(language)}";
                 try
@@ -836,6 +847,42 @@ public sealed class TmdbMetadataClient : IDisposable
             _episodeRatingsCache[tmdbId] = result;
         }
         return result;
+    }
+
+    private async Task TryFetchSeriesGraphRatingsAsync(
+        int tmdbId,
+        Dictionary<(int Season, int Episode), string> target,
+        CancellationToken ct)
+    {
+        try
+        {
+            var url = $"{_seriesGraphBaseUrl}/api/shows/{tmdbId}/season-ratings";
+            using var resp = await SendThrottledGetAsync(url, ct).ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode) return;
+            var json = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            if (JsonNode.Parse(json) is not JsonArray seasonsArr) return;
+            foreach (var seasonNode in seasonsArr.OfType<JsonObject>())
+            {
+                if (seasonNode["episodes"] is not JsonArray epsArr) continue;
+                foreach (var epNode in epsArr.OfType<JsonObject>())
+                {
+                    int s = epNode["season_number"]?.GetValue<int?>() ?? -1;
+                    int e = epNode["episode_number"]?.GetValue<int?>() ?? -1;
+                    double vote = epNode["vote_average"]?.GetValue<double?>() ?? 0d;
+                    if (s >= 0 && e > 0 && vote > 0d)
+                    {
+                        lock (target)
+                        {
+                            target[(s, e)] = vote.ToString("0.0", CultureInfo.InvariantCulture);
+                        }
+                    }
+                }
+            }
+        }
+        catch
+        {
+            // Best-effort SeriesGraph fallback to TMDb season ratings
+        }
     }
 
     public static readonly (int Id, string Name)[] CuratedCollectionPresets =

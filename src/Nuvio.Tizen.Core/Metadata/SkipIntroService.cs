@@ -43,8 +43,6 @@ public sealed class SkipIntroService
         string? animeSkipClientId = null,
         CancellationToken ct = default)
     {
-        if (episode is not > 0) return new List<IntroSkipSegment>();
-
         string normalizedContent = (contentId ?? string.Empty).Trim();
         string normalizedImdb = (imdbId ?? string.Empty).Trim();
         if (!normalizedImdb.StartsWith("tt", StringComparison.OrdinalIgnoreCase) &&
@@ -53,10 +51,18 @@ public sealed class SkipIntroService
             normalizedImdb = normalizedContent.Split(':')[0];
         }
 
-        int ep = episode.Value;
+        bool isMovie = episode is not > 0;
+        if (isMovie && string.IsNullOrWhiteSpace(normalizedImdb))
+        {
+            return new List<IntroSkipSegment>();
+        }
+
+        int ep = episode ?? 0;
         int? s = season is > 0 ? season : null;
         string cleanClientId = (animeSkipClientId ?? string.Empty).Trim();
-        string cacheKey = $"{normalizedContent}|{normalizedImdb}|S{s ?? 0}E{ep}|{(animeSkipEnabled ? 1 : 0)}|{(cleanClientId.Length > 0 ? 1 : 0)}";
+        string cacheKey = isMovie
+            ? $"movie|{normalizedImdb}"
+            : $"{normalizedContent}|{normalizedImdb}|S{s ?? 0}E{ep}|{(animeSkipEnabled ? 1 : 0)}|{(cleanClientId.Length > 0 ? 1 : 0)}";
         if (_segmentCache.TryGetValue(cacheKey, out var cached))
         {
             return cached;
@@ -68,9 +74,16 @@ public sealed class SkipIntroService
             timeoutCts.CancelAfter(TimeSpan.FromSeconds(8));
             var linkedCt = timeoutCts.Token;
 
+            if (isMovie)
+            {
+                var movieSegs = await FetchFromIntroDbAsync(normalizedImdb, season: null, episode: null, isMovie: true, linkedCt).ConfigureAwait(false);
+                if (movieSegs.Count > 0) _segmentCache[cacheKey] = movieSegs;
+                return movieSegs;
+            }
+
             // 1. Dispara IntroDB em paralelo se houver IMDb + temporada
             Task<List<IntroSkipSegment>> introDbTask = !string.IsNullOrWhiteSpace(normalizedImdb) && s is > 0
-                ? FetchFromIntroDbAsync(normalizedImdb, s.Value, ep, linkedCt)
+                ? FetchFromIntroDbAsync(normalizedImdb, s.Value, ep, isMovie: false, linkedCt)
                 : Task.FromResult(new List<IntroSkipSegment>());
 
             // 2. Resolve IDs de anime (MAL + AniList) a partir de kitsu:/mal:/anilist:/tt...
@@ -85,7 +98,7 @@ public sealed class SkipIntroService
                 !string.IsNullOrWhiteSpace(animeIds?.ImdbId) &&
                 s is > 0)
             {
-                introDbTask = FetchFromIntroDbAsync(animeIds!.ImdbId!, s.Value, ep, linkedCt);
+                introDbTask = FetchFromIntroDbAsync(animeIds!.ImdbId!, s.Value, ep, isMovie: false, linkedCt);
             }
 
             Task<List<IntroSkipSegment>> aniSkipTask = animeSkipEnabled && !string.IsNullOrWhiteSpace(animeIds?.MalId)
@@ -216,12 +229,14 @@ public sealed class SkipIntroService
         }
     }
 
-    private async Task<List<IntroSkipSegment>> FetchFromIntroDbAsync(string imdbId, int season, int episode, CancellationToken ct)
+    private async Task<List<IntroSkipSegment>> FetchFromIntroDbAsync(string imdbId, int? season, int? episode, bool isMovie, CancellationToken ct)
     {
         var results = new List<IntroSkipSegment>();
         try
         {
-            var url = $"{IntroDbBaseUrl}/segments?imdb_id={Uri.EscapeDataString(imdbId)}&season={season}&episode={episode}";
+            var url = isMovie
+                ? $"{IntroDbBaseUrl}/segments?imdb_id={Uri.EscapeDataString(imdbId)}&is_movie=true"
+                : $"{IntroDbBaseUrl}/segments?imdb_id={Uri.EscapeDataString(imdbId)}&season={season}&episode={episode}";
             using var resp = await _http.GetAsync(url, ct).ConfigureAwait(false);
             if (resp.IsSuccessStatusCode)
             {
@@ -232,16 +247,20 @@ public sealed class SkipIntroService
                     TryAddIntroDbSegment(results, obj["intro"] as JsonObject, "intro", "Pular Abertura");
                     TryAddIntroDbSegment(results, obj["outro"] as JsonObject, "outro", "Pular Encerramento");
                     TryAddIntroDbSegment(results, obj["credits"] as JsonObject, "credits", "Pular Créditos");
+                    TryAddIntroDbSegment(results, obj["post_credits"] as JsonObject, "post_credits", "Pular Pós-Créditos");
                 }
                 if (results.Count > 0) return results;
             }
 
-            var introUrl = $"{IntroDbBaseUrl}/intro?imdb_id={Uri.EscapeDataString(imdbId)}&season={season}&episode={episode}";
-            using var introResp = await _http.GetAsync(introUrl, ct).ConfigureAwait(false);
-            if (introResp.IsSuccessStatusCode)
+            if (!isMovie && season is > 0 && episode is > 0)
             {
-                var introObj = JsonNode.Parse(await introResp.Content.ReadAsStringAsync(ct).ConfigureAwait(false))?.AsObject();
-                TryAddIntroDbSegment(results, introObj, "intro", "Pular Abertura");
+                var introUrl = $"{IntroDbBaseUrl}/intro?imdb_id={Uri.EscapeDataString(imdbId)}&season={season}&episode={episode}";
+                using var introResp = await _http.GetAsync(introUrl, ct).ConfigureAwait(false);
+                if (introResp.IsSuccessStatusCode)
+                {
+                    var introObj = JsonNode.Parse(await introResp.Content.ReadAsStringAsync(ct).ConfigureAwait(false))?.AsObject();
+                    TryAddIntroDbSegment(results, introObj, "intro", "Pular Abertura");
+                }
             }
         }
         catch { }
@@ -482,6 +501,7 @@ public sealed class SkipIntroService
     {
         "op" or "mixed-op" or "intro" => ("intro", "Pular Abertura"),
         "ed" or "mixed-ed" or "outro" or "credits" or "ending" => ("outro", "Pular Encerramento"),
+        "post_credits" => ("post_credits", "Pular Pós-Créditos"),
         "recap" => ("recap", "Pular Recap"),
         _ => (null, string.Empty)
     };
@@ -490,6 +510,7 @@ public sealed class SkipIntroService
     {
         "intro" or "op" or "mixed-op" => "opening",
         "outro" or "ed" or "mixed-ed" or "credits" or "ending" => "ending",
+        "post_credits" => "post_credits",
         "recap" => "recap",
         _ => null
     };

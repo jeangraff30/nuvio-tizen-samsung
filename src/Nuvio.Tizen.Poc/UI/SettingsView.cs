@@ -46,6 +46,7 @@ public sealed class SettingsView : View
     private bool _mdbListConfigured;
     private bool _mdbListEnvApiKeyConfigured;
     private IReadOnlyList<MdbListLibraryList> _mdbListLists = Array.Empty<MdbListLibraryList>();
+    private TraktUserStats? _traktStats;
     private bool _animeSkipEnvClientConfigured;
     private LanServerStateSnapshot? _lanServerState;
     private DebridKeys _debridKeys = new();
@@ -253,12 +254,14 @@ public sealed class SettingsView : View
         MdbListAuthSession? mdbListSession = null,
         bool mdbListConfigured = false,
         bool mdbListEnvApiKeyConfigured = false,
-        IReadOnlyList<MdbListLibraryList>? mdbListLists = null)
+        IReadOnlyList<MdbListLibraryList>? mdbListLists = null,
+        TraktUserStats? traktStats = null)
     {
         _settings = settings;
         _traktSession = traktSession;
         _simklSession = simklSession;
         _mdbListSession = mdbListSession;
+        _traktStats = traktStats;
         _traktConfigured = traktConfigured;
         _simklConfigured = simklConfigured;
         _mdbListConfigured = mdbListConfigured;
@@ -431,16 +434,24 @@ public sealed class SettingsView : View
         {
             if (_traktSession?.IsAuthenticated == true)
             {
+                var traktChoices = new List<PickerChoice>
+                {
+                    new PickerChoice("Sincronizar agora", "Puxar assistidos, watchlist, listas e estatísticas", "sync"),
+                    new PickerChoice(_settings.TraktScrobbleEnabled ? "Scrobble automático: Ativado" : "Scrobble automático: Desativado", "Enviar início, pausa e conclusão do player", "toggle_scrobble")
+                };
+                if (_traktStats is not null)
+                {
+                    traktChoices.Add(new PickerChoice(
+                        $"Estatísticas: {_traktStats.TotalWatchedHours}h assistidas",
+                        $"{_traktStats.MoviesWatched} filmes · {_traktStats.ShowsWatched} séries · {_traktStats.EpisodesWatched} episódios",
+                        "stats"));
+                }
+                traktChoices.Add(new PickerChoice("Desconectar Trakt", "Revogar token e sair da conta Trakt", "disconnect"));
                 OpenSubPicker(
                     $"Trakt (@{_traktSession.Username})",
                     "user",
                     _settings.TraktScrobbleEnabled ? "scrobble_on" : "scrobble_off",
-                    new[]
-                    {
-                        new PickerChoice("Sincronizar agora", "Puxar assistidos e watchlist do Trakt", "sync"),
-                        new PickerChoice(_settings.TraktScrobbleEnabled ? "Scrobble automático: Ativado" : "Scrobble automático: Desativado", "Enviar início, pausa e conclusão do player", "toggle_scrobble"),
-                        new PickerChoice("Desconectar Trakt", "Revogar token e sair da conta Trakt", "disconnect")
-                    },
+                    traktChoices,
                     val =>
                     {
                         if (val == "sync") TraktSyncRequested?.Invoke();

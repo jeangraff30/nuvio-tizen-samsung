@@ -453,6 +453,15 @@ public sealed class SimklClient
         var snapshot = new TrackingSyncSnapshot();
         if (!IsConfigured || !session.IsAuthenticated) return snapshot;
 
+        var statusBuckets = new Dictionary<string, List<LibraryItem>>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["watching"] = new(),
+            ["plantowatch"] = new(),
+            ["hold"] = new(),
+            ["completed"] = new(),
+            ["dropped"] = new()
+        };
+
         try
         {
             using var req = CreateRequest(HttpMethod.Get, "/sync/all-items", session.AccessToken, null, "extended=full_anime_seasons&episode_watched_at=yes&include_all_episodes=yes");
@@ -461,6 +470,12 @@ public sealed class SimklClient
 
             var parsed = JsonNode.Parse(await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
             if (parsed is not JsonObject root) return snapshot;
+
+            static string? BuildSimklPosterUrl(JsonObject? mediaObj)
+            {
+                var p = mediaObj?["poster"]?.GetValue<string>();
+                return string.IsNullOrWhiteSpace(p) ? null : $"https://simkl.in/posters/{p}_m.jpg";
+            }
 
             if (root["movies"] is JsonArray movies)
             {
@@ -471,7 +486,13 @@ public sealed class SimklClient
                     var id = ExtractPrimaryId(movie?["ids"]?.AsObject());
                     if (string.IsNullOrWhiteSpace(id)) continue;
                     var title = movie?["title"]?.GetValue<string>() ?? id;
+                    var poster = BuildSimklPosterUrl(movie);
                     long ts = ParseIsoToMs(entry["last_watched_at"]?.GetValue<string>() ?? entry["added_to_watchlist_at"]?.GetValue<string>());
+
+                    if (statusBuckets.TryGetValue(status, out var bucket))
+                    {
+                        bucket.Add(new LibraryItem { Id = id, Type = "movie", Name = title, Poster = poster, AddedAtMs = ts });
+                    }
 
                     if (status.Equals("completed", StringComparison.OrdinalIgnoreCase))
                     {
@@ -490,6 +511,7 @@ public sealed class SimklClient
                             Id = id,
                             Type = "movie",
                             Name = title,
+                            Poster = poster,
                             AddedAtMs = ts
                         });
                     }
@@ -502,17 +524,23 @@ public sealed class SimklClient
                 foreach (var entry in shows.OfType<JsonObject>())
                 {
                     var status = entry["status"]?.GetValue<string>() ?? string.Empty;
+                    var show = (entry["show"] ?? entry["anime"])?.AsObject();
+                    var id = ExtractPrimaryId(show?["ids"]?.AsObject());
+                    if (string.IsNullOrWhiteSpace(id)) continue;
+                    var title = show?["title"]?.GetValue<string>() ?? id;
+                    var poster = BuildSimklPosterUrl(show);
+                    long ts = ParseIsoToMs(entry["last_watched_at"]?.GetValue<string>() ?? entry["added_to_watchlist_at"]?.GetValue<string>());
+
+                    if (statusBuckets.TryGetValue(status, out var bucket))
+                    {
+                        bucket.Add(new LibraryItem { Id = id, Type = "series", Name = title, Poster = poster, AddedAtMs = ts });
+                    }
+
                     if (status.Equals("dropped", StringComparison.OrdinalIgnoreCase) ||
                         status.Equals("notinteresting", StringComparison.OrdinalIgnoreCase))
                     {
                         continue;
                     }
-
-                    var show = (entry["show"] ?? entry["anime"])?.AsObject();
-                    var id = ExtractPrimaryId(show?["ids"]?.AsObject());
-                    if (string.IsNullOrWhiteSpace(id)) continue;
-                    var title = show?["title"]?.GetValue<string>() ?? id;
-                    long ts = ParseIsoToMs(entry["last_watched_at"]?.GetValue<string>() ?? entry["added_to_watchlist_at"]?.GetValue<string>());
 
                     if (status.Equals("plantowatch", StringComparison.OrdinalIgnoreCase))
                     {
@@ -521,6 +549,7 @@ public sealed class SimklClient
                             Id = id,
                             Type = "series",
                             Name = title,
+                            Poster = poster,
                             AddedAtMs = ts
                         });
                     }
@@ -643,7 +672,141 @@ public sealed class SimklClient
         }
         catch { /* ignore */ }
 
+        var simklLabels = new (string Key, string Label)[]
+        {
+            ("watching", "Simkl · Assistindo"),
+            ("plantowatch", "Simkl · Quero Ver"),
+            ("hold", "Simkl · Em Espera"),
+            ("completed", "Simkl · Concluídos"),
+            ("dropped", "Simkl · Abandonados")
+        };
+        long bucketId = 1;
+        foreach (var (sKey, label) in simklLabels)
+        {
+            if (statusBuckets.TryGetValue(sKey, out var items) && items.Count > 0)
+            {
+                snapshot.ExternalLists.Add(new MdbListLibraryList
+                {
+                    Key = $"simkl:status:{sKey}",
+                    Id = bucketId++,
+                    Name = label,
+                    Kind = "simkl",
+                    Items = items
+                });
+            }
+        }
+
         return snapshot;
+    }
+
+    /// <summary>Remove progresso do Continue Assistindo no Simkl (DELETE /sync/playback/{id}).</summary>
+    public async Task<bool> ClearPlaybackAsync(
+        SimklAuthSession session,
+        string contentId,
+        string contentType,
+        int? season = null,
+        int? episode = null,
+        CancellationToken ct = default)
+    {
+        if (!IsConfigured || !session.IsAuthenticated || string.IsNullOrWhiteSpace(contentId)) return false;
+        try
+        {
+            using var getReq = CreateRequest(HttpMethod.Get, "/sync/playback", session.AccessToken, null);
+            using var getResp = await _http.SendAsync(getReq, ct).ConfigureAwait(false);
+            if (!getResp.IsSuccessStatusCode) return false;
+            var arr = JsonNode.Parse(await getResp.Content.ReadAsStringAsync(ct).ConfigureAwait(false)) as JsonArray;
+            if (arr is null) return false;
+
+            bool isSeries = contentType.Equals("series", StringComparison.OrdinalIgnoreCase);
+            var cleanTarget = contentId.Trim().Split(':')[0];
+            bool anyOk = false;
+            foreach (var node in arr.OfType<JsonObject>())
+            {
+                long pbId = node["id"]?.GetValue<long?>() ?? 0;
+                if (pbId <= 0) continue;
+                bool match = false;
+                if (isSeries && node["episode"] is JsonObject ep && (node["show"] as JsonObject ?? node["anime"] as JsonObject) is { } showObj)
+                {
+                    var showId = ExtractPrimaryId(showObj["ids"] as JsonObject);
+                    int sNum = ep["season"]?.GetValue<int?>() ?? 1;
+                    int eNum = ep["episode"]?.GetValue<int?>() ?? ep["number"]?.GetValue<int?>() ?? 0;
+                    match = string.Equals(showId, cleanTarget, StringComparison.OrdinalIgnoreCase) &&
+                            (season is null or <= 0 || sNum == season.Value) &&
+                            (episode is null or <= 0 || eNum == episode.Value);
+                }
+                else if (!isSeries && node["movie"] is JsonObject mv)
+                {
+                    match = string.Equals(ExtractPrimaryId(mv["ids"] as JsonObject), cleanTarget, StringComparison.OrdinalIgnoreCase);
+                }
+                if (!match) continue;
+                using var delReq = CreateRequest(HttpMethod.Delete, $"/sync/playback/{pbId}", session.AccessToken, null);
+                using var delResp = await _http.SendAsync(delReq, ct).ConfigureAwait(false);
+                if (delResp.IsSuccessStatusCode || delResp.StatusCode == HttpStatusCode.NotFound) anyOk = true;
+            }
+            return anyOk;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Busca títulos relacionados no Simkl (users_recommendations + similar, paridade com SimklRelatedService).</summary>
+    public async Task<List<CatalogItem>> GetRelatedAsync(string contentId, string contentType, int limit = 16, CancellationToken ct = default)
+    {
+        var list = new List<CatalogItem>();
+        if (!IsConfigured || string.IsNullOrWhiteSpace(contentId)) return list;
+        try
+        {
+            var clean = contentId.Trim().Split(':')[0];
+            string? searchQuery = null;
+            if (clean.StartsWith("tt", StringComparison.OrdinalIgnoreCase)) searchQuery = $"imdb={Uri.EscapeDataString(clean)}";
+            else if (contentId.StartsWith("tmdb:", StringComparison.OrdinalIgnoreCase)) searchQuery = $"tmdb={Uri.EscapeDataString(contentId[5..].Split(':')[0])}";
+            if (searchQuery is null) return list;
+
+            using var searchReq = CreateRequest(HttpMethod.Get, "/search/id", null, null, searchQuery);
+            using var searchResp = await _http.SendAsync(searchReq, ct).ConfigureAwait(false);
+            if (!searchResp.IsSuccessStatusCode) return list;
+            var searchArr = JsonNode.Parse(await searchResp.Content.ReadAsStringAsync(ct).ConfigureAwait(false)) as JsonArray;
+            var first = searchArr?.OfType<JsonObject>().FirstOrDefault();
+            long simklId = first?["ids"]?["simkl"]?.GetValue<long?>() ?? 0;
+            if (simklId <= 0) return list;
+
+            var rawType = first?["type"]?.GetValue<string>() ?? (contentType.Equals("series", StringComparison.OrdinalIgnoreCase) ? "tv" : "movies");
+            string detailSeg = rawType.Equals("movie", StringComparison.OrdinalIgnoreCase) ? "movies" : (rawType.Equals("anime", StringComparison.OrdinalIgnoreCase) ? "anime" : "tv");
+
+            using var detReq = CreateRequest(HttpMethod.Get, $"/{detailSeg}/{simklId}", null, null, "extended=full");
+            using var detResp = await _http.SendAsync(detReq, ct).ConfigureAwait(false);
+            if (!detResp.IsSuccessStatusCode) return list;
+            var detObj = JsonNode.Parse(await detResp.Content.ReadAsStringAsync(ct).ConfigureAwait(false)) as JsonObject;
+            if (detObj is null) return list;
+
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var arrName in new[] { "users_recommendations", "similar" })
+            {
+                if (detObj[arrName] is not JsonArray relArr) continue;
+                foreach (var rel in relArr.OfType<JsonObject>())
+                {
+                    if (list.Count >= limit) break;
+                    var id = ExtractPrimaryId(rel["ids"] as JsonObject);
+                    var title = rel["title"]?.GetValue<string>() ?? rel["en_title"]?.GetValue<string>();
+                    if (string.IsNullOrWhiteSpace(id) || string.IsNullOrWhiteSpace(title) || !seen.Add(id)) continue;
+                    var p = rel["poster"]?.GetValue<string>();
+                    var itemType = (rel["type"]?.GetValue<string>() ?? rawType).Equals("movie", StringComparison.OrdinalIgnoreCase) ? "movie" : "series";
+                    var year = rel["year"]?.GetValue<int?>();
+                    list.Add(new CatalogItem
+                    {
+                        Id = id,
+                        Type = itemType,
+                        Name = title,
+                        Poster = string.IsNullOrWhiteSpace(p) ? null : $"https://simkl.in/posters/{p}_m.jpg",
+                        ReleaseInfo = year is > 1900 ? year.Value.ToString() : null
+                    });
+                }
+            }
+        }
+        catch { /* ignore */ }
+        return list;
     }
 
     private async Task<(string? Username, long? AccountId, string? AccountType)> FetchUserSettingsAsync(string accessToken, CancellationToken ct)

@@ -568,7 +568,7 @@ public sealed partial class PocMainShell
                 break;
             case ActiveScreen.Library:
                 SetOnlyVisible(_libraryView);
-                _libraryView.UpdateMdbListLists(_store.Current.MdbListLists, _store.Current.Settings.MdbListHiddenListKeys, renderNow: false);
+                _libraryView.UpdateMdbListLists(GetCombinedExternalLibraryLists(_store.Current), _store.Current.Settings.MdbListHiddenListKeys, renderNow: false);
                 _libraryView.UpdateItems(_store.Current.LibraryItems, renderNow: true);
                 _libraryView.EnsureRendered();
                 break;
@@ -894,10 +894,19 @@ public sealed partial class PocMainShell
     private void RefreshAddonsManagerView() =>
         _addonsManagerView.BindAddons(_store.Current, _loadedManifests);
 
+    private static List<MdbListLibraryList> GetCombinedExternalLibraryLists(AppPersistedState st)
+    {
+        var combined = new List<MdbListLibraryList>(st.MdbListLists.Count + st.TraktLists.Count + st.SimklLists.Count);
+        combined.AddRange(st.MdbListLists);
+        combined.AddRange(st.TraktLists);
+        combined.AddRange(st.SimklLists);
+        return combined;
+    }
+
     private void RefreshLibraryView()
     {
         var st = _store.Current;
-        _libraryView.UpdateMdbListLists(st.MdbListLists, st.Settings.MdbListHiddenListKeys, renderNow: false);
+        _libraryView.UpdateMdbListLists(GetCombinedExternalLibraryLists(st), st.Settings.MdbListHiddenListKeys, renderNow: false);
         _libraryView.UpdateItems(st.LibraryItems);
     }
 
