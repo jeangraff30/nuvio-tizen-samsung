@@ -41,6 +41,7 @@ public sealed class PosterImageCache : IDisposable
     private readonly ConcurrentDictionary<string, (float R, float G, float B)> _ambientColorCache = new(StringComparer.Ordinal);
     private readonly ConditionalWeakTable<ImageView, BoxedUrl> _expectedUrlByView = new();
     private readonly ConditionalWeakTable<ImageView, ImageSlotRect> _slotRectByView = new();
+    private readonly ConditionalWeakTable<ImageView, Action<float, float, float, float>> _layoutCallbacks = new();
 
     private int _writesSinceTrim;
     private int _trimRunning;
@@ -425,6 +426,15 @@ public sealed class PosterImageCache : IDisposable
         }, TaskScheduler.Default);
     }
 
+    public void SetLayoutAppliedCallback(ImageView target, Action<float, float, float, float>? callback)
+    {
+        _layoutCallbacks.Remove(target);
+        if (callback is not null)
+        {
+            _layoutCallbacks.Add(target, callback);
+        }
+    }
+
     private ImageSlotRect CaptureOriginalSlot(ImageView target)
     {
         return _slotRectByView.GetValue(target, v => new ImageSlotRect(v.PositionX, v.PositionY, v.SizeWidth, v.SizeHeight));
@@ -468,6 +478,10 @@ public sealed class PosterImageCache : IDisposable
                 target.PixelArea = new RelativeVector4(0f, 0f, 1f, 1f);
                 target.DesiredWidth = Math.Max(1, (int)MathF.Ceiling(fitW));
                 target.DesiredHeight = Math.Max(1, (int)MathF.Ceiling(fitH));
+                if (_layoutCallbacks.TryGetValue(target, out var onLayout))
+                {
+                    onLayout(newX, newY, fitW, fitH);
+                }
             }
             else
             {

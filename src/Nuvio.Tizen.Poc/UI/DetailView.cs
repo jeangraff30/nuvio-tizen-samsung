@@ -1035,11 +1035,12 @@ public sealed class DetailView : View
 
         // Nuvio TV status pill above logo (e.g. "Novo episódio: quarta", "Novo", "Disponível em DD/MM/AAAA")
         var eyebrowText = BuildHeroEyebrowText(meta, isSeries);
+        View? eyebrowPill = null;
         if (!string.IsNullOrWhiteSpace(eyebrowText))
         {
             float pillTextW = Math.Max(72f, NuvioUiComponents.EstimateBoldTextWidth(eyebrowText!, 21f) + 18f);
             float pillW = Math.Min(680f, pillTextW + 44f);
-            var eyebrowPill = new View
+            eyebrowPill = new View
             {
                 Position = new Position(68, Math.Max(120f, 502f - extraDescShift)),
                 Size = new Size(pillW, 44),
@@ -1074,14 +1075,27 @@ public sealed class DetailView : View
                 Size = new Size(440, 134),
                 FittingMode = FittingModeType.ShrinkToFit
             };
+            if (eyebrowPill is not null)
+            {
+                var pillRef = eyebrowPill;
+                _imageCache.SetLayoutAppliedCallback(logoImg, (_, logoY, _, _) =>
+                {
+                    pillRef.PositionY = Math.Max(40f, logoY - 44f - 16f);
+                });
+            }
             _imageCache.LoadInto(logoImg, meta.Logo, isBackdrop: true, desiredWidth: 440, desiredHeight: 134);
             section.Add(logoImg);
         }
         else
         {
+            float titleTopY = Math.Max(218f, 604f - extraDescShift);
+            if (eyebrowPill is not null)
+            {
+                eyebrowPill.PositionY = Math.Max(40f, titleTopY + 20f - 44f - 16f);
+            }
             section.Add(new TextLabel
             {
-                Position = new Position(68, Math.Max(218f, 604f - extraDescShift)),
+                Position = new Position(68, titleTopY),
                 Size = new Size(920, 92),
                 Text = meta.Name.ToUpperInvariant(),
                 FontFamily = NuvioThemeTokens.PrimaryFontFamily,

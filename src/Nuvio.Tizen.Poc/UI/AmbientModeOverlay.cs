@@ -117,6 +117,10 @@ public sealed class AmbientModeOverlay : View
             Size = new Size(520, 154),
             FittingMode = FittingModeType.ShrinkToFit
         };
+        _imageCache.SetLayoutAppliedCallback(_logoImg, (_, logoY, _, _) =>
+        {
+            _metaLabel.PositionY = Math.Max(0f, logoY - 36f - 10f);
+        });
         _logoImg.Hide();
         _infoGroup.Add(_logoImg);
 
@@ -508,6 +512,7 @@ public sealed class AmbientModeOverlay : View
 
         if (!string.IsNullOrWhiteSpace(slide.LogoUrl))
         {
+            _metaLabel.PositionY = 54f;
             _titleFallbackLbl.Hide();
             _logoImg.Show();
             _imageCache.LoadInto(_logoImg, slide.LogoUrl, isBackdrop: true, desiredWidth: 520, desiredHeight: 154);
@@ -516,6 +521,7 @@ public sealed class AmbientModeOverlay : View
         {
             _imageCache.ReleaseFrom(_logoImg);
             _logoImg.Hide();
+            _metaLabel.PositionY = 58f;
             _titleFallbackLbl.Text = slide.Title.ToUpperInvariant();
             _titleFallbackLbl.Show();
         }
