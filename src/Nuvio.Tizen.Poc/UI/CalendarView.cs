@@ -281,11 +281,11 @@ public sealed class CalendarView : View
         _agendaContainer.Hide();
         Add(_agendaContainer);
 
-        _agendaList = new NuvioVerticalList(NuvioThemeTokens.ViewportWidth, 900f, gap: 26f)
+        _agendaList = new NuvioVerticalList(NuvioThemeTokens.ViewportWidth, 900f, gap: 18f)
         {
             Position = new Position(0, 174f),
-            DefaultTopPadding = 22f,
-            FirstRowTopPadding = 12f
+            DefaultTopPadding = 16f,
+            FirstRowTopPadding = 8f
         };
         _agendaContainer.Add(_agendaList);
 
@@ -950,33 +950,34 @@ public sealed class CalendarView : View
 
         if (_days.Count == 0) return;
 
+        const float headerBlockH = 56f;
         foreach (var day in _days)
         {
-            // Host com largura total para preservar PaddingLeft=104f (AddEntry sobrescreve view.Position.X para 0)
-            var headerHost = new View
-            {
-                Size = new Size(NuvioThemeTokens.ViewportWidth, 42f),
-                BackgroundColor = Color.Transparent
-            };
-            var headerLbl = NuvioUiComponents.CreateSectionHeader(
-                FormatAgendaDayTitle(day.Date),
-                x: PaddingLeft,
-                y: 6f,
-                width: ContentWidth,
-                pixelSize: 31f);
-            headerHost.Add(headerLbl);
-            _agendaList.AddEntry(headerHost, 42f);
-
             for (int offset = 0; offset < day.Items.Count; offset += AgendaCols)
             {
+                bool isFirstRowOfDay = offset == 0;
+                float cardTopY = isFirstRowOfDay ? headerBlockH : 6f;
+                float rowHeight = cardTopY + AgendaCardH + 22f;
                 int count = Math.Min(AgendaCols, day.Items.Count - offset);
                 int rowIdx = _agendaRowsOfCards.Count;
                 var rowView = new View
                 {
                     Position = new Position(0f, 0f),
-                    Size = new Size(NuvioThemeTokens.ViewportWidth, AgendaCardH + 12f),
+                    Size = new Size(NuvioThemeTokens.ViewportWidth, rowHeight),
                     BackgroundColor = Color.Transparent
                 };
+
+                // Embute o cabeçalho da data na primeira fileira do dia para que o scroll mantenha a data sempre visível
+                if (isFirstRowOfDay)
+                {
+                    var headerLbl = NuvioUiComponents.CreateSectionHeader(
+                        FormatAgendaDayTitle(day.Date),
+                        x: PaddingLeft,
+                        y: 2f,
+                        width: ContentWidth,
+                        pixelSize: 31f);
+                    rowView.Add(headerLbl);
+                }
 
                 var rowCards = new List<NuvioFocusableCard>(count);
                 var rowImages = new List<(ImageView Img, string PrimaryUrl, string? FallbackUrl)>(count);
@@ -985,7 +986,7 @@ public sealed class CalendarView : View
                     int colIdx = c;
                     var ep = day.Items[offset + c];
                     var (card, thumb, primaryUrl, fallbackUrl) = CreateAgendaEpisodeCard(ep, rowIdx, colIdx);
-                    card.Position = new Position(PaddingLeft + c * (AgendaCardW + AgendaGap), 4f);
+                    card.Position = new Position(PaddingLeft + c * (AgendaCardW + AgendaGap), cardTopY);
                     rowView.Add(card);
                     rowCards.Add(card);
                     if (!string.IsNullOrWhiteSpace(primaryUrl))
@@ -997,7 +998,7 @@ public sealed class CalendarView : View
                 if (_agendaFirstRowCards.Count == 0) _agendaFirstRowCards.AddRange(rowCards);
                 _agendaRowsOfCards.Add(rowCards);
                 _agendaRowImages.Add(rowImages);
-                _agendaList.AddEntry(rowView, AgendaCardH + 12f, rowCards.ToArray());
+                _agendaList.AddEntry(rowView, rowHeight, rowCards.ToArray());
             }
         }
 
@@ -1086,27 +1087,29 @@ public sealed class CalendarView : View
 
     private (NuvioFocusableCard Card, ImageView Thumb, string? PrimaryUrl, string? FallbackUrl) CreateAgendaEpisodeCard(CalendarEpisodeItem ep, int rowIdx, int colIdx)
     {
+        // Mesmo padrão dos cards da Home: sem borda ao redor, BoxShadow de profundidade (maior ao focar)
+        // e fundo escuro + recuo de 1.5px na base da imagem para eliminar vazamento de brilho nos cantos inferiores.
+        var cardBacking = NuvioThemeTokens.FromHex("#121216");
         var card = new NuvioFocusableCard(
             width: AgendaCardW,
             height: AgendaCardH,
-            normalBackground: NuvioThemeTokens.FromHex("#15171C"),
-            focusedBackground: NuvioThemeTokens.FromHex("#1C1F26"),
-            focusRingColor: Color.White,
-            cornerRadius: 18f,
-            focusedScale: 1.045f,
-            borderless: false)
-        {
-            BorderlineWidth = 0.6f,
-            BorderlineColor = new Color(1f, 1f, 1f, 0.14f)
-        };
+            normalBackground: cardBacking,
+            focusedBackground: cardBacking,
+            focusRingColor: Color.Transparent,
+            cornerRadius: NuvioUiComponents.CardCornerRadius,
+            focusedScale: 1.07f,
+            borderless: true,
+            enableDepthShadow: true);
+        NuvioUiComponents.ApplyRoundedCorners(card, NuvioUiComponents.CardCornerRadius);
 
         var thumb = new ImageView
         {
             Position = new Position(0f, 0f),
-            Size = new Size(AgendaCardW, AgendaCardH),
-            FittingMode = FittingModeType.ScaleToFill
+            Size = new Size(AgendaCardW, AgendaCardH - 1.5f),
+            FittingMode = FittingModeType.ScaleToFill,
+            Opacity = 0f
         };
-        NuvioUiComponents.ApplyRoundedCorners(thumb, 18f);
+        NuvioUiComponents.ApplyRoundedCorners(thumb, NuvioUiComponents.CardCornerRadius);
         var (primaryUrl, fallbackUrl) = ResolveEpisodeArtUrls(ep);
         card.Add(thumb);
 
@@ -1118,7 +1121,7 @@ public sealed class CalendarView : View
             FittingMode = FittingModeType.ScaleToFill,
             Opacity = 0f
         };
-        NuvioUiComponents.ApplyRoundedCorners(thumbBlurImg, 18f);
+        NuvioUiComponents.ApplyRoundedCorners(thumbBlurImg, NuvioUiComponents.CardCornerRadius);
         card.Add(thumbBlurImg);
         thumb.ResourceReady += (_, _) =>
         {
@@ -1135,7 +1138,7 @@ public sealed class CalendarView : View
 
         var scrim = PlayerVisualHelper.CreateVerticalGradient(
             0f, 84f, AgendaCardW, AgendaCardH - 84f,
-            NuvioThemeTokens.BottomRadius(18f),
+            NuvioThemeTokens.BottomRadius(NuvioUiComponents.CardCornerRadius),
             (0.00f, Color.Transparent),
             (0.42f, NuvioThemeTokens.FromHex("#16181E", 0.14f)),
             (0.74f, NuvioThemeTokens.FromHex("#14161C", 0.36f)),
