@@ -1141,7 +1141,7 @@ public sealed class CalendarView : View
         if (ep.IsWatched) return ("ASSISTIDO", new Color(0.20f, 0.62f, 0.44f, 0.90f));
         if (ep.IsPremiere) return ("ESTRÉIA", new Color(0.88f, 0.36f, 0.24f, 0.92f));
         if (ep.IsNewSeasonRelease) return ("NOVA TEMP", new Color(0.24f, 0.56f, 0.94f, 0.92f));
-        if (ep.HasAired) return ("NO AR", new Color(1f, 1f, 1f, 0.16f));
+        if (ep.HasAired) return ("EXIBIDO", new Color(1f, 1f, 1f, 0.16f));
         return ("EM BREVE", new Color(1f, 1f, 1f, 0.22f));
     }
 
