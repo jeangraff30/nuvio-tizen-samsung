@@ -38,6 +38,7 @@ public sealed partial class PocMainShell : IDisposable
         Collections,
         Search,
         Library,
+        Calendar,
         Addons,
         Account,
         Settings,
@@ -92,6 +93,7 @@ public sealed partial class PocMainShell : IDisposable
     private readonly DiscoverView _discoverView;
     private readonly CollectionsView _collectionsView;
     private readonly LibraryView _libraryView;
+    private readonly CalendarView _calendarView;
     private readonly AddonsManagerView _addonsManagerView;
     private readonly AccountAddonsView _accountView;
     private readonly SettingsView _settingsView;
@@ -451,6 +453,13 @@ public sealed partial class PocMainShell : IDisposable
         _libraryView.ItemLongPressed += item => OpenPosterOptionsForCatalogItem(item, null);
         _libraryView.OpenSidebarRequested += OpenNuvioSidebar;
 
+        _calendarView = new CalendarView(_imageCache);
+        _calendarView.BindTopExitView(_nuvioTopPill);
+        _calendarView.EpisodeActivated += OnCalendarEpisodeActivated;
+        _calendarView.ViewModeChanged += OnCalendarViewModeChanged;
+        _calendarView.RefreshRequested += () => _ = RefreshCalendarInBackgroundAsync(force: true);
+        _calendarView.OpenSidebarRequested += OpenNuvioSidebar;
+
         _addonsManagerView = new AddonsManagerView(initialLanState);
         _addonsManagerView.BindTopExitView(_nuvioTopPill);
         _addonsManagerView.SyncAddonsRequested += () => _ = SyncNowAsync();
@@ -547,6 +556,9 @@ public sealed partial class PocMainShell : IDisposable
         _libraryView.Hide();
         _dashboardContainer.Add(_libraryView);
         _libraryView.LowerBelow(_nuvioTopPillContainer);
+        _calendarView.Hide();
+        _dashboardContainer.Add(_calendarView);
+        _calendarView.LowerBelow(_nuvioTopPillContainer);
         _settingsView.Hide();
         _dashboardContainer.Add(_settingsView);
         _settingsView.LowerBelow(_nuvioTopPillContainer);

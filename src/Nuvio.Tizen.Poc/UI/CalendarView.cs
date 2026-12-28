@@ -1,0 +1,1138 @@
+using System.Globalization;
+using Nuvio.Tizen.Core.Calendar;
+using Nuvio.Tizen.Core.Models;
+using Nuvio.Tizen.Poc.Theme;
+using Tizen.NUI;
+using Tizen.NUI.BaseComponents;
+
+namespace Nuvio.Tizen.Poc.UI;
+
+/// <summary>
+/// Full-bleed 1920x1080 Calendário de Lançamentos seguindo a lógica do Nuvio Android
+/// (modos Mês com painel lateral do dia e Agenda cronológica) e o design Apple TV / tvOS 18 Liquid Glass.
+/// </summary>
+public sealed class CalendarView : View
+{
+    private const float PaddingLeft = 104f;
+    private const float ContentWidth = 1712f;
+
+    // Month Grid geometry (left 64% -> 1090px: 7 * 146 + 6 * 11 = 1088)
+    private const float GridX = PaddingLeft;
+    private const float GridY = 238f;
+    private const float CellW = 146f;
+    private const float CellH = 112f;
+    private const float CellGap = 11f;
+
+    // Right Day Detail Panel geometry (frosted glass capsule)
+    private const float PanelX = 1230f;
+    private const float PanelY = 186f;
+    private const float PanelW = 586f;
+    private const float PanelH = 790f;
+
+    // Agenda Card geometry (4 * 406 + 3 * 29 = 1711 -> aligned with 104px symmetrical margins)
+    private const int AgendaCols = 4;
+    private const float AgendaCardW = 406f;
+    private const float AgendaCardH = 228f;
+    private const float AgendaGap = 29f;
+
+    private static readonly Color ActiveGlassBg = new(1f, 1f, 1f, 0.20f);
+    private static readonly Color SubtleCellBg = new(1f, 1f, 1f, 0.055f);
+    private static readonly Color OutMonthCellBg = new(1f, 1f, 1f, 0.025f);
+    private static readonly Color TodayCellBg = new(1f, 1f, 1f, 0.11f);
+    private static readonly Color InactiveText = new(1f, 1f, 1f, 0.86f);
+    private static readonly Color MutedText = new(1f, 1f, 1f, 0.56f);
+    private static readonly Color FocusedText = NuvioThemeTokens.FromHex("#111113");
+    private static readonly string[] WeekdayLabels = { "DOM", "SEG", "TER", "QUA", "QUI", "SEX", "SÁB" };
+    private static readonly CultureInfo PtBr = new("pt-BR");
+
+    private readonly PosterImageCache _imageCache;
+
+    // Top controls
+    private readonly NuvioFocusableCard _monthTabBtn;
+    private readonly View _monthTabBlurBg;
+    private readonly TextLabel _monthTabLbl;
+    private readonly NuvioFocusableCard _agendaTabBtn;
+    private readonly View _agendaTabBlurBg;
+    private readonly TextLabel _agendaTabLbl;
+    private readonly NuvioFocusableCard _refreshBtn;
+    private readonly TextLabel _refreshLbl;
+    private readonly TextLabel _statusLbl;
+    private readonly HashSet<string> _tabBlurApplied = new(StringComparer.OrdinalIgnoreCase);
+
+    // Month mode containers
+    private readonly View _monthContainer;
+    private readonly NuvioFocusableCard _prevMonthBtn;
+    private readonly NuvioFocusableCard _nextMonthBtn;
+    private readonly NuvioFocusableCard _todayBtn;
+    private readonly TextLabel _monthTitleLbl;
+    private readonly View _gridContainer;
+    private readonly List<NuvioFocusableCard> _gridCells = new();
+    private readonly View _dayPanel;
+    private readonly TextLabel _dayPanelTitleLbl;
+    private readonly TextLabel _dayPanelSubLbl;
+    private readonly NuvioVerticalList _dayPanelList;
+    private readonly List<NuvioFocusableCard> _dayPanelCards = new();
+
+    // Agenda mode container
+    private readonly View _agendaContainer;
+    private readonly NuvioVerticalList _agendaList;
+    private readonly List<NuvioFocusableCard> _agendaFirstRowCards = new();
+    private readonly TextLabel _emptyStateLbl;
+
+    // State
+    private CalendarViewMode _mode = CalendarViewMode.Month;
+    private int _displayYear;
+    private int _displayMonth;
+    private DateTime _today;
+    private DateTime _selectedDate;
+    private IReadOnlyList<CalendarDayBucket> _days = Array.Empty<CalendarDayBucket>();
+    private Dictionary<DateTime, CalendarDayBucket> _daysByDate = new();
+    private bool _isRefreshing;
+    private bool _isLoaded;
+    private View? _topNavReturnTarget;
+    private View? _lastFocusedView;
+    private bool _monthDirty = true;
+    private bool _agendaDirty = true;
+
+    public event Action<CalendarEpisodeItem>? EpisodeActivated;
+    public event Action<CalendarViewMode>? ViewModeChanged;
+    public event Action? RefreshRequested;
+    public event Action? OpenSidebarRequested;
+
+    public CalendarView(PosterImageCache imageCache)
+    {
+        _imageCache = imageCache;
+        _today = DateTime.Now.Date;
+        _selectedDate = _today;
+        _displayYear = _today.Year;
+        _displayMonth = _today.Month;
+
+        Size = new Size(NuvioThemeTokens.ViewportWidth, NuvioThemeTokens.ViewportHeight);
+        Position = new Position(0, 0);
+        BackgroundColor = NuvioThemeTokens.SlateBackground;
+        ClippingMode = ClippingModeType.ClipToBoundingBox;
+
+        // Top controls bar (aligned with LibraryView Y=98, leaving top-left free for floating pill)
+        _statusLbl = new TextLabel
+        {
+            Position = new Position(PaddingLeft + 260f, 110f),
+            Size = new Size(760f, 34f),
+            Text = string.Empty,
+            FontFamily = NuvioThemeTokens.PrimaryFontFamily,
+            PixelSize = 20f,
+            TextColor = MutedText,
+            HorizontalAlignment = HorizontalAlignment.End,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        Add(_statusLbl);
+
+        var switcherRow = new View
+        {
+            Position = new Position(1230f, 98f),
+            Size = new Size(586f, 56f),
+            BackgroundColor = Color.Transparent,
+            Layout = new LinearLayout
+            {
+                LinearOrientation = LinearLayout.Orientation.Horizontal,
+                HorizontalAlignment = HorizontalAlignment.End,
+                VerticalAlignment = VerticalAlignment.Center,
+                CellPadding = new Size2D(14, 0)
+            }
+        };
+        Add(switcherRow);
+
+        (_monthTabBtn, _monthTabBlurBg, _monthTabLbl) = CreateGlassPill("Mês", 128f, 50f, () => SetViewMode(CalendarViewMode.Month, notify: true));
+        (_agendaTabBtn, _agendaTabBlurBg, _agendaTabLbl) = CreateGlassPill("Agenda", 148f, 50f, () => SetViewMode(CalendarViewMode.Agenda, notify: true));
+        (_refreshBtn, _, _refreshLbl) = CreateGlassPill("Atualizar", 160f, 50f, () => RefreshRequested?.Invoke());
+
+        switcherRow.Add(_monthTabBtn);
+        switcherRow.Add(_agendaTabBtn);
+        switcherRow.Add(_refreshBtn);
+
+        _monthTabBtn.RightFocusableView = _agendaTabBtn;
+        _agendaTabBtn.LeftFocusableView = _monthTabBtn;
+        _agendaTabBtn.RightFocusableView = _refreshBtn;
+        _refreshBtn.LeftFocusableView = _agendaTabBtn;
+        _refreshBtn.RightFocusableView = _refreshBtn;
+        _monthTabBtn.KeyEvent += OnLeftEdgeOpenSidebar;
+
+        // ===== MONTH MODE CONTAINER =====
+        _monthContainer = new View
+        {
+            Position = new Position(0, 0),
+            Size = new Size(NuvioThemeTokens.ViewportWidth, NuvioThemeTokens.ViewportHeight),
+            BackgroundColor = Color.Transparent
+        };
+        Add(_monthContainer);
+
+        // Month Header Row (‹ Dezembro 2026 ›  [Hoje])
+        _prevMonthBtn = CreateCircleIconButton("‹", GridX, 146f, () => ShiftMonth(-1));
+        _monthTitleLbl = new TextLabel
+        {
+            Position = new Position(GridX + 58f, 146f),
+            Size = new Size(340f, 48f),
+            Text = FormatMonthYear(_displayYear, _displayMonth),
+            FontFamily = NuvioThemeTokens.PrimaryFontFamily,
+            PixelSize = 31f,
+            TextColor = Color.White,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        NuvioUiComponents.ApplyFontWeight(_monthTitleLbl, "bold");
+        _nextMonthBtn = CreateCircleIconButton("›", GridX + 404f, 146f, () => ShiftMonth(1));
+        (_todayBtn, _, _) = CreateGlassPill("Hoje", 108f, 44f, JumpToToday);
+        _todayBtn.Position = new Position(GridX + 474f, 148f);
+
+        _monthContainer.Add(_prevMonthBtn);
+        _monthContainer.Add(_monthTitleLbl);
+        _monthContainer.Add(_nextMonthBtn);
+        _monthContainer.Add(_todayBtn);
+
+        _prevMonthBtn.RightFocusableView = _nextMonthBtn;
+        _prevMonthBtn.KeyEvent += OnLeftEdgeOpenSidebar;
+        _nextMonthBtn.LeftFocusableView = _prevMonthBtn;
+        _nextMonthBtn.RightFocusableView = _todayBtn;
+        _todayBtn.LeftFocusableView = _nextMonthBtn;
+        _todayBtn.RightFocusableView = _monthTabBtn;
+
+        // Weekday headers
+        for (int c = 0; c < 7; c++)
+        {
+            var wd = new TextLabel
+            {
+                Position = new Position(GridX + c * (CellW + CellGap), 204f),
+                Size = new Size(CellW, 26f),
+                Text = WeekdayLabels[c],
+                FontFamily = NuvioThemeTokens.PrimaryFontFamily,
+                PixelSize = 15.5f,
+                TextColor = MutedText,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            NuvioUiComponents.ApplyFontWeight(wd, "bold");
+            _monthContainer.Add(wd);
+        }
+
+        _gridContainer = new View
+        {
+            Position = new Position(0, 0),
+            Size = new Size(NuvioThemeTokens.ViewportWidth, NuvioThemeTokens.ViewportHeight),
+            BackgroundColor = Color.Transparent
+        };
+        _monthContainer.Add(_gridContainer);
+
+        // Right Frosted Glass Day Panel (CalendarDayPanel equivalent)
+        _dayPanel = NuvioUiComponents.CreateFrostedGlassPanel(
+            PanelX, PanelY, PanelW, PanelH,
+            cornerRadius: 28f,
+            pivotPoint: Position.PivotPointTopLeft,
+            borderWidth: 0.7f);
+        _dayPanel.BorderlineColor = new Color(1f, 1f, 1f, 0.16f);
+        _monthContainer.Add(_dayPanel);
+
+        _dayPanelTitleLbl = new TextLabel
+        {
+            Position = new Position(26f, 24f),
+            Size = new Size(PanelW - 52f, 38f),
+            Text = string.Empty,
+            FontFamily = NuvioThemeTokens.PrimaryFontFamily,
+            PixelSize = 27f,
+            TextColor = Color.White,
+            VerticalAlignment = VerticalAlignment.Center,
+            Ellipsis = true
+        };
+        NuvioUiComponents.ApplyFontWeight(_dayPanelTitleLbl, "bold");
+        _dayPanel.Add(_dayPanelTitleLbl);
+
+        _dayPanelSubLbl = new TextLabel
+        {
+            Position = new Position(26f, 64f),
+            Size = new Size(PanelW - 52f, 24f),
+            Text = string.Empty,
+            FontFamily = NuvioThemeTokens.PrimaryFontFamily,
+            PixelSize = 17.5f,
+            TextColor = MutedText,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        _dayPanel.Add(_dayPanelSubLbl);
+
+        _dayPanelList = new NuvioVerticalList(PanelW - 36f, PanelH - 114f, gap: 14f)
+        {
+            Position = new Position(18f, 102f),
+            DefaultTopPadding = 10f,
+            FirstRowTopPadding = 6f
+        };
+        _dayPanel.Add(_dayPanelList);
+
+        // ===== AGENDA MODE CONTAINER =====
+        _agendaContainer = new View
+        {
+            Position = new Position(0, 0),
+            Size = new Size(NuvioThemeTokens.ViewportWidth, NuvioThemeTokens.ViewportHeight),
+            BackgroundColor = Color.Transparent
+        };
+        _agendaContainer.Hide();
+        Add(_agendaContainer);
+
+        _agendaList = new NuvioVerticalList(NuvioThemeTokens.ViewportWidth, 900f, gap: 26f)
+        {
+            Position = new Position(0, 174f),
+            DefaultTopPadding = 22f,
+            FirstRowTopPadding = 12f
+        };
+        _agendaContainer.Add(_agendaList);
+
+        _emptyStateLbl = new TextLabel
+        {
+            Position = new Position(PaddingLeft, 430f),
+            Size = new Size(ContentWidth, 120f),
+            Text = string.Empty,
+            FontFamily = NuvioThemeTokens.PrimaryFontFamily,
+            PixelSize = 24f,
+            TextColor = MutedText,
+            MultiLine = true,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        _emptyStateLbl.Hide();
+        Add(_emptyStateLbl);
+
+        UpdateModeSwitcherVisuals();
+        RebuildDayPanel();
+    }
+
+    public void BindTopExitView(View topPill)
+    {
+        _topNavReturnTarget = topPill;
+        _monthTabBtn.UpFocusableView = topPill;
+        _agendaTabBtn.UpFocusableView = topPill;
+        _refreshBtn.UpFocusableView = topPill;
+        _prevMonthBtn.UpFocusableView = topPill;
+        _nextMonthBtn.UpFocusableView = topPill;
+        _todayBtn.UpFocusableView = topPill;
+    }
+
+    public View? GetPrimaryFocusView()
+    {
+        if (_mode == CalendarViewMode.Month)
+        {
+            var selectedTag = _selectedDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            var todayCell = _gridCells.FirstOrDefault(c => string.Equals(c.TagId, selectedTag, StringComparison.Ordinal));
+            return todayCell ?? (_gridCells.Count > 0 ? _gridCells[0] : _monthTabBtn);
+        }
+        return _agendaFirstRowCards.Count > 0 ? _agendaFirstRowCards[0] : _agendaTabBtn;
+    }
+
+    public View? GetResumeFocusView()
+    {
+        try
+        {
+            if (_lastFocusedView is not null && _lastFocusedView.Focusable && _lastFocusedView.GetParent() is not null)
+            {
+                return _lastFocusedView;
+            }
+        }
+        catch { }
+        return GetPrimaryFocusView();
+    }
+
+    public void SetViewMode(CalendarViewMode mode, bool notify = false)
+    {
+        if (_mode == mode)
+        {
+            UpdateModeSwitcherVisuals();
+            return;
+        }
+        _mode = mode;
+        UpdateModeSwitcherVisuals();
+        EnsureRendered();
+        if (notify) ViewModeChanged?.Invoke(mode);
+    }
+
+    public void UpdateData(
+        IReadOnlyList<CalendarDayBucket> days,
+        Dictionary<DateTime, CalendarDayBucket> daysByDate,
+        DateTime today,
+        bool isLoaded,
+        bool isRefreshing)
+    {
+        _days = days;
+        _daysByDate = daysByDate;
+        _today = today.Date;
+        _isLoaded = isLoaded;
+        _isRefreshing = isRefreshing;
+        _monthDirty = true;
+        _agendaDirty = true;
+
+        UpdateStatusText();
+        if (Visibility)
+        {
+            EnsureRendered();
+        }
+    }
+
+    public void SetRefreshing(bool isRefreshing)
+    {
+        _isRefreshing = isRefreshing;
+        UpdateStatusText();
+    }
+
+    public void EnsureRendered()
+    {
+        bool hasAny = _days.Count > 0;
+        if (_mode == CalendarViewMode.Month)
+        {
+            _agendaContainer.Hide();
+            _monthContainer.Show();
+            _emptyStateLbl.Hide();
+            if (_monthDirty)
+            {
+                _monthDirty = false;
+                RebuildMonthGrid();
+                RebuildDayPanel();
+            }
+        }
+        else
+        {
+            _monthContainer.Hide();
+            _agendaContainer.Show();
+            if (_agendaDirty)
+            {
+                _agendaDirty = false;
+                RebuildAgendaList();
+            }
+            if (!hasAny)
+            {
+                _emptyStateLbl.Text = _isRefreshing || !_isLoaded
+                    ? "Carregando próximos episódios das suas séries..."
+                    : "Nenhum lançamento encontrado nos próximos dias.\nAdicione séries à Biblioteca ou assista a um episódio para preencher o calendário.";
+                _emptyStateLbl.Show();
+            }
+            else
+            {
+                _emptyStateLbl.Hide();
+            }
+        }
+    }
+
+    private void UpdateStatusText()
+    {
+        if (_isRefreshing)
+        {
+            _statusLbl.Text = _days.Count > 0 ? "Atualizando lançamentos..." : "Buscando lançamentos das suas séries...";
+            return;
+        }
+        if (!_isLoaded)
+        {
+            _statusLbl.Text = string.Empty;
+            return;
+        }
+        int totalEps = 0;
+        foreach (var d in _days) totalEps += d.Items.Count;
+        _statusLbl.Text = totalEps > 0
+            ? $"{totalEps} episódio(s) em {_days.Count} dia(s)"
+            : "Sem lançamentos próximos";
+    }
+
+    private void UpdateModeSwitcherVisuals()
+    {
+        ApplyTabVisual("month", _monthTabBtn, _monthTabBlurBg, _monthTabLbl, _mode == CalendarViewMode.Month);
+        ApplyTabVisual("agenda", _agendaTabBtn, _agendaTabBlurBg, _agendaTabLbl, _mode == CalendarViewMode.Agenda);
+    }
+
+    private void ApplyTabVisual(string key, NuvioFocusableCard btn, View blurBg, TextLabel lbl, bool active)
+    {
+        bool focused = ReferenceEquals(FocusManager.Instance.GetCurrentFocusView(), btn);
+        if (active && !focused)
+        {
+            if (_tabBlurApplied.Add(key))
+            {
+                UiAnimationHelper.TryApplyBackgroundBlur(blurBg, 22f);
+            }
+            blurBg.Show();
+            lbl.TextColor = Color.White;
+        }
+        else if (!focused)
+        {
+            blurBg.Hide();
+            lbl.TextColor = InactiveText;
+        }
+    }
+
+    private void ShiftMonth(int delta)
+    {
+        var next = new DateTime(_displayYear, _displayMonth, 1).AddMonths(delta);
+        _displayYear = next.Year;
+        _displayMonth = next.Month;
+        _monthTitleLbl.Text = FormatMonthYear(_displayYear, _displayMonth);
+        _monthDirty = false;
+        RebuildMonthGrid();
+        var firstDayTag = new DateTime(_displayYear, _displayMonth, 1).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        var focusTarget = _gridCells.FirstOrDefault(c => string.Equals(c.TagId, firstDayTag, StringComparison.Ordinal))
+                          ?? (_gridCells.Count > 0 ? _gridCells[0] : _nextMonthBtn);
+        FocusManager.Instance.SetCurrentFocusView(focusTarget);
+    }
+
+    private void JumpToToday()
+    {
+        _displayYear = _today.Year;
+        _displayMonth = _today.Month;
+        _selectedDate = _today;
+        _monthTitleLbl.Text = FormatMonthYear(_displayYear, _displayMonth);
+        _monthDirty = false;
+        RebuildMonthGrid();
+        RebuildDayPanel();
+        var todayTag = _today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        var todayCell = _gridCells.FirstOrDefault(c => string.Equals(c.TagId, todayTag, StringComparison.Ordinal));
+        if (todayCell is not null) FocusManager.Instance.SetCurrentFocusView(todayCell);
+    }
+
+    private void RebuildMonthGrid()
+    {
+        foreach (var old in _gridCells)
+        {
+            old.Unparent();
+            old.Dispose();
+        }
+        _gridCells.Clear();
+        _monthTitleLbl.Text = FormatMonthYear(_displayYear, _displayMonth);
+
+        var cells = CalendarEngine.BuildMonthGrid(_displayYear, _displayMonth, _today, _daysByDate);
+        for (int i = 0; i < cells.Count; i++)
+        {
+            int row = i / 7;
+            int col = i % 7;
+            var cell = cells[i];
+
+            var normalBg = cell.IsToday
+                ? TodayCellBg
+                : (cell.InMonth ? SubtleCellBg : OutMonthCellBg);
+
+            var card = new NuvioFocusableCard(
+                width: CellW,
+                height: CellH,
+                normalBackground: normalBg,
+                focusedBackground: new Color(1f, 1f, 1f, 0.24f),
+                focusRingColor: Color.White,
+                cornerRadius: 16f,
+                focusedScale: 1.055f,
+                borderless: false)
+            {
+                Position = new Position(GridX + col * (CellW + CellGap), GridY + row * (CellH + CellGap)),
+                BorderlineWidth = cell.IsToday ? 1.5f : 0.6f,
+                BorderlineColor = cell.IsToday ? Color.White : new Color(1f, 1f, 1f, cell.InMonth ? 0.12f : 0.05f),
+                TagId = cell.Date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)
+            };
+
+            // Day number top-left (pill for Today)
+            var dayNumLbl = new TextLabel
+            {
+                Position = new Position(10f, 8f),
+                Size = new Size(34f, 24f),
+                Text = cell.Date.Day.ToString(CultureInfo.InvariantCulture),
+                FontFamily = NuvioThemeTokens.PrimaryFontFamily,
+                PixelSize = 16.5f,
+                TextColor = cell.IsToday
+                    ? FocusedText
+                    : (cell.InMonth ? Color.White : MutedText),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            NuvioUiComponents.ApplyFontWeight(dayNumLbl, cell.IsToday ? "extraBold" : "bold");
+            if (cell.IsToday)
+            {
+                var todayBadge = new View
+                {
+                    Position = new Position(10f, 8f),
+                    Size = new Size(34f, 24f),
+                    BackgroundColor = Color.White
+                };
+                NuvioUiComponents.ApplyRoundedCorners(todayBadge, 12f);
+                dayNumLbl.Position = new Position(0f, 0f);
+                todayBadge.Add(dayNumLbl);
+                card.Add(todayBadge);
+            }
+            else
+            {
+                card.Add(dayNumLbl);
+            }
+
+            // Up to 3 mini posters for distinct series airing on this day
+            if (cell.ArtworkUrls.Count > 0)
+            {
+                float thumbW = 36f;
+                float thumbH = 54f;
+                float startX = 12f;
+                float startY = 44f;
+                for (int p = 0; p < cell.ArtworkUrls.Count; p++)
+                {
+                    var mini = new ImageView
+                    {
+                        Position = new Position(startX + p * (thumbW + 5f), startY),
+                        Size = new Size(thumbW, thumbH),
+                        FittingMode = FittingModeType.ScaleToFill,
+                        BackgroundColor = NuvioThemeTokens.FromHex("#181A20")
+                    };
+                    NuvioUiComponents.ApplyRoundedCorners(mini, 6f);
+                    _imageCache.LoadInto(mini, cell.ArtworkUrls[p], isBackdrop: false, desiredWidth: 72, desiredHeight: 108);
+                    card.Add(mini);
+                }
+            }
+
+            if (cell.OverflowCount > 0)
+            {
+                var badge = new View
+                {
+                    Position = new Position(CellW - 42f, 8f),
+                    Size = new Size(32f, 22f),
+                    BackgroundColor = new Color(1f, 1f, 1f, 0.22f)
+                };
+                NuvioUiComponents.ApplyRoundedCorners(badge, 11f);
+                var badgeLbl = new TextLabel
+                {
+                    Size = new Size(32f, 22f),
+                    Text = $"+{cell.OverflowCount}",
+                    FontFamily = NuvioThemeTokens.PrimaryFontFamily,
+                    PixelSize = 12.5f,
+                    TextColor = Color.White,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                NuvioUiComponents.ApplyFontWeight(badgeLbl, "bold");
+                badge.Add(badgeLbl);
+                card.Add(badge);
+            }
+
+            var capturedDate = cell.Date;
+            card.FocusGained += (_, _) =>
+            {
+                _lastFocusedView = card;
+                if (_selectedDate.Date != capturedDate.Date)
+                {
+                    _selectedDate = capturedDate;
+                    RebuildDayPanel();
+                }
+            };
+            card.Activated += (_, _) =>
+            {
+                _selectedDate = capturedDate;
+                RebuildDayPanel();
+                if (_dayPanelCards.Count > 0)
+                {
+                    FocusManager.Instance.SetCurrentFocusView(_dayPanelCards[0]);
+                }
+            };
+
+            _gridContainer.Add(card);
+            _gridCells.Add(card);
+        }
+
+        // Strict D-pad wiring across 6x7 grid
+        for (int i = 0; i < _gridCells.Count; i++)
+        {
+            int row = i / 7;
+            int col = i % 7;
+            var card = _gridCells[i];
+
+            if (col > 0) card.LeftFocusableView = _gridCells[i - 1];
+            else card.KeyEvent += OnLeftEdgeOpenSidebar;
+
+            if (col < 6) card.RightFocusableView = _gridCells[i + 1];
+            else card.RightFocusableView = _dayPanelCards.Count > 0 ? _dayPanelCards[0] : card;
+
+            if (row > 0) card.UpFocusableView = _gridCells[i - 7];
+            else card.UpFocusableView = col < 2 ? _prevMonthBtn : (col < 5 ? _nextMonthBtn : _todayBtn);
+
+            card.DownFocusableView = row < 5 ? _gridCells[i + 7] : card;
+        }
+
+        if (_gridCells.Count > 0)
+        {
+            _prevMonthBtn.DownFocusableView = _gridCells[0];
+            _nextMonthBtn.DownFocusableView = _gridCells[Math.Min(3, _gridCells.Count - 1)];
+            _todayBtn.DownFocusableView = _gridCells[Math.Min(5, _gridCells.Count - 1)];
+            _monthTabBtn.DownFocusableView = _gridCells[Math.Min(6, _gridCells.Count - 1)];
+            _agendaTabBtn.DownFocusableView = _gridCells[Math.Min(6, _gridCells.Count - 1)];
+            _refreshBtn.DownFocusableView = _gridCells[Math.Min(6, _gridCells.Count - 1)];
+        }
+    }
+
+    private void RebuildDayPanel()
+    {
+        _dayPanelList.ClearEntries();
+        _dayPanelCards.Clear();
+
+        _dayPanelTitleLbl.Text = FormatDayHeader(_selectedDate);
+        bool hasDay = _daysByDate.TryGetValue(_selectedDate.Date, out var bucket) && bucket.Items.Count > 0;
+        if (!hasDay || bucket is null)
+        {
+            _dayPanelSubLbl.Text = _selectedDate.Date == _today ? "Hoje · Sem lançamentos" : "Sem lançamentos neste dia";
+            var empty = new TextLabel
+            {
+                Size = new Size(PanelW - 56f, 220f),
+                Text = _isRefreshing || !_isLoaded
+                    ? "Buscando episódios..."
+                    : "Nenhum episódio agendado para esta data.",
+                FontFamily = NuvioThemeTokens.PrimaryFontFamily,
+                PixelSize = 19f,
+                TextColor = MutedText,
+                MultiLine = true,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            _dayPanelList.AddEntry(empty, 220f);
+            RewireRightGridColumnToPanel();
+            return;
+        }
+
+        string prefix = _selectedDate.Date == _today ? "Hoje · " : string.Empty;
+        _dayPanelSubLbl.Text = $"{prefix}{bucket.Items.Count} lançamento(s)";
+
+        for (int i = 0; i < bucket.Items.Count; i++)
+        {
+            var ep = bucket.Items[i];
+            var card = CreateDayPanelEpisodeCard(ep);
+            _dayPanelCards.Add(card);
+            _dayPanelList.AddEntry(card, 114f, card);
+        }
+
+        for (int i = 0; i < _dayPanelCards.Count; i++)
+        {
+            var c = _dayPanelCards[i];
+            c.UpFocusableView = i > 0 ? _dayPanelCards[i - 1] : _monthTabBtn;
+            c.DownFocusableView = i + 1 < _dayPanelCards.Count ? _dayPanelCards[i + 1] : c;
+            c.RightFocusableView = c;
+            int targetRow = Math.Min(5, i);
+            int cellIdx = targetRow * 7 + 6;
+            c.LeftFocusableView = cellIdx < _gridCells.Count ? _gridCells[cellIdx] : _prevMonthBtn;
+        }
+
+        RewireRightGridColumnToPanel();
+    }
+
+    private void RewireRightGridColumnToPanel()
+    {
+        for (int row = 0; row < 6; row++)
+        {
+            int idx = row * 7 + 6;
+            if (idx < _gridCells.Count)
+            {
+                _gridCells[idx].RightFocusableView = _dayPanelCards.Count > 0 ? _dayPanelCards[0] : _gridCells[idx];
+            }
+        }
+    }
+
+    private NuvioFocusableCard CreateDayPanelEpisodeCard(CalendarEpisodeItem ep)
+    {
+        const float cardW = PanelW - 36f;
+        const float cardH = 114f;
+        var card = new NuvioFocusableCard(
+            width: cardW,
+            height: cardH,
+            normalBackground: new Color(1f, 1f, 1f, 0.06f),
+            focusedBackground: Color.White,
+            focusRingColor: Color.Transparent,
+            cornerRadius: 18f,
+            focusedScale: 1.025f,
+            borderless: true);
+
+        var thumb = new ImageView
+        {
+            Position = new Position(10f, 10f),
+            Size = new Size(166f, 94f),
+            FittingMode = FittingModeType.ScaleToFill,
+            BackgroundColor = NuvioThemeTokens.FromHex("#15171C")
+        };
+        NuvioUiComponents.ApplyRoundedCorners(thumb, 12f);
+        var artUrl = !string.IsNullOrWhiteSpace(ep.Thumbnail) ? ep.Thumbnail : ep.Poster;
+        if (!string.IsNullOrWhiteSpace(artUrl))
+        {
+            _imageCache.LoadInto(thumb, artUrl, isBackdrop: true, desiredWidth: 332, desiredHeight: 188);
+        }
+        card.Add(thumb);
+
+        var seriesLbl = new TextLabel
+        {
+            Position = new Position(190f, 12f),
+            Size = new Size(cardW - 208f, 28f),
+            Text = ep.SeriesName,
+            FontFamily = NuvioThemeTokens.PrimaryFontFamily,
+            PixelSize = 20.5f,
+            TextColor = Color.White,
+            VerticalAlignment = VerticalAlignment.Center,
+            Ellipsis = true
+        };
+        NuvioUiComponents.ApplyFontWeight(seriesLbl, "bold");
+        card.Add(seriesLbl);
+
+        var epLine = string.IsNullOrWhiteSpace(ep.EpisodeTitle)
+            ? $"T{ep.Season} · E{ep.Episode}"
+            : $"T{ep.Season} · E{ep.Episode} — {ep.EpisodeTitle}";
+        var epLbl = new TextLabel
+        {
+            Position = new Position(190f, 42f),
+            Size = new Size(cardW - 208f, 26f),
+            Text = epLine,
+            FontFamily = NuvioThemeTokens.PrimaryFontFamily,
+            PixelSize = 16.5f,
+            TextColor = InactiveText,
+            VerticalAlignment = VerticalAlignment.Center,
+            Ellipsis = true
+        };
+        card.Add(epLbl);
+
+        var (badgeText, badgeColor) = ResolveBadge(ep);
+        var badge = new View
+        {
+            Position = new Position(190f, 75f),
+            Size = new Size(122f, 24f),
+            BackgroundColor = badgeColor
+        };
+        NuvioUiComponents.ApplyRoundedCorners(badge, 12f);
+        var badgeLbl = new TextLabel
+        {
+            Size = new Size(122f, 24f),
+            Text = badgeText,
+            FontFamily = NuvioThemeTokens.PrimaryFontFamily,
+            PixelSize = 12f,
+            TextColor = Color.White,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        NuvioUiComponents.ApplyFontWeight(badgeLbl, "extraBold");
+        badge.Add(badgeLbl);
+        card.Add(badge);
+
+        card.FocusGained += (_, _) =>
+        {
+            _lastFocusedView = card;
+            seriesLbl.TextColor = FocusedText;
+            epLbl.TextColor = new Color(0.12f, 0.13f, 0.16f, 0.85f);
+        };
+        card.FocusLost += (_, _) =>
+        {
+            seriesLbl.TextColor = Color.White;
+            epLbl.TextColor = InactiveText;
+        };
+        card.Activated += (_, _) => EpisodeActivated?.Invoke(ep);
+        return card;
+    }
+
+    private void RebuildAgendaList()
+    {
+        _agendaList.ClearEntries();
+        _agendaFirstRowCards.Clear();
+
+        if (_days.Count == 0) return;
+
+        var rowsOfCards = new List<List<NuvioFocusableCard>>();
+        foreach (var day in _days)
+        {
+            var headerLbl = new TextLabel
+            {
+                Position = new Position(PaddingLeft, 0f),
+                Size = new Size(ContentWidth, 34f),
+                Text = FormatAgendaDayTitle(day.Date, day.Items.Count),
+                FontFamily = NuvioThemeTokens.PrimaryFontFamily,
+                PixelSize = 24f,
+                TextColor = day.Date == _today ? Color.White : new Color(0.92f, 0.94f, 0.97f, 0.88f),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            NuvioUiComponents.ApplyFontWeight(headerLbl, "bold");
+            _agendaList.AddEntry(headerLbl, 34f);
+
+            for (int offset = 0; offset < day.Items.Count; offset += AgendaCols)
+            {
+                int count = Math.Min(AgendaCols, day.Items.Count - offset);
+                var rowView = new View
+                {
+                    Position = new Position(0f, 0f),
+                    Size = new Size(NuvioThemeTokens.ViewportWidth, AgendaCardH + 12f),
+                    BackgroundColor = Color.Transparent
+                };
+
+                var rowCards = new List<NuvioFocusableCard>(count);
+                for (int c = 0; c < count; c++)
+                {
+                    var ep = day.Items[offset + c];
+                    var card = CreateAgendaEpisodeCard(ep);
+                    card.Position = new Position(PaddingLeft + c * (AgendaCardW + AgendaGap), 4f);
+                    rowView.Add(card);
+                    rowCards.Add(card);
+                }
+
+                if (_agendaFirstRowCards.Count == 0) _agendaFirstRowCards.AddRange(rowCards);
+                rowsOfCards.Add(rowCards);
+                _agendaList.AddEntry(rowView, AgendaCardH + 12f, rowCards.ToArray());
+            }
+        }
+
+        // Strict D-pad navigation across agenda rows
+        for (int r = 0; r < rowsOfCards.Count; r++)
+        {
+            var row = rowsOfCards[r];
+            for (int c = 0; c < row.Count; c++)
+            {
+                var card = row[c];
+                if (c > 0) card.LeftFocusableView = row[c - 1];
+                else card.KeyEvent += OnLeftEdgeOpenSidebar;
+
+                card.RightFocusableView = c + 1 < row.Count ? row[c + 1] : card;
+                if (r > 0)
+                {
+                    var prev = rowsOfCards[r - 1];
+                    card.UpFocusableView = prev[Math.Min(c, prev.Count - 1)];
+                }
+                else
+                {
+                    card.UpFocusableView = _agendaTabBtn;
+                }
+                if (r + 1 < rowsOfCards.Count)
+                {
+                    var next = rowsOfCards[r + 1];
+                    card.DownFocusableView = next[Math.Min(c, next.Count - 1)];
+                }
+                else
+                {
+                    card.DownFocusableView = card;
+                }
+            }
+        }
+
+        if (_agendaFirstRowCards.Count > 0)
+        {
+            _monthTabBtn.DownFocusableView = _agendaFirstRowCards[0];
+            _agendaTabBtn.DownFocusableView = _agendaFirstRowCards[0];
+            _refreshBtn.DownFocusableView = _agendaFirstRowCards[Math.Min(1, _agendaFirstRowCards.Count - 1)];
+        }
+    }
+
+    private NuvioFocusableCard CreateAgendaEpisodeCard(CalendarEpisodeItem ep)
+    {
+        var card = new NuvioFocusableCard(
+            width: AgendaCardW,
+            height: AgendaCardH,
+            normalBackground: NuvioThemeTokens.FromHex("#15171C"),
+            focusedBackground: NuvioThemeTokens.FromHex("#1C1F26"),
+            focusRingColor: Color.White,
+            cornerRadius: 18f,
+            focusedScale: 1.045f,
+            borderless: false)
+        {
+            BorderlineWidth = 0.6f,
+            BorderlineColor = new Color(1f, 1f, 1f, 0.14f)
+        };
+
+        var thumb = new ImageView
+        {
+            Position = new Position(0f, 0f),
+            Size = new Size(AgendaCardW, AgendaCardH),
+            FittingMode = FittingModeType.ScaleToFill
+        };
+        NuvioUiComponents.ApplyRoundedCorners(thumb, 18f);
+        var artUrl = !string.IsNullOrWhiteSpace(ep.Thumbnail) ? ep.Thumbnail : ep.Poster;
+        if (!string.IsNullOrWhiteSpace(artUrl))
+        {
+            _imageCache.LoadInto(thumb, artUrl, isBackdrop: true, desiredWidth: 406, desiredHeight: 228);
+        }
+        card.Add(thumb);
+
+        var scrim = PlayerVisualHelper.CreateVerticalGradient(
+            0f, 88f, AgendaCardW, AgendaCardH - 88f,
+            NuvioThemeTokens.BottomRadius(18f),
+            (0.00f, Color.Transparent),
+            (0.55f, new Color(0.05f, 0.06f, 0.08f, 0.62f)),
+            (1.00f, new Color(0.05f, 0.06f, 0.08f, 0.88f)));
+        card.Add(scrim);
+
+        var (badgeText, badgeColor) = ResolveBadge(ep);
+        var badge = new View
+        {
+            Position = new Position(14f, 14f),
+            Size = new Size(124f, 25f),
+            BackgroundColor = badgeColor
+        };
+        NuvioUiComponents.ApplyRoundedCorners(badge, 12.5f);
+        var badgeLbl = new TextLabel
+        {
+            Size = new Size(124f, 25f),
+            Text = badgeText,
+            FontFamily = NuvioThemeTokens.PrimaryFontFamily,
+            PixelSize = 12f,
+            TextColor = Color.White,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        NuvioUiComponents.ApplyFontWeight(badgeLbl, "extraBold");
+        badge.Add(badgeLbl);
+        card.Add(badge);
+
+        var titleLbl = new TextLabel
+        {
+            Position = new Position(16f, AgendaCardH - 64f),
+            Size = new Size(AgendaCardW - 32f, 28f),
+            Text = ep.SeriesName,
+            FontFamily = NuvioThemeTokens.PrimaryFontFamily,
+            PixelSize = 21f,
+            TextColor = Color.White,
+            VerticalAlignment = VerticalAlignment.Center,
+            Ellipsis = true
+        };
+        NuvioUiComponents.ApplyFontWeight(titleLbl, "bold");
+        card.Add(titleLbl);
+
+        var subText = string.IsNullOrWhiteSpace(ep.EpisodeTitle)
+            ? $"T{ep.Season} · E{ep.Episode}"
+            : $"T{ep.Season} · E{ep.Episode} — {ep.EpisodeTitle}";
+        var subLbl = new TextLabel
+        {
+            Position = new Position(16f, AgendaCardH - 36f),
+            Size = new Size(AgendaCardW - 32f, 24f),
+            Text = subText,
+            FontFamily = NuvioThemeTokens.PrimaryFontFamily,
+            PixelSize = 16.5f,
+            TextColor = new Color(0.92f, 0.94f, 0.98f, 0.84f),
+            VerticalAlignment = VerticalAlignment.Center,
+            Ellipsis = true
+        };
+        card.Add(subLbl);
+
+        card.FocusGained += (_, _) => _lastFocusedView = card;
+        card.Activated += (_, _) => EpisodeActivated?.Invoke(ep);
+        return card;
+    }
+
+    private (NuvioFocusableCard Btn, View BlurBg, TextLabel Lbl) CreateGlassPill(string label, float width, float height, Action onActivate)
+    {
+        var btn = new NuvioFocusableCard(
+            width: width,
+            height: height,
+            normalBackground: new Color(1f, 1f, 1f, 0.10f),
+            focusedBackground: Color.White,
+            focusRingColor: Color.Transparent,
+            cornerRadius: height / 2f,
+            focusedScale: 1.05f,
+            borderless: true);
+
+        var blurBg = new View
+        {
+            Size = new Size(width, height),
+            BackgroundColor = ActiveGlassBg
+        };
+        NuvioUiComponents.ApplyRoundedCorners(blurBg, height / 2f);
+        blurBg.Hide();
+        btn.Add(blurBg);
+
+        var lbl = new TextLabel
+        {
+            Size = new Size(width, height),
+            Text = label,
+            FontFamily = NuvioThemeTokens.PrimaryFontFamily,
+            PixelSize = 20f,
+            TextColor = InactiveText,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        NuvioUiComponents.ApplyFontWeight(lbl, "semibold");
+        btn.Add(lbl);
+
+        btn.FocusGained += (_, _) =>
+        {
+            _lastFocusedView = btn;
+            blurBg.Hide();
+            lbl.TextColor = FocusedText;
+        };
+        btn.FocusLost += (_, _) =>
+        {
+            lbl.TextColor = InactiveText;
+            UpdateModeSwitcherVisuals();
+        };
+        btn.Activated += (_, _) => onActivate();
+        return (btn, blurBg, lbl);
+    }
+
+    private NuvioFocusableCard CreateCircleIconButton(string glyph, float x, float y, Action onActivate)
+    {
+        const float size = 48f;
+        var btn = new NuvioFocusableCard(
+            width: size,
+            height: size,
+            normalBackground: new Color(1f, 1f, 1f, 0.12f),
+            focusedBackground: Color.White,
+            focusRingColor: Color.Transparent,
+            cornerRadius: size / 2f,
+            focusedScale: 1.08f,
+            borderless: true)
+        {
+            Position = new Position(x, y)
+        };
+        var lbl = new TextLabel
+        {
+            Size = new Size(size, size),
+            Text = glyph,
+            FontFamily = NuvioThemeTokens.PrimaryFontFamily,
+            PixelSize = 28f,
+            TextColor = Color.White,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        NuvioUiComponents.ApplyFontWeight(lbl, "bold");
+        btn.Add(lbl);
+        btn.FocusGained += (_, _) =>
+        {
+            _lastFocusedView = btn;
+            lbl.TextColor = FocusedText;
+        };
+        btn.FocusLost += (_, _) => lbl.TextColor = Color.White;
+        btn.Activated += (_, _) => onActivate();
+        return btn;
+    }
+
+    private static (string Text, Color Color) ResolveBadge(CalendarEpisodeItem ep)
+    {
+        if (ep.IsWatched) return ("ASSISTIDO", new Color(0.20f, 0.62f, 0.44f, 0.90f));
+        if (ep.IsPremiere) return ("ESTRÉIA", new Color(0.88f, 0.36f, 0.24f, 0.92f));
+        if (ep.IsNewSeasonRelease) return ("NOVA TEMP", new Color(0.24f, 0.56f, 0.94f, 0.92f));
+        if (ep.HasAired) return ("NO AR", new Color(0.22f, 0.68f, 0.50f, 0.88f));
+        return ("EM BREVE", new Color(1f, 1f, 1f, 0.22f));
+    }
+
+    private bool OnLeftEdgeOpenSidebar(object source, KeyEventArgs e)
+    {
+        if (e.Key.State == Key.StateType.Down &&
+            string.Equals(e.Key.KeyPressedName, "Left", StringComparison.OrdinalIgnoreCase))
+        {
+            OpenSidebarRequested?.Invoke();
+            return true;
+        }
+        return false;
+    }
+
+    private static string FormatMonthYear(int year, int month)
+    {
+        var dt = new DateTime(year, month, 1);
+        var raw = dt.ToString("MMMM yyyy", PtBr);
+        return char.ToUpper(raw[0], PtBr) + raw[1..];
+    }
+
+    private static string FormatDayHeader(DateTime date)
+    {
+        var raw = date.ToString("dddd, d 'de' MMMM", PtBr);
+        return char.ToUpper(raw[0], PtBr) + raw[1..];
+    }
+
+    private string FormatAgendaDayTitle(DateTime date, int count)
+    {
+        var d = date.Date;
+        string label;
+        if (d == _today) label = "Hoje";
+        else if (d == _today.AddDays(1)) label = "Amanhã";
+        else if (d == _today.AddDays(-1)) label = "Ontem";
+        else
+        {
+            var raw = d.ToString("dddd, d 'de' MMM", PtBr);
+            label = char.ToUpper(raw[0], PtBr) + raw[1..];
+        }
+        return $"{label}  ·  {count} lançamento(s)";
+    }
+}

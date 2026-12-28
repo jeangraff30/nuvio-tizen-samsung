@@ -443,6 +443,7 @@ public sealed partial class PocMainShell
         ActiveScreen.Collections => _collectionsView,
         ActiveScreen.Search => _searchView,
         ActiveScreen.Library => _libraryView,
+        ActiveScreen.Calendar => _calendarView,
         ActiveScreen.SeeAll => _seeAllView,
         ActiveScreen.PersonDetail => _personDetailView,
         _ => _homeView
@@ -579,6 +580,10 @@ public sealed partial class PocMainShell
                 _libraryView.EnsureRendered();
                 _ = RefreshLibraryInBackgroundAsync(force: false);
                 break;
+            case ActiveScreen.Calendar:
+                SetOnlyVisible(_calendarView);
+                OpenCalendarView(forceRefresh: false);
+                break;
             case ActiveScreen.Addons:
                 RefreshAddonsManagerView();
                 SetOnlyVisible(_addonsManagerView);
@@ -629,6 +634,7 @@ public sealed partial class PocMainShell
         ActiveScreen.Discover => _discoverView.GetPrimaryFocusView(),
         ActiveScreen.Collections => _collectionsView.GetPrimaryFocusView(),
         ActiveScreen.Library => _libraryView.GetPrimaryFocusView(),
+        ActiveScreen.Calendar => _calendarView.GetPrimaryFocusView(),
         ActiveScreen.Addons => _addonsManagerView.GetPrimaryFocusView(),
         ActiveScreen.Account => _accountView.GetPrimaryFocusView(),
         ActiveScreen.Settings => _settingsView.GetPrimaryFocusView(),
@@ -652,6 +658,10 @@ public sealed partial class PocMainShell
         if (section == ActiveScreen.Library)
         {
             return _libraryView.GetResumeFocusView();
+        }
+        if (section == ActiveScreen.Calendar)
+        {
+            return _calendarView.GetResumeFocusView();
         }
         if (section == ActiveScreen.SeeAll)
         {
@@ -726,6 +736,7 @@ public sealed partial class PocMainShell
             ActiveScreen.Discover => ("ic_nav_search.svg", L.T("nav.discover")),
             ActiveScreen.Collections => ("ic_nav_collections.svg", L.T("nav.collections")),
             ActiveScreen.Library => ("ic_nav_library.svg", L.T("nav.library")),
+            ActiveScreen.Calendar => ("ic_nav_calendar.svg", L.T("nav.calendar")),
             ActiveScreen.Addons => ("ic_nav_settings.svg", L.T("nav.addons")),
             ActiveScreen.Account => ("ic_nav_settings.svg", L.T("nav.account")),
             ActiveScreen.Settings or ActiveScreen.Diagnostics => ("ic_nav_settings.svg", L.T("nav.settings")),
@@ -747,6 +758,7 @@ public sealed partial class PocMainShell
         _discoverView.BindTopExitView(_nuvioTopPill);
         _collectionsView.BindTopExitView(_nuvioTopPill);
         _libraryView.BindTopExitView(_nuvioTopPill);
+        _calendarView.BindTopExitView(_nuvioTopPill);
         _addonsManagerView.BindTopExitView(_nuvioTopPill);
         _accountView.BindTopExitView(_nuvioTopPill);
         _settingsView.BindTopExitView(_nuvioTopPill);
@@ -787,7 +799,7 @@ public sealed partial class PocMainShell
         View[] fullBleedViews =
         {
             _homeView, _detailView, _personDetailView, _searchView,
-            _collectionsView, _libraryView, _settingsView, _addonsManagerView,
+            _collectionsView, _libraryView, _calendarView, _settingsView, _addonsManagerView,
             _accountView, _diagView, _seeAllView
         };
         bool isFullBleed = false;

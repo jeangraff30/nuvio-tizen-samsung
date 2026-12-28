@@ -935,6 +935,7 @@ public sealed record AppUserSettings
     public bool DebridEnabled { get; init; } = true;
     public string PreferredDebridProvider { get; init; } = "auto";
     public int DebridPreResolveLimit { get; init; } = 2;
+    public string CalendarViewMode { get; init; } = "month";
 
     public IReadOnlyList<string> GetEffectiveMdbListRatingOrder()
     {

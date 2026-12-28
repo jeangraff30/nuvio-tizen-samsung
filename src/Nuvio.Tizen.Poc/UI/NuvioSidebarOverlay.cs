@@ -34,7 +34,7 @@ public sealed class NuvioSidebarOverlay : View
     private const float DrawerX = 44f;
     private const float DrawerY = 34f;
     private const float DrawerW = 368f;
-    private const float DrawerH = 636f;
+    private const float DrawerH = 708f;
 
     public bool IsOpen => _isOpen;
 
@@ -137,7 +137,7 @@ public sealed class NuvioSidebarOverlay : View
         _profileHeaderBtn.KeyEvent += (s, e) => OnDrawerKey(e, isTop: true, isBottom: false);
         _drawer.Add(_profileHeaderBtn);
 
-        // 2. Compact 7-item Nuvio TV Navigation List (monochrome SVG icons, larger white focus pill)
+        // 2. Compact 8-item Nuvio TV Navigation List (monochrome SVG icons, larger white focus pill)
         (string Key, string IconFile, string Label)[] items =
         {
             ("Search", "ic_nav_search.svg", L.T("nav.search")),
@@ -146,6 +146,7 @@ public sealed class NuvioSidebarOverlay : View
             ("Movies", "ic_nav_movies.svg", L.T("nav.movies")),
             ("Collections", "ic_nav_collections.svg", L.T("nav.collections")),
             ("Library", "ic_nav_library.svg", L.T("nav.library")),
+            ("Calendar", "ic_nav_calendar.svg", L.T("nav.calendar")),
             ("Settings", "ic_nav_settings.svg", L.T("nav.settings"))
         };
 
@@ -196,6 +197,7 @@ public sealed class NuvioSidebarOverlay : View
             ("Movies", "nav.movies"),
             ("Collections", "nav.collections"),
             ("Library", "nav.library"),
+            ("Calendar", "nav.calendar"),
             ("Settings", "nav.settings")
         };
         foreach (var (key, resKey) in map)
