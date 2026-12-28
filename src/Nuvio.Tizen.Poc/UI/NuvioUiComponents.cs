@@ -834,20 +834,22 @@ public static class NuvioUiComponents
 
     private static View CreateMdbListRatingItem(string iconFile, float iconW, float iconH, string scoreText, float rowH, float fontPx)
     {
-        float gap = 5f;
-        float scoreW = MathF.Ceiling(EstimateBoldTextWidth(scoreText, fontPx)) + 2f;
-        float totalW = iconW + gap + scoreW;
-
         var item = new View
         {
-            Size = new Size(totalW, rowH),
-            BackgroundColor = Color.Transparent
+            WidthSpecification = LayoutParamPolicies.WrapContent,
+            SizeHeight = rowH,
+            BackgroundColor = Color.Transparent,
+            Layout = new LinearLayout
+            {
+                LinearOrientation = LinearLayout.Orientation.Horizontal,
+                CellPadding = new Size2D(5, 0),
+                VerticalAlignment = VerticalAlignment.Center
+            }
         };
 
         var iconPath = IconPath(iconFile);
         var icon = new ImageView
         {
-            Position = new Position(0f, (rowH - iconH) * 0.5f),
             Size = new Size(iconW, iconH),
             ResourceUrl = iconPath,
             FittingMode = FittingModeType.ShrinkToFit,
@@ -858,8 +860,8 @@ public static class NuvioUiComponents
 
         var valLbl = new TextLabel
         {
-            Position = new Position(iconW + gap, 0f),
-            Size = new Size(scoreW, rowH),
+            WidthSpecification = LayoutParamPolicies.WrapContent,
+            SizeHeight = rowH,
             Text = scoreText,
             FontFamily = NuvioThemeTokens.PrimaryFontFamily,
             PixelSize = fontPx,
