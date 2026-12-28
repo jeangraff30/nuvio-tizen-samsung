@@ -2463,16 +2463,15 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
                 if (kv.Value.HasAnyRating) _mdbListHeroRatings[kv.Key] = kv.Value;
             }
         }
-        if (_heroItems.Count > 0 && _heroIndex >= 0 && _heroIndex < _heroItems.Count)
+        if (_heroSpotlights.Count > 0 && _heroIndex >= 0 && _heroIndex < _heroSpotlights.Count)
         {
-            ApplyHeroTextContent(_heroItems[_heroIndex]);
+            ApplyHeroTextContent(_heroSpotlights[_heroIndex]);
         }
     }
 
     private MdbListRatings? TryGetHeroMdbListRatings(CatalogItem item)
     {
         if (!string.IsNullOrWhiteSpace(item.Id) && _mdbListHeroRatings.TryGetValue(item.Id, out var r1)) return r1;
-        if (!string.IsNullOrWhiteSpace(item.ImdbId) && _mdbListHeroRatings.TryGetValue(item.ImdbId, out var r2)) return r2;
         return null;
     }
 

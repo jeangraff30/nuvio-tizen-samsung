@@ -258,7 +258,7 @@ public sealed class LibraryView : View
         foreach (var (btn, lbl, key) in _mdbListPills)
         {
             bool active = string.Equals(_activeSourceKey, key, StringComparison.OrdinalIgnoreCase);
-            btn.UpdateNormalBackground(active ? new Color(1f, 1f, 1f, 0.28f) : new Color(1f, 1f, 1f, 0.11f));
+            btn.SetNormalBackground(active ? new Color(1f, 1f, 1f, 0.28f) : new Color(1f, 1f, 1f, 0.11f));
             if (!btn.HasFocus())
             {
                 lbl.TextColor = active ? Color.White : new Color(1f, 1f, 1f, 0.78f);

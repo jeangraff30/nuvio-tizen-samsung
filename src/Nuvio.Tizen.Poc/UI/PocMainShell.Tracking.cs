@@ -626,27 +626,14 @@ public sealed partial class PocMainShell
                 .GroupBy(i => i.Id, StringComparer.OrdinalIgnoreCase)
                 .Select(g => g.First())
                 .Take(20)
-                .Select(i => (Id: !string.IsNullOrWhiteSpace(i.ImdbId) ? i.ImdbId : i.Id, Type: string.IsNullOrWhiteSpace(i.Type) ? "movie" : i.Type))
+                .Select(i => (Id: i.Id, Type: string.IsNullOrWhiteSpace(i.Type) ? "movie" : i.Type))
                 .ToList();
             if (heroTargets.Count == 0) return;
 
             var batch = await _mdbList.GetRatingsBatchAsync(heroTargets, mdbSess, apiKey).ConfigureAwait(false);
             if (batch.Count == 0) return;
 
-            // Também indexa pelo CatalogItem.Id caso o target tenha usado ImdbId
-            var indexed = new Dictionary<string, MdbListRatings>(batch, StringComparer.OrdinalIgnoreCase);
-            foreach (var row in _currentCatalogRows)
-            {
-                foreach (var item in row.Items.Take(5))
-                {
-                    if (!string.IsNullOrWhiteSpace(item.ImdbId) && batch.TryGetValue(item.ImdbId, out var r) && !string.IsNullOrWhiteSpace(item.Id))
-                    {
-                        indexed[item.Id] = r;
-                    }
-                }
-            }
-
-            UiThreadDispatcher.Post(() => _homeView.SetMdbListHeroRatings(indexed, _store.Current.Settings));
+            UiThreadDispatcher.Post(() => _homeView.SetMdbListHeroRatings(batch, _store.Current.Settings));
         }
         catch (Exception ex)
         {

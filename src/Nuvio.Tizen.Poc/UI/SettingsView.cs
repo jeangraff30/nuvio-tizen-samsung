@@ -1237,7 +1237,7 @@ public sealed class SettingsView : View
                     SetStatus("Ordem das notas MDBList restaurada para o padrão.");
                     return;
                 }
-                var nextOrder = _settings.GetEffectiveMdbListRatingOrder();
+                var nextOrder = new List<string>(_settings.GetEffectiveMdbListRatingOrder());
                 nextOrder.RemoveAll(x => string.Equals(x, val, StringComparison.OrdinalIgnoreCase));
                 nextOrder.Insert(0, val);
                 UpdateSettings(_settings with { MdbListRatingOrder = nextOrder });
@@ -1268,7 +1268,7 @@ public sealed class SettingsView : View
             };
             string status = isHidden ? "Oculta" : "Visível";
             choices.Add(new PickerChoice(
-                $"{list.Title} ({list.Items.Count})",
+                $"{list.Name} ({list.Items.Count})",
                 $"{kindLabel} · {status} — pressione OK para alternar",
                 list.Key));
         }
@@ -1293,13 +1293,13 @@ public sealed class SettingsView : View
                     nowHidden = true;
                 }
                 UpdateSettings(_settings with { MdbListHiddenListKeys = nextHidden.ToList() });
-                var title = _mdbListLists.FirstOrDefault(l => string.Equals(l.Key, key, StringComparison.OrdinalIgnoreCase))?.Title ?? key;
+                var title = _mdbListLists.FirstOrDefault(l => string.Equals(l.Key, key, StringComparison.OrdinalIgnoreCase))?.Name ?? key;
                 SetStatus($"Lista '{title}' {(nowHidden ? "ocultada" : "exibida")} na Biblioteca.");
                 OpenMdbListListsVisibilityPicker();
             });
     }
 
-    private static string FormatMdbListProviderName(string key) => (key ?? string.Empty).Trim().ToLowerInvariant() switch
+    private static string FormatMdbListProviderName(string? key) => (key ?? string.Empty).Trim().ToLowerInvariant() switch
     {
         "imdb" => "IMDb",
         "trakt" => "Trakt",
@@ -1309,7 +1309,7 @@ public sealed class SettingsView : View
         "letterboxd" => "Letterboxd",
         "metacritic" => "Metacritic",
         "mal" => "MyAnimeList",
-        _ => key
+        _ => key ?? string.Empty
     };
 
     private static string FormatAccent(string accent) => accent switch
