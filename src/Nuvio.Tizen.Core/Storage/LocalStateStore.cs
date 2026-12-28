@@ -18,7 +18,7 @@ public sealed class LocalStateStore
 
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
     {
-        WriteIndented = true
+        WriteIndented = false
     };
 
     private readonly string _filePath;

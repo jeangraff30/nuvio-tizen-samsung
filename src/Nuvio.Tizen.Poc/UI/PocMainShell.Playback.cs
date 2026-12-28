@@ -295,6 +295,7 @@ public sealed partial class PocMainShell
         };
 
         long playGen = Interlocked.Increment(ref _playbackGeneration);
+        _markedCompletedProgressKey = null;
         _activePlaybackRequest = enrichedReq;
         SetStatusMessage($"Abrindo stream: {enrichedReq.Title}...");
         _ = _player.PlayAsync(enrichedReq);

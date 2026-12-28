@@ -28,6 +28,7 @@ internal sealed class Program : NUIApplication
     private YouTubeInnerTubeClient? _youtube;
     private PosterImageCache? _imageCache;
     private LanControlServer? _lanServer;
+    private bool _wasLanServerRunningBeforePause;
     private TizenPlayerController? _playerController;
     private PocMainShell? _shell;
     private string _tizenVersion = "9.0+";
@@ -146,6 +147,7 @@ internal sealed class Program : NUIApplication
 
     protected override void OnPause()
     {
+        _wasLanServerRunningBeforePause = _lanServer?.IsRunning == true;
         _lanServer?.Stop();
         _playerController?.OnAppPaused();
         _store?.Flush();
@@ -156,6 +158,11 @@ internal sealed class Program : NUIApplication
     protected override void OnResume()
     {
         base.OnResume();
+        if (_wasLanServerRunningBeforePause)
+        {
+            _wasLanServerRunningBeforePause = false;
+            try { _lanServer?.Start(); } catch { }
+        }
         _playerController?.OnAppResumed();
     }
 

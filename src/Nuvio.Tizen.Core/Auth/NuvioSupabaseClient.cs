@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Http.Headers;
+using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -19,6 +20,9 @@ public sealed class NuvioSupabaseClient : IDisposable
 {
     private readonly HttpClient _http;
     private readonly bool _ownsHttp;
+    private readonly SemaphoreSlim _refreshGate = new(1, 1);
+    private string? _lastRefreshedFromToken;
+    private NuvioAuthSession? _lastRefreshedSession;
     private readonly ConcurrentDictionary<int, string> _cachedHomeCatalogBlobs = new();
     private readonly ConcurrentDictionary<int, string> _cachedProfileSettingsBlobs = new();
 
@@ -26,13 +30,86 @@ public sealed class NuvioSupabaseClient : IDisposable
     {
         if (httpClient is null)
         {
-            _http = new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
+            var handler = new SocketsHttpHandler
+            {
+                AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate,
+                PooledConnectionLifetime = TimeSpan.FromMinutes(4),
+                ConnectTimeout = TimeSpan.FromSeconds(8),
+                ConnectCallback = ConnectIpv4FirstAsync
+            };
+            _http = new HttpClient(handler, disposeHandler: true) { Timeout = TimeSpan.FromSeconds(15) };
             _ownsHttp = true;
         }
         else
         {
             _http = httpClient;
             _ownsHttp = false;
+        }
+    }
+
+    private static async ValueTask<Stream> ConnectIpv4FirstAsync(SocketsHttpConnectionContext context, CancellationToken ct)
+    {
+        var addresses = await Dns.GetHostAddressesAsync(context.DnsEndPoint.Host, ct).ConfigureAwait(false);
+        if (addresses.Length == 0)
+        {
+            throw new SocketException((int)SocketError.HostNotFound);
+        }
+
+        Array.Sort(addresses, static (a, b) =>
+        {
+            int rankA = a.AddressFamily == AddressFamily.InterNetwork ? 0 : 1;
+            int rankB = b.AddressFamily == AddressFamily.InterNetwork ? 0 : 1;
+            return rankA.CompareTo(rankB);
+        });
+
+        Exception? lastEx = null;
+        foreach (var ip in addresses)
+        {
+            var socket = new Socket(ip.AddressFamily, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
+            try
+            {
+                using var ipCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                ipCts.CancelAfter(TimeSpan.FromSeconds(5));
+                await socket.ConnectAsync(ip, context.DnsEndPoint.Port, ipCts.Token).ConfigureAwait(false);
+                return new NetworkStream(socket, ownsSocket: true);
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested)
+            {
+                lastEx = ex;
+                socket.Dispose();
+            }
+            catch
+            {
+                socket.Dispose();
+                throw;
+            }
+        }
+        throw lastEx ?? new SocketException((int)SocketError.HostUnreachable);
+    }
+
+    private async Task<NuvioAuthSession> RefreshSessionCoalescedAsync(
+        NuvioServerConfig server,
+        NuvioAuthSession staleSession,
+        CancellationToken ct)
+    {
+        await _refreshGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            if (_lastRefreshedSession is not null &&
+                string.Equals(_lastRefreshedFromToken, staleSession.RefreshToken, StringComparison.Ordinal))
+            {
+                return _lastRefreshedSession with { EffectiveOwnerId = staleSession.EffectiveOwnerId };
+            }
+
+            var refreshed = await RefreshSessionAsync(server, staleSession.RefreshToken, staleSession.Email, ct).ConfigureAwait(false);
+            refreshed = refreshed with { EffectiveOwnerId = staleSession.EffectiveOwnerId };
+            _lastRefreshedFromToken = staleSession.RefreshToken;
+            _lastRefreshedSession = refreshed;
+            return refreshed;
+        }
+        finally
+        {
+            _refreshGate.Release();
         }
     }
 
@@ -307,29 +384,17 @@ public sealed class NuvioSupabaseClient : IDisposable
         }
 
         var activeSession = session;
-        using var refreshGate = new SemaphoreSlim(1, 1);
 
         async Task<string> ExecuteAuthed(HttpMethod method, string endpoint, string? jsonBody)
         {
-            var token = activeSession.AccessToken;
+            var current = activeSession;
             try
             {
-                return await SendJsonAsync(server, method, endpoint, jsonBody, token, ct).ConfigureAwait(false);
+                return await SendJsonAsync(server, method, endpoint, jsonBody, current.AccessToken, ct).ConfigureAwait(false);
             }
-            catch (SupabaseHttpException ex) when (IsJwtExpired(ex) && !string.IsNullOrWhiteSpace(activeSession.RefreshToken))
+            catch (SupabaseHttpException ex) when (IsJwtExpired(ex) && !string.IsNullOrWhiteSpace(current.RefreshToken))
             {
-                await refreshGate.WaitAsync(ct).ConfigureAwait(false);
-                try
-                {
-                    if (string.Equals(activeSession.AccessToken, token, StringComparison.Ordinal))
-                    {
-                        activeSession = await RefreshSessionAsync(server, activeSession.RefreshToken, activeSession.Email, ct).ConfigureAwait(false);
-                    }
-                }
-                finally
-                {
-                    refreshGate.Release();
-                }
+                activeSession = await RefreshSessionCoalescedAsync(server, current, ct).ConfigureAwait(false);
                 return await SendJsonAsync(server, method, endpoint, jsonBody, activeSession.AccessToken, ct).ConfigureAwait(false);
             }
         }
@@ -827,25 +892,46 @@ public sealed class NuvioSupabaseClient : IDisposable
         }
 
         var activeSession = session;
-        var payload = new JsonObject
-        {
-            ["p_profile_id"] = profileId <= 0 ? 1 : profileId,
-            ["p_limit"] = 200,
-            ["p_offset"] = 0
-        }.ToJsonString();
+        const int pageSize = 200;
+        const int maxPages = 10;
+        var allItems = new List<LibraryItem>();
+        var seenKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        string body;
-        try
+        for (int page = 0; page < maxPages; page++)
         {
-            body = await SendJsonAsync(server, HttpMethod.Post, "/rest/v1/rpc/sync_pull_library", payload, activeSession.AccessToken, ct).ConfigureAwait(false);
-        }
-        catch (SupabaseHttpException ex) when (IsJwtExpired(ex) && !string.IsNullOrWhiteSpace(activeSession.RefreshToken))
-        {
-            activeSession = await RefreshSessionAsync(server, activeSession.RefreshToken, activeSession.Email, ct).ConfigureAwait(false);
-            body = await SendJsonAsync(server, HttpMethod.Post, "/rest/v1/rpc/sync_pull_library", payload, activeSession.AccessToken, ct).ConfigureAwait(false);
+            var payload = new JsonObject
+            {
+                ["p_profile_id"] = profileId <= 0 ? 1 : profileId,
+                ["p_limit"] = pageSize,
+                ["p_offset"] = page * pageSize
+            }.ToJsonString();
+
+            var (body, updated) = await ExecuteAuthedWithRefreshAsync(
+                server,
+                activeSession,
+                HttpMethod.Post,
+                "/rest/v1/rpc/sync_pull_library",
+                payload,
+                ct).ConfigureAwait(false);
+            activeSession = updated;
+
+            var pageItems = ParseLibraryItemsJson(body);
+            foreach (var item in pageItems)
+            {
+                var dedupKey = $"{item.Type}:{item.ContentId}";
+                if (seenKeys.Add(dedupKey))
+                {
+                    allItems.Add(item);
+                }
+            }
+
+            if (pageItems.Count < pageSize)
+            {
+                break;
+            }
         }
 
-        var items = ParseLibraryItemsJson(body)
+        var items = allItems
             .OrderByDescending(l => l.AddedAtMs)
             .ToList();
         return (activeSession, items);
@@ -1681,8 +1767,7 @@ public sealed class NuvioSupabaseClient : IDisposable
         }
         catch (SupabaseHttpException ex) when (IsJwtExpired(ex) && !string.IsNullOrWhiteSpace(session.RefreshToken))
         {
-            var refreshed = await RefreshSessionAsync(server, session.RefreshToken, session.Email, ct).ConfigureAwait(false);
-            refreshed = refreshed with { EffectiveOwnerId = session.EffectiveOwnerId };
+            var refreshed = await RefreshSessionCoalescedAsync(server, session, ct).ConfigureAwait(false);
             var body = await SendJsonAsync(server, method, endpoint, jsonBody, refreshed.AccessToken, ct).ConfigureAwait(false);
             return (body, refreshed);
         }
@@ -1859,6 +1944,7 @@ public sealed class NuvioSupabaseClient : IDisposable
 
     public void Dispose()
     {
+        _refreshGate.Dispose();
         if (_ownsHttp)
         {
             _http.Dispose();

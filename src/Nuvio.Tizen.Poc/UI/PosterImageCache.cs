@@ -961,7 +961,10 @@ public sealed class PosterImageCache : IDisposable
                 try
                 {
                     long len = f.Length;
-                    _knownCachedFiles.TryRemove(Path.GetFileNameWithoutExtension(f.Name), out _);
+                    var cacheKey = Path.GetFileNameWithoutExtension(f.Name);
+                    _knownCachedFiles.TryRemove(cacheKey, out _);
+                    _dimensionCache.TryRemove(cacheKey, out _);
+                    _ambientColorCache.TryRemove(cacheKey, out _);
                     f.Delete();
                     remainingCount--;
                     remainingBytes -= len;
@@ -1001,6 +1004,8 @@ public sealed class PosterImageCache : IDisposable
         int removed = 0;
         long bytes = 0;
         _knownCachedFiles.Clear();
+        _dimensionCache.Clear();
+        _ambientColorCache.Clear();
         try
         {
             var files = new DirectoryInfo(_cacheDir).GetFiles();
