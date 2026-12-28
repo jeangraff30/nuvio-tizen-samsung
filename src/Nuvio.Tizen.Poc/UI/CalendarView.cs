@@ -78,6 +78,9 @@ public sealed class CalendarView : View
     private readonly View _agendaContainer;
     private readonly NuvioVerticalList _agendaList;
     private readonly List<NuvioFocusableCard> _agendaFirstRowCards = new();
+    private readonly List<List<NuvioFocusableCard>> _agendaRowsOfCards = new();
+    private readonly List<List<(ImageView Img, string PrimaryUrl, string? FallbackUrl)>> _agendaRowImages = new();
+    private readonly HashSet<int> _hydratedAgendaRows = new();
     private readonly TextLabel _emptyStateLbl;
 
     // State
@@ -88,10 +91,13 @@ public sealed class CalendarView : View
     private DateTime _selectedDate;
     private IReadOnlyList<CalendarDayBucket> _days = Array.Empty<CalendarDayBucket>();
     private Dictionary<DateTime, CalendarDayBucket> _daysByDate = new();
+    private string _dataSignature = string.Empty;
     private bool _isRefreshing;
     private bool _isLoaded;
     private View? _topNavReturnTarget;
     private View? _lastFocusedView;
+    private int _lastAgendaRowIdx;
+    private int _lastAgendaColIdx;
     private bool _monthDirty = true;
     private bool _agendaDirty = true;
 
@@ -357,15 +363,22 @@ public sealed class CalendarView : View
         bool isLoaded,
         bool isRefreshing)
     {
+        string nextSig = ComputeDataSignature(days, today);
+        bool dataChanged = !string.Equals(_dataSignature, nextSig, StringComparison.Ordinal) || _isLoaded != isLoaded;
+
         _days = days;
         _daysByDate = daysByDate;
         _today = today.Date;
         _isLoaded = isLoaded;
         _isRefreshing = isRefreshing;
+
+        UpdateStatusText();
+        if (!dataChanged) return;
+
+        _dataSignature = nextSig;
         _monthDirty = true;
         _agendaDirty = true;
 
-        UpdateStatusText();
         if (Visibility)
         {
             EnsureRendered();
@@ -381,6 +394,10 @@ public sealed class CalendarView : View
     public void EnsureRendered()
     {
         bool hasAny = _days.Count > 0;
+        var currentFocus = FocusManager.Instance.GetCurrentFocusView();
+        bool focusWasInMonth = IsViewInList(currentFocus, _gridCells) || IsViewInList(currentFocus, _dayPanelCards);
+        bool focusWasInAgenda = IsViewInAgendaRows(currentFocus);
+
         if (_mode == CalendarViewMode.Month)
         {
             _agendaContainer.Hide();
@@ -391,6 +408,11 @@ public sealed class CalendarView : View
                 _monthDirty = false;
                 RebuildMonthGrid();
                 RebuildDayPanel();
+                if (Visibility && (focusWasInMonth || focusWasInAgenda || !IsViewAlive(FocusManager.Instance.GetCurrentFocusView())))
+                {
+                    var restore = GetPrimaryFocusView();
+                    if (restore is not null) FocusManager.Instance.SetCurrentFocusView(restore);
+                }
             }
         }
         else
@@ -401,7 +423,17 @@ public sealed class CalendarView : View
             {
                 _agendaDirty = false;
                 RebuildAgendaList();
+                if (Visibility && (focusWasInAgenda || focusWasInMonth || !IsViewAlive(FocusManager.Instance.GetCurrentFocusView())))
+                {
+                    var restore = ResolveAgendaRestoreFocus();
+                    if (restore is not null) FocusManager.Instance.SetCurrentFocusView(restore);
+                }
             }
+            else if (_agendaRowsOfCards.Count > 0)
+            {
+                HydrateAgendaRowsAround(Math.Clamp(_lastAgendaRowIdx, 0, _agendaRowsOfCards.Count - 1));
+            }
+
             if (!hasAny)
             {
                 _emptyStateLbl.Text = _isRefreshing || !_isLoaded
@@ -414,6 +446,95 @@ public sealed class CalendarView : View
                 _emptyStateLbl.Hide();
             }
         }
+
+        RewireModeDownNavigation();
+    }
+
+    private void RewireModeDownNavigation()
+    {
+        if (_mode == CalendarViewMode.Month)
+        {
+            var downTarget = _gridCells.Count > 0 ? (View)_gridCells[Math.Min(6, _gridCells.Count - 1)] : _monthTabBtn;
+            _monthTabBtn.DownFocusableView = downTarget;
+            _agendaTabBtn.DownFocusableView = downTarget;
+            _refreshBtn.DownFocusableView = downTarget;
+        }
+        else
+        {
+            if (_agendaFirstRowCards.Count > 0)
+            {
+                _monthTabBtn.DownFocusableView = _agendaFirstRowCards[0];
+                _agendaTabBtn.DownFocusableView = _agendaFirstRowCards[0];
+                _refreshBtn.DownFocusableView = _agendaFirstRowCards[Math.Min(1, _agendaFirstRowCards.Count - 1)];
+            }
+            else
+            {
+                _monthTabBtn.DownFocusableView = _monthTabBtn;
+                _agendaTabBtn.DownFocusableView = _agendaTabBtn;
+                _refreshBtn.DownFocusableView = _refreshBtn;
+            }
+        }
+    }
+
+    private View? ResolveAgendaRestoreFocus()
+    {
+        if (_agendaRowsOfCards.Count == 0) return _agendaTabBtn;
+        int r = Math.Clamp(_lastAgendaRowIdx, 0, _agendaRowsOfCards.Count - 1);
+        var row = _agendaRowsOfCards[r];
+        if (row.Count == 0) return _agendaTabBtn;
+        int c = Math.Clamp(_lastAgendaColIdx, 0, row.Count - 1);
+        return row[c];
+    }
+
+    private static bool IsViewInList(View? target, List<NuvioFocusableCard> list)
+    {
+        if (target is null) return false;
+        for (int i = 0; i < list.Count; i++)
+        {
+            if (ReferenceEquals(list[i], target)) return true;
+        }
+        return false;
+    }
+
+    private bool IsViewInAgendaRows(View? target)
+    {
+        if (target is null) return false;
+        for (int r = 0; r < _agendaRowsOfCards.Count; r++)
+        {
+            if (IsViewInList(target, _agendaRowsOfCards[r])) return true;
+        }
+        return false;
+    }
+
+    private static bool IsViewAlive(View? view)
+    {
+        if (view is null) return false;
+        try
+        {
+            return view.Focusable && view.GetParent() is not null;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static string ComputeDataSignature(IReadOnlyList<CalendarDayBucket> days, DateTime today)
+    {
+        var sb = new System.Text.StringBuilder(256);
+        sb.Append(today.Date.ToString("yyyyMMdd", CultureInfo.InvariantCulture)).Append('|').Append(days.Count);
+        for (int i = 0; i < days.Count; i++)
+        {
+            var d = days[i];
+            sb.Append(';').Append(d.Date.ToString("yyyyMMdd", CultureInfo.InvariantCulture)).Append(':').Append(d.Items.Count);
+            for (int j = 0; j < d.Items.Count; j++)
+            {
+                var ep = d.Items[j];
+                sb.Append(',').Append(ep.ContentId).Append('s').Append(ep.Season).Append('e').Append(ep.Episode)
+                  .Append(ep.IsWatched ? 'w' : 'u').Append(ep.HasAired ? 'a' : 'f');
+            }
+        }
+        return sb.ToString();
     }
 
     private void UpdateStatusText()
@@ -745,10 +866,10 @@ public sealed class CalendarView : View
             BackgroundColor = NuvioThemeTokens.FromHex("#15171C")
         };
         NuvioUiComponents.ApplyRoundedCorners(thumb, 12f);
-        var artUrl = !string.IsNullOrWhiteSpace(ep.Thumbnail) ? ep.Thumbnail : ep.Poster;
+        var (artUrl, fallbackArt) = ResolveEpisodeArtUrls(ep);
         if (!string.IsNullOrWhiteSpace(artUrl))
         {
-            _imageCache.LoadInto(thumb, artUrl, isBackdrop: true, desiredWidth: 332, desiredHeight: 188);
+            _imageCache.LoadInto(thumb, artUrl, isBackdrop: true, desiredWidth: 332, desiredHeight: 188, lowResFallbackUrl: fallbackArt);
         }
         card.Add(thumb);
 
@@ -823,10 +944,12 @@ public sealed class CalendarView : View
     {
         _agendaList.ClearEntries();
         _agendaFirstRowCards.Clear();
+        _agendaRowsOfCards.Clear();
+        _agendaRowImages.Clear();
+        _hydratedAgendaRows.Clear();
 
         if (_days.Count == 0) return;
 
-        var rowsOfCards = new List<List<NuvioFocusableCard>>();
         foreach (var day in _days)
         {
             // Host com largura total para preservar PaddingLeft=104f (AddEntry sobrescreve view.Position.X para 0)
@@ -847,6 +970,7 @@ public sealed class CalendarView : View
             for (int offset = 0; offset < day.Items.Count; offset += AgendaCols)
             {
                 int count = Math.Min(AgendaCols, day.Items.Count - offset);
+                int rowIdx = _agendaRowsOfCards.Count;
                 var rowView = new View
                 {
                     Position = new Position(0f, 0f),
@@ -855,25 +979,32 @@ public sealed class CalendarView : View
                 };
 
                 var rowCards = new List<NuvioFocusableCard>(count);
+                var rowImages = new List<(ImageView Img, string PrimaryUrl, string? FallbackUrl)>(count);
                 for (int c = 0; c < count; c++)
                 {
+                    int colIdx = c;
                     var ep = day.Items[offset + c];
-                    var card = CreateAgendaEpisodeCard(ep);
+                    var (card, thumb, primaryUrl, fallbackUrl) = CreateAgendaEpisodeCard(ep, rowIdx, colIdx);
                     card.Position = new Position(PaddingLeft + c * (AgendaCardW + AgendaGap), 4f);
                     rowView.Add(card);
                     rowCards.Add(card);
+                    if (!string.IsNullOrWhiteSpace(primaryUrl))
+                    {
+                        rowImages.Add((thumb, primaryUrl!, fallbackUrl));
+                    }
                 }
 
                 if (_agendaFirstRowCards.Count == 0) _agendaFirstRowCards.AddRange(rowCards);
-                rowsOfCards.Add(rowCards);
+                _agendaRowsOfCards.Add(rowCards);
+                _agendaRowImages.Add(rowImages);
                 _agendaList.AddEntry(rowView, AgendaCardH + 12f, rowCards.ToArray());
             }
         }
 
         // Strict D-pad navigation across agenda rows
-        for (int r = 0; r < rowsOfCards.Count; r++)
+        for (int r = 0; r < _agendaRowsOfCards.Count; r++)
         {
-            var row = rowsOfCards[r];
+            var row = _agendaRowsOfCards[r];
             for (int c = 0; c < row.Count; c++)
             {
                 var card = row[c];
@@ -883,16 +1014,16 @@ public sealed class CalendarView : View
                 card.RightFocusableView = c + 1 < row.Count ? row[c + 1] : card;
                 if (r > 0)
                 {
-                    var prev = rowsOfCards[r - 1];
+                    var prev = _agendaRowsOfCards[r - 1];
                     card.UpFocusableView = prev[Math.Min(c, prev.Count - 1)];
                 }
                 else
                 {
                     card.UpFocusableView = _agendaTabBtn;
                 }
-                if (r + 1 < rowsOfCards.Count)
+                if (r + 1 < _agendaRowsOfCards.Count)
                 {
-                    var next = rowsOfCards[r + 1];
+                    var next = _agendaRowsOfCards[r + 1];
                     card.DownFocusableView = next[Math.Min(c, next.Count - 1)];
                 }
                 else
@@ -902,15 +1033,58 @@ public sealed class CalendarView : View
             }
         }
 
-        if (_agendaFirstRowCards.Count > 0)
+        // Hidrata apenas as primeiras fileiras visíveis para não saturar a fila de downloads na TV
+        HydrateAgendaRowsAround(Math.Clamp(_lastAgendaRowIdx, 0, Math.Max(0, _agendaRowsOfCards.Count - 1)));
+    }
+
+    private void HydrateAgendaRowsAround(int centerRow)
+    {
+        if (_agendaRowImages.Count == 0) return;
+        int start = Math.Max(0, centerRow - 1);
+        int end = Math.Min(_agendaRowImages.Count - 1, centerRow + 3);
+        for (int r = start; r <= end; r++)
         {
-            _monthTabBtn.DownFocusableView = _agendaFirstRowCards[0];
-            _agendaTabBtn.DownFocusableView = _agendaFirstRowCards[0];
-            _refreshBtn.DownFocusableView = _agendaFirstRowCards[Math.Min(1, _agendaFirstRowCards.Count - 1)];
+            bool already = _hydratedAgendaRows.Contains(r);
+            var targets = _agendaRowImages[r];
+            for (int i = 0; i < targets.Count; i++)
+            {
+                var (img, primaryUrl, fallbackUrl) = targets[i];
+                if (already && !string.IsNullOrEmpty(img.ResourceUrl) && img.Opacity >= 0.05f) continue;
+                _imageCache.LoadInto(img, primaryUrl, isBackdrop: true, desiredWidth: 406, desiredHeight: 228, fadeInOnLoad: true, lowResFallbackUrl: fallbackUrl);
+            }
+            _hydratedAgendaRows.Add(r);
+        }
+
+        // Pré-aquece as 2 fileiras seguintes no cache de disco em background
+        int preEnd = Math.Min(_agendaRowImages.Count - 1, end + 2);
+        for (int r = end + 1; r <= preEnd; r++)
+        {
+            var targets = _agendaRowImages[r];
+            for (int i = 0; i < targets.Count; i++)
+            {
+                _imageCache.Preload(targets[i].PrimaryUrl, isBackdrop: true, maxWidthHint: 406);
+            }
         }
     }
 
-    private NuvioFocusableCard CreateAgendaEpisodeCard(CalendarEpisodeItem ep)
+    private static (string? PrimaryUrl, string? FallbackUrl) ResolveEpisodeArtUrls(CalendarEpisodeItem ep)
+    {
+        string? primary = !string.IsNullOrWhiteSpace(ep.Thumbnail)
+            ? ep.Thumbnail
+            : (!string.IsNullOrWhiteSpace(ep.Background) ? ep.Background : ep.Poster);
+        string? fallback = null;
+        if (!string.IsNullOrWhiteSpace(ep.Background) && !string.Equals(primary, ep.Background, StringComparison.OrdinalIgnoreCase))
+        {
+            fallback = ep.Background;
+        }
+        else if (!string.IsNullOrWhiteSpace(ep.Poster) && !string.Equals(primary, ep.Poster, StringComparison.OrdinalIgnoreCase))
+        {
+            fallback = ep.Poster;
+        }
+        return (primary, fallback);
+    }
+
+    private (NuvioFocusableCard Card, ImageView Thumb, string? PrimaryUrl, string? FallbackUrl) CreateAgendaEpisodeCard(CalendarEpisodeItem ep, int rowIdx, int colIdx)
     {
         var card = new NuvioFocusableCard(
             width: AgendaCardW,
@@ -933,11 +1107,7 @@ public sealed class CalendarView : View
             FittingMode = FittingModeType.ScaleToFill
         };
         NuvioUiComponents.ApplyRoundedCorners(thumb, 18f);
-        var artUrl = !string.IsNullOrWhiteSpace(ep.Thumbnail) ? ep.Thumbnail : ep.Poster;
-        if (!string.IsNullOrWhiteSpace(artUrl))
-        {
-            _imageCache.LoadInto(thumb, artUrl, isBackdrop: true, desiredWidth: 406, desiredHeight: 228);
-        }
+        var (primaryUrl, fallbackUrl) = ResolveEpisodeArtUrls(ep);
         card.Add(thumb);
 
         // Efeito de vidro fosco progressivo igual aos cards de Continuar Assistindo
@@ -1024,9 +1194,15 @@ public sealed class CalendarView : View
         };
         card.Add(subLbl);
 
-        card.FocusGained += (_, _) => _lastFocusedView = card;
+        card.FocusGained += (_, _) =>
+        {
+            _lastFocusedView = card;
+            _lastAgendaRowIdx = rowIdx;
+            _lastAgendaColIdx = colIdx;
+            HydrateAgendaRowsAround(rowIdx);
+        };
         card.Activated += (_, _) => EpisodeActivated?.Invoke(ep);
-        return card;
+        return (card, thumb, primaryUrl, fallbackUrl);
     }
 
     /// <summary>
