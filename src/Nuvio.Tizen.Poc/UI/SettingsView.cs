@@ -10,26 +10,40 @@ using Tizen.NUI.BaseComponents;
 namespace Nuvio.Tizen.Poc.UI;
 
 /// <summary>
-/// Nuvio TV (tvOS 18) Settings ("Ajustes") screen matching reference photos:
-/// - Matte slate-lavender background (#54566B -> #404254)
-/// - Large minimalist outline icon on the left (globe / sliders / user / gear)
-/// - Rounded pill rows on the right turning crisp white on focus with value + ">" chevron
-/// - Dedicated Nuvio TV sub-picker screen (e.g. Idioma de áudio, Legendas, Tema) with checkmark "✓"
+/// Nuvio TV (tvOS 18) Settings ("Ajustes") screen organized into clean top-level categories
+/// with dedicated sub-menus (Geral e Idioma, Reprodução e Player, Legendas, Modo Ambiente, Integrações)
+/// and full hierarchical Back-key navigation (Picker -> Sub-menu -> Main -> App).
 /// </summary>
 public sealed class SettingsView : View
 {
+    private enum SettingsSubMenu
+    {
+        None,
+        General,
+        Playback,
+        Subtitles,
+        Ambient,
+        Integrations
+    }
+
     private sealed record PickerChoice(string Title, string Subtitle, string Value);
 
     private readonly View _mainContainer;
     private readonly ImageView _leftIcon;
+    private readonly TextLabel _subMenuTitleLabel;
+    private readonly TextLabel _subMenuHintLabel;
     private readonly TextLabel _statusToast;
     private readonly NuvioVerticalList _list;
     private readonly List<NuvioFocusableCard> _cards = new();
     private readonly List<string> _cardKeys = new();
     private readonly List<int> _cardListEntryIndices = new();
-    private string _focusedRowKey = string.Empty;
+    private string _mainFocusedRowKey = string.Empty;
+    private string _subMenuFocusedRowKey = string.Empty;
+    private int _mainReturnRowIndex;
+    private int _subMenuReturnRowIndex;
+    private SettingsSubMenu _activeSubMenu = SettingsSubMenu.None;
 
-    // Sub-picker screen (Photo 6: "Idioma" with large globe on left + white pill list with ✓)
+    // Sub-picker screen ("Idioma" / "Trakt" / "MDBList" with large icon on left + white pill list with ✓)
     private readonly View _subPickerContainer;
     private readonly ImageView _subPickerIcon;
     private readonly TextLabel _subPickerTitle;
@@ -53,7 +67,6 @@ public sealed class SettingsView : View
     private bool _premiumizeAuthConfigured;
     private IReadOnlyList<(string Key, string Title, string Source)> _availableCatalogs = Array.Empty<(string, string, string)>();
     private bool _inSubPicker;
-    private int _returnRowIndex;
 
     public event Action<AppUserSettings>? SettingsChanged;
     public event Action? ClearCacheRequested;
@@ -79,11 +92,10 @@ public sealed class SettingsView : View
     {
         Size = new Size(NuvioThemeTokens.ViewportWidth, NuvioThemeTokens.ViewportHeight);
         Position = new Position(0, 0);
-        // Mesmo fundo cinza-ardósia unificado do restante da TV (zero faixa cinza embaixo)
         NuvioUiComponents.ApplyAppPageBackground(this);
         ClippingMode = ClippingModeType.ClipToBoundingBox;
 
-        // ── Main 2-column Settings View ──
+        // ── Main 2-column Settings / Sub-Menu View ──
         _mainContainer = new View
         {
             Position = new Position(0, 0),
@@ -91,6 +103,21 @@ public sealed class SettingsView : View
             BackgroundColor = Color.Transparent
         };
         Add(_mainContainer);
+
+        _subMenuTitleLabel = new TextLabel
+        {
+            Position = new Position(120, 62),
+            Size = new Size(1680, 56),
+            Text = string.Empty,
+            FontFamily = NuvioThemeTokens.PrimaryFontFamily,
+            PixelSize = 44f,
+            TextColor = Color.White,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        NuvioUiComponents.ApplyFontWeight(_subMenuTitleLabel, "extraBold");
+        _subMenuTitleLabel.Hide();
+        _mainContainer.Add(_subMenuTitleLabel);
 
         _leftIcon = new ImageView
         {
@@ -100,9 +127,25 @@ public sealed class SettingsView : View
         };
         _mainContainer.Add(_leftIcon);
 
+        _subMenuHintLabel = new TextLabel
+        {
+            Position = new Position(115, 650),
+            Size = new Size(560, 34),
+            Text = string.Empty,
+            FontFamily = NuvioThemeTokens.PrimaryFontFamily,
+            PixelSize = 19f,
+            TextColor = new Color(1f, 1f, 1f, 0.54f),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            Ellipsis = true
+        };
+        NuvioUiComponents.ApplyFontWeight(_subMenuHintLabel, "semibold");
+        _subMenuHintLabel.Hide();
+        _mainContainer.Add(_subMenuHintLabel);
+
         _statusToast = new TextLabel
         {
-            Position = new Position(115, 686),
+            Position = new Position(115, 694),
             Size = new Size(560, 44),
             Text = string.Empty,
             FontFamily = NuvioThemeTokens.PrimaryFontFamily,
@@ -115,7 +158,6 @@ public sealed class SettingsView : View
         NuvioUiComponents.ApplyFontWeight(_statusToast, "bold");
         _mainContainer.Add(_statusToast);
 
-        // Lista estendida até a borda inferior (Y=84..1080) sem faixa cinza embaixo; espaçamento compacto como na foto
         _list = new NuvioVerticalList(940f, 996f, gap: 4f)
         {
             Position = new Position(836, 84),
@@ -124,7 +166,7 @@ public sealed class SettingsView : View
         };
         _mainContainer.Add(_list);
 
-        // ── Sub-Picker Screen (Seleção de Idioma / Opções) ──
+        // ── Sub-Picker Screen (Seleção de Idioma / Opções / Ações de Integração) ──
         _subPickerContainer = new View
         {
             Position = new Position(0, 0),
@@ -168,13 +210,21 @@ public sealed class SettingsView : View
         SetLeftIcon("globe");
     }
 
-    public bool IsSubPickerOpen => _inSubPicker;
+    public bool IsSubPickerOpen => _inSubPicker || _activeSubMenu != SettingsSubMenu.None;
 
     public bool HandleBackKey()
     {
-        if (!_inSubPicker) return false;
-        CloseSubPicker();
-        return true;
+        if (_inSubPicker)
+        {
+            CloseSubPicker();
+            return true;
+        }
+        if (_activeSubMenu != SettingsSubMenu.None)
+        {
+            CloseSubMenu();
+            return true;
+        }
+        return false;
     }
 
     public View? GetPrimaryFocusView() =>
@@ -192,21 +242,42 @@ public sealed class SettingsView : View
         return idx >= 0 && idx < _cards.Count ? _cards[idx] : GetPrimaryFocusView();
     }
 
+    private string CurrentFocusedKey
+    {
+        get => _activeSubMenu == SettingsSubMenu.None ? _mainFocusedRowKey : _subMenuFocusedRowKey;
+        set
+        {
+            if (_activeSubMenu == SettingsSubMenu.None) _mainFocusedRowKey = value;
+            else _subMenuFocusedRowKey = value;
+        }
+    }
+
+    private int CurrentReturnRowIndex
+    {
+        get => _activeSubMenu == SettingsSubMenu.None ? _mainReturnRowIndex : _subMenuReturnRowIndex;
+        set
+        {
+            if (_activeSubMenu == SettingsSubMenu.None) _mainReturnRowIndex = value;
+            else _subMenuReturnRowIndex = value;
+        }
+    }
+
     private int ResolveSavedCardIndex()
     {
-        if (!string.IsNullOrEmpty(_focusedRowKey))
+        var key = CurrentFocusedKey;
+        if (!string.IsNullOrEmpty(key))
         {
-            int byKey = _cardKeys.FindIndex(k => string.Equals(k, _focusedRowKey, StringComparison.Ordinal));
+            int byKey = _cardKeys.FindIndex(k => string.Equals(k, key, StringComparison.Ordinal));
             if (byKey >= 0) return byKey;
         }
-        return _cards.Count > 0 ? Math.Clamp(_returnRowIndex, 0, _cards.Count - 1) : -1;
+        return _cards.Count > 0 ? Math.Clamp(CurrentReturnRowIndex, 0, _cards.Count - 1) : -1;
     }
 
     private void RestoreFocusToSavedRow()
     {
         int idx = ResolveSavedCardIndex();
         if (idx < 0 || idx >= _cards.Count) return;
-        _returnRowIndex = idx;
+        CurrentReturnRowIndex = idx;
         if (idx < _cardListEntryIndices.Count)
         {
             _list.ScrollToIndex(_cardListEntryIndices[idx], animate: false);
@@ -231,7 +302,7 @@ public sealed class SettingsView : View
         _topReturnTarget = topNav;
         if (_cards.Count > 0)
         {
-            _cards[0].UpFocusableView = topNav;
+            _cards[0].UpFocusableView = _activeSubMenu == SettingsSubMenu.None ? topNav : _cards[0];
         }
         foreach (var card in _cards)
         {
@@ -274,13 +345,78 @@ public sealed class SettingsView : View
         if (debridKeys is not null) _debridKeys = debridKeys;
         _premiumizeAuthConfigured = premiumizeAuthConfigured;
         if (availableCatalogs is not null) _availableCatalogs = availableCatalogs;
+
         if (_inSubPicker)
         {
             _inSubPicker = false;
             _subPickerContainer.Hide();
             _mainContainer.Show();
         }
+        if (!keepFocusIndex)
+        {
+            _activeSubMenu = SettingsSubMenu.None;
+        }
+
         RebuildRows(keepFocusIndex: keepFocusIndex);
+    }
+
+    private void OpenSubMenu(SettingsSubMenu menu)
+    {
+        var curFocused = FocusManager.Instance.GetCurrentFocusView() as NuvioFocusableCard;
+        int curIdx = curFocused is not null ? _cards.IndexOf(curFocused) : -1;
+        if (curIdx >= 0 && curIdx < _cardKeys.Count)
+        {
+            _mainReturnRowIndex = curIdx;
+            _mainFocusedRowKey = _cardKeys[curIdx];
+        }
+
+        _activeSubMenu = menu;
+        _subMenuReturnRowIndex = 0;
+        _subMenuFocusedRowKey = string.Empty;
+        RebuildRows(keepFocusIndex: false);
+        if (_cards.Count > 0)
+        {
+            _list.ScrollToIndex(0, animate: false);
+            FocusManager.Instance.SetCurrentFocusView(_cards[0]);
+        }
+    }
+
+    private void CloseSubMenu()
+    {
+        _activeSubMenu = SettingsSubMenu.None;
+        RebuildRows(keepFocusIndex: true);
+    }
+
+    private void UpdateSubMenuHeaderChrome()
+    {
+        if (_activeSubMenu == SettingsSubMenu.None)
+        {
+            _subMenuTitleLabel.Hide();
+            _subMenuHintLabel.Hide();
+            _list.Position = new Position(836, 84);
+            _list.Size = new Size(940f, 996f);
+            _leftIcon.Position = new Position(195, 250);
+            return;
+        }
+
+        var (title, iconKey) = _activeSubMenu switch
+        {
+            SettingsSubMenu.General => ("Geral e Idioma", "globe"),
+            SettingsSubMenu.Playback => ("Reprodução e Player", "sliders"),
+            SettingsSubMenu.Subtitles => (L.T("settings.section_subtitles"), "sliders"),
+            SettingsSubMenu.Ambient => (L.T("settings.section_ambient"), "globe"),
+            SettingsSubMenu.Integrations => ("Integrações", "puzzle"),
+            _ => (string.Empty, "globe")
+        };
+
+        _subMenuTitleLabel.Text = title;
+        _subMenuTitleLabel.Show();
+        _subMenuHintLabel.Text = "Voltar para Ajustes";
+        _subMenuHintLabel.Show();
+        _list.Position = new Position(836, 152);
+        _list.Size = new Size(940f, 928f);
+        _leftIcon.Position = new Position(195, 268);
+        SetLeftIcon(iconKey);
     }
 
     private void RebuildRows(bool keepFocusIndex)
@@ -291,24 +427,94 @@ public sealed class SettingsView : View
             int liveIdx = curFocused is not null ? _cards.IndexOf(curFocused) : -1;
             if (liveIdx >= 0 && liveIdx < _cardKeys.Count)
             {
-                _returnRowIndex = liveIdx;
-                _focusedRowKey = _cardKeys[liveIdx];
+                CurrentReturnRowIndex = liveIdx;
+                CurrentFocusedKey = _cardKeys[liveIdx];
             }
         }
         else
         {
-            _returnRowIndex = 0;
-            _focusedRowKey = string.Empty;
+            CurrentReturnRowIndex = 0;
+            CurrentFocusedKey = string.Empty;
         }
+
         _list.ClearEntries();
         _cards.Clear();
         _cardKeys.Clear();
         _cardListEntryIndices.Clear();
 
-        // Top standalone pill: Perfis (exact Nuvio TV Ajustes photo!)
-        AddPillRow(L.T("settings.profiles_account"), string.Empty, "user", showChevron: true, () => OpenAccountRequested?.Invoke());
-        AddPillRow(L.T("nav.party"), "Entre em uma sessão com o código de um amigo", "user", showChevron: true, () => OpenWatchPartyRequested?.Invoke());
+        UpdateSubMenuHeaderChrome();
 
+        switch (_activeSubMenu)
+        {
+            case SettingsSubMenu.None:
+                BuildRootMenuRows();
+                break;
+            case SettingsSubMenu.General:
+                BuildGeneralSubMenuRows();
+                break;
+            case SettingsSubMenu.Playback:
+                BuildPlaybackSubMenuRows();
+                break;
+            case SettingsSubMenu.Subtitles:
+                BuildSubtitlesSubMenuRows();
+                break;
+            case SettingsSubMenu.Ambient:
+                BuildAmbientSubMenuRows();
+                break;
+            case SettingsSubMenu.Integrations:
+                BuildIntegrationsSubMenuRows();
+                break;
+        }
+
+        for (int i = 0; i < _cards.Count; i++)
+        {
+            _cards[i].LeftFocusableView = null;
+            _cards[i].UpFocusableView = i > 0
+                ? _cards[i - 1]
+                : (_activeSubMenu == SettingsSubMenu.None ? _topReturnTarget : _cards[i]);
+            _cards[i].DownFocusableView = i + 1 < _cards.Count ? _cards[i + 1] : _cards[i];
+        }
+
+        if (keepFocusIndex)
+        {
+            RestoreFocusToSavedRow();
+        }
+    }
+
+    private void BuildRootMenuRows()
+    {
+        // Conta e Social
+        AddPillRow(L.T("settings.profiles_account"), string.Empty, "user", showChevron: true, () => OpenAccountRequested?.Invoke());
+        AddPillRow(L.T("nav.party"), "Entrar com código", "user", showChevron: true, () => OpenWatchPartyRequested?.Invoke());
+
+        // Preferências (sub-menus organizados)
+        AddSectionLabel("PREFERÊNCIAS");
+        AddPillRow("Geral e Idioma", L.GetLanguageNativeName(_settings.AppLanguage), "globe", showChevron: true, () => OpenSubMenu(SettingsSubMenu.General));
+        AddPillRow("Reprodução e Player", BuildPlaybackSummary(), "sliders", showChevron: true, () => OpenSubMenu(SettingsSubMenu.Playback));
+        AddPillRow("Legendas", $"{_settings.SubtitleFontSize} px · {FormatSubColor(_settings.SubtitleColorHex)}", "sliders", showChevron: true, () => OpenSubMenu(SettingsSubMenu.Subtitles));
+        AddPillRow(
+            "Modo Ambiente",
+            _settings.AmbientModeEnabled ? L.F("settings.ambient_timeout_min", _settings.AmbientModeTimeoutMinutes) : L.T("common.disabled"),
+            "globe",
+            showChevron: true,
+            () => OpenSubMenu(SettingsSubMenu.Ambient));
+
+        // Conteúdo e Integrações
+        AddSectionLabel("CONTEÚDO E INTEGRAÇÕES");
+        AddPillRow(L.T("settings.addons_sources"), string.Empty, "puzzle", showChevron: true, () => OpenAddonsRequested?.Invoke());
+        AddPillRow("Integrações", BuildIntegrationsSummary(), "puzzle", showChevron: true, () => OpenSubMenu(SettingsSubMenu.Integrations));
+
+        // Sistema
+        AddSectionLabel(L.T("settings.section_system"));
+        AddPillRow(L.T("settings.clear_cache"), string.Empty, "gear", showChevron: true, () => ClearCacheRequested?.Invoke());
+        var lanBadge = _lanServerState is { IsRunning: true }
+            ? $"PIN {_lanServerState.FormattedPin}"
+            : L.T("common.disabled");
+        AddPillRow(L.T("settings.diagnostics"), lanBadge, "gear", showChevron: true, () => OpenDiagnosticsRequested?.Invoke());
+    }
+
+    private void BuildGeneralSubMenuRows()
+    {
         AddSectionLabel(L.T("settings.section_general"));
         AddPillRow(L.T("settings.app_language"), L.GetLanguageNativeName(_settings.AppLanguage), "globe", showChevron: true, () =>
         {
@@ -326,7 +532,6 @@ public sealed class SettingsView : View
                     SetStatus(L.F("settings.app_language_restart_hint", L.GetLanguageNativeName(val)));
                 });
         });
-        AddPillRow(L.T("settings.addons_sources"), string.Empty, "puzzle", showChevron: true, () => OpenAddonsRequested?.Invoke());
         AddPillRow(L.T("settings.audio_language"), FormatAudioLang(_settings.PreferredAudioLanguage), "globe", showChevron: true, () =>
         {
             var audioChoices = new List<PickerChoice>
@@ -370,8 +575,57 @@ public sealed class SettingsView : View
         });
         AddPillRow(L.T("settings.tmdb_ptbr"), _settings.EnrichMetadataWithTmdbPtBr ? L.T("common.enabled") : L.T("common.disabled"), "globe", showChevron: false, () =>
             UpdateSettings(_settings with { EnrichMetadataWithTmdbPtBr = !_settings.EnrichMetadataWithTmdbPtBr }));
+    }
 
-        AddSectionLabel(L.T("settings.section_subtitles"));
+    private void BuildPlaybackSubMenuRows()
+    {
+        AddSectionLabel(L.T("settings.section_playback"));
+        AddPillRow(L.T("settings.auto_play"), _settings.AutoPlayBestSource ? L.T("common.enabled") : L.T("common.disabled"), "sliders", showChevron: false, () =>
+            UpdateSettings(_settings with { AutoPlayBestSource = !_settings.AutoPlayBestSource }));
+        AddPillRow(L.T("settings.auto_next"), _settings.AutoNextEpisode ? L.T("common.enabled") : L.T("common.disabled"), "sliders", showChevron: false, () =>
+            UpdateSettings(_settings with { AutoNextEpisode = !_settings.AutoNextEpisode }));
+        int swMins = _settings.StillWatchingMinutes > 0 ? _settings.StillWatchingMinutes : 240;
+        string swLabel = !_settings.StillWatchingEnabled
+            ? L.T("common.disabled")
+            : (swMins >= 60 && swMins % 60 == 0 ? $"{swMins / 60}h" : $"{swMins} min");
+        AddPillRow(L.T("settings.still_watching"), swLabel, "sliders", showChevron: true, () =>
+        {
+            OpenSubPicker(
+                L.T("settings.still_watching"),
+                "sliders",
+                _settings.StillWatchingEnabled ? swMins.ToString() : "0",
+                new[]
+                {
+                    new PickerChoice(L.T("common.disabled"), "Off", "0"),
+                    new PickerChoice("2 horas (Séries)", "120 min", "120"),
+                    new PickerChoice("3 horas (Séries)", "180 min", "180"),
+                    new PickerChoice("4 horas (Séries)", "240 min", "240"),
+                    new PickerChoice("6 horas (Séries)", "360 min", "360")
+                },
+                val =>
+                {
+                    if (val == "0") UpdateSettings(_settings with { StillWatchingEnabled = false });
+                    else if (int.TryParse(val, out int mins)) UpdateSettings(_settings with { StillWatchingEnabled = true, StillWatchingMinutes = mins });
+                });
+        });
+        AddPillRow(L.T("settings.proxy_mode"), _settings.ForceLocalProxy ? "Proxy" : "Direct HW", "sliders", showChevron: false, () =>
+            UpdateSettings(_settings with { ForceLocalProxy = !_settings.ForceLocalProxy }));
+        AddPillRow(L.T("settings.hide_unsafe"), _settings.HideUnsafeTizenStreams ? L.T("common.enabled") : L.T("common.disabled"), "sliders", showChevron: false, () =>
+            UpdateSettings(_settings with { HideUnsafeTizenStreams = !_settings.HideUnsafeTizenStreams }));
+
+        AddSectionLabel(L.T("settings.section_skip"));
+        AddPillRow(L.T("settings.animeskip"), _settings.AnimeSkipEnabled ? L.T("common.enabled") : L.T("common.disabled"), "sliders", showChevron: false, () =>
+            UpdateSettings(_settings with { AnimeSkipEnabled = !_settings.AnimeSkipEnabled }));
+        AddPillRow(L.T("settings.auto_skip_intro"), _settings.AnimeSkipAutoSkipIntro ? L.T("common.enabled") : L.T("common.disabled"), "sliders", showChevron: false, () =>
+            UpdateSettings(_settings with { AnimeSkipAutoSkipIntro = !_settings.AnimeSkipAutoSkipIntro }));
+        bool hasAnimeSkipId = !string.IsNullOrWhiteSpace(_settings.AnimeSkipClientId) || _animeSkipEnvClientConfigured;
+        AddPillRow(L.T("settings.skip_providers"), hasAnimeSkipId ? "IntroDB + AniSkip + Anime-Skip" : "IntroDB + AniSkip", "sliders", showChevron: false, () =>
+            SetStatus(hasAnimeSkipId ? "Anime-Skip Client ID ativo." : "Defina NuvioAnimeSkipClientId em local.tizen.props para Anime-Skip."));
+    }
+
+    private void BuildSubtitlesSubMenuRows()
+    {
+        AddSectionLabel("APARÊNCIA");
         AddPillRow(L.T("settings.sub_size"), $"{_settings.SubtitleFontSize} px", "sliders", showChevron: true, () =>
         {
             OpenSubPicker(
@@ -418,17 +672,64 @@ public sealed class SettingsView : View
                 _settings.SubtitleBottomOffset.ToString(),
                 new[]
                 {
-                    new PickerChoice("5%", "Bottom", "5"),
-                    new PickerChoice("10%", "Medium", "10"),
-                    new PickerChoice("16%", "High", "16")
+                    new PickerChoice("5%", "Base", "5"),
+                    new PickerChoice("10%", "Médio", "10"),
+                    new PickerChoice("16%", "Alto", "16")
                 },
                 val => { if (int.TryParse(val, out int off)) UpdateSettings(_settings with { SubtitleBottomOffset = off }); });
         });
+
+        AddSectionLabel("COMPORTAMENTO");
         AddPillRow(L.T("settings.sub_sdh_filter"), _settings.SubtitleSdhFilter ? L.T("common.enabled") : L.T("common.disabled"), "sliders", showChevron: false, () =>
             UpdateSettings(_settings with { SubtitleSdhFilter = !_settings.SubtitleSdhFilter }));
         AddPillRow(L.T("settings.sub_auto_sync"), _settings.SubtitleAutoSyncEnabled ? L.T("common.enabled") : L.T("common.disabled"), "sliders", showChevron: false, () =>
             UpdateSettings(_settings with { SubtitleAutoSyncEnabled = !_settings.SubtitleAutoSyncEnabled }));
+    }
 
+    private void BuildAmbientSubMenuRows()
+    {
+        AddSectionLabel(L.T("settings.section_ambient"));
+        AddPillRow(L.T("settings.ambient_enabled"), _settings.AmbientModeEnabled ? L.T("common.enabled") : L.T("common.disabled"), "globe", showChevron: false, () =>
+            UpdateSettings(_settings with { AmbientModeEnabled = !_settings.AmbientModeEnabled }));
+        if (_settings.AmbientModeEnabled)
+        {
+            AddPillRow(L.T("settings.ambient_timeout"), L.F("settings.ambient_timeout_min", _settings.AmbientModeTimeoutMinutes), "sliders", showChevron: true, () =>
+            {
+                OpenSubPicker(
+                    L.T("settings.ambient_timeout"),
+                    "sliders",
+                    _settings.AmbientModeTimeoutMinutes.ToString(),
+                    AmbientModeConstants.TimeoutOptionsMinutes
+                        .Select(m => new PickerChoice(L.F("settings.ambient_timeout_min", m), L.T("settings.ambient_enabled"), m.ToString()))
+                        .ToArray(),
+                    val => { if (int.TryParse(val, out int m)) UpdateSettings(_settings with { AmbientModeTimeoutMinutes = m }); });
+            });
+
+            var validSelected = _settings.AmbientModeCatalogKeys
+                .Where(k => _availableCatalogs.Any(c => string.Equals(c.Key, k, StringComparison.OrdinalIgnoreCase)))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .Take(AmbientModeConstants.MaxCatalogs)
+                .ToList();
+            string catValue = validSelected.Count == 0
+                ? L.T("settings.ambient_catalogs_default")
+                : L.F("settings.ambient_catalogs_count", validSelected.Count, AmbientModeConstants.MaxCatalogs);
+            AddPillRow(L.T("settings.ambient_catalogs"), catValue, "puzzle", showChevron: true, () =>
+            {
+                if (_availableCatalogs.Count == 0)
+                {
+                    SetStatus(L.T("settings.ambient_catalogs_default"));
+                    return;
+                }
+                OpenAmbientCatalogMultiPicker(validSelected);
+            });
+
+            AddPillRow(L.T("settings.ambient_preview"), string.Empty, "globe", showChevron: true, () =>
+                PreviewAmbientModeRequested?.Invoke());
+        }
+    }
+
+    private void BuildIntegrationsSubMenuRows()
+    {
         AddSectionLabel(L.T("settings.section_tracking"));
         string traktValue = _traktSession?.IsAuthenticated == true
             ? $"@{_traktSession.Username}"
@@ -572,89 +873,7 @@ public sealed class SettingsView : View
             }
         });
 
-        AddSectionLabel(L.T("settings.section_skip"));
-        AddPillRow(L.T("settings.animeskip"), _settings.AnimeSkipEnabled ? L.T("common.enabled") : L.T("common.disabled"), "sliders", showChevron: false, () =>
-            UpdateSettings(_settings with { AnimeSkipEnabled = !_settings.AnimeSkipEnabled }));
-        AddPillRow(L.T("settings.auto_skip_intro"), _settings.AnimeSkipAutoSkipIntro ? L.T("common.enabled") : L.T("common.disabled"), "sliders", showChevron: false, () =>
-            UpdateSettings(_settings with { AnimeSkipAutoSkipIntro = !_settings.AnimeSkipAutoSkipIntro }));
-        bool hasAnimeSkipId = !string.IsNullOrWhiteSpace(_settings.AnimeSkipClientId) || _animeSkipEnvClientConfigured;
-        AddPillRow(L.T("settings.skip_providers"), hasAnimeSkipId ? "IntroDB + AniSkip + Anime-Skip" : "IntroDB + AniSkip", "sliders", showChevron: false, () =>
-            SetStatus(hasAnimeSkipId ? "Anime-Skip Client ID active." : "Set NuvioAnimeSkipClientId in local.tizen.props for Anime-Skip."));
-
-        AddSectionLabel(L.T("settings.section_playback"));
-        AddPillRow(L.T("settings.auto_play"), _settings.AutoPlayBestSource ? L.T("common.enabled") : L.T("common.disabled"), "sliders", showChevron: false, () =>
-            UpdateSettings(_settings with { AutoPlayBestSource = !_settings.AutoPlayBestSource }));
-        AddPillRow(L.T("settings.auto_next"), _settings.AutoNextEpisode ? L.T("common.enabled") : L.T("common.disabled"), "sliders", showChevron: false, () =>
-            UpdateSettings(_settings with { AutoNextEpisode = !_settings.AutoNextEpisode }));
-        int swMins = _settings.StillWatchingMinutes > 0 ? _settings.StillWatchingMinutes : 240;
-        string swLabel = !_settings.StillWatchingEnabled
-            ? L.T("common.disabled")
-            : (swMins >= 60 && swMins % 60 == 0 ? $"{swMins / 60}h" : $"{swMins} min");
-        AddPillRow(L.T("settings.still_watching"), swLabel, "sliders", showChevron: true, () =>
-        {
-            OpenSubPicker(
-                L.T("settings.still_watching"),
-                "sliders",
-                _settings.StillWatchingEnabled ? swMins.ToString() : "0",
-                new[]
-                {
-                    new PickerChoice(L.T("common.disabled"), "Off", "0"),
-                    new PickerChoice("2 horas (Séries)", "120 min", "120"),
-                    new PickerChoice("3 horas (Séries)", "180 min", "180"),
-                    new PickerChoice("4 horas (Séries)", "240 min", "240"),
-                    new PickerChoice("6 horas (Séries)", "360 min", "360")
-                },
-                val =>
-                {
-                    if (val == "0") UpdateSettings(_settings with { StillWatchingEnabled = false });
-                    else if (int.TryParse(val, out int mins)) UpdateSettings(_settings with { StillWatchingEnabled = true, StillWatchingMinutes = mins });
-                });
-        });
-        AddPillRow(L.T("settings.proxy_mode"), _settings.ForceLocalProxy ? "Proxy" : "Direct HW", "sliders", showChevron: false, () =>
-            UpdateSettings(_settings with { ForceLocalProxy = !_settings.ForceLocalProxy }));
-        AddPillRow(L.T("settings.hide_unsafe"), _settings.HideUnsafeTizenStreams ? L.T("common.enabled") : L.T("common.disabled"), "sliders", showChevron: false, () =>
-            UpdateSettings(_settings with { HideUnsafeTizenStreams = !_settings.HideUnsafeTizenStreams }));
-
-        AddSectionLabel(L.T("settings.section_ambient"));
-        AddPillRow(L.T("settings.ambient_enabled"), _settings.AmbientModeEnabled ? L.T("common.enabled") : L.T("common.disabled"), "globe", showChevron: false, () =>
-            UpdateSettings(_settings with { AmbientModeEnabled = !_settings.AmbientModeEnabled }));
-        if (_settings.AmbientModeEnabled)
-        {
-            AddPillRow(L.T("settings.ambient_timeout"), L.F("settings.ambient_timeout_min", _settings.AmbientModeTimeoutMinutes), "sliders", showChevron: true, () =>
-            {
-                OpenSubPicker(
-                    L.T("settings.ambient_timeout"),
-                    "sliders",
-                    _settings.AmbientModeTimeoutMinutes.ToString(),
-                    AmbientModeConstants.TimeoutOptionsMinutes
-                        .Select(m => new PickerChoice(L.F("settings.ambient_timeout_min", m), L.T("settings.ambient_enabled"), m.ToString()))
-                        .ToArray(),
-                    val => { if (int.TryParse(val, out int m)) UpdateSettings(_settings with { AmbientModeTimeoutMinutes = m }); });
-            });
-
-            var validSelected = _settings.AmbientModeCatalogKeys
-                .Where(k => _availableCatalogs.Any(c => string.Equals(c.Key, k, StringComparison.OrdinalIgnoreCase)))
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .Take(AmbientModeConstants.MaxCatalogs)
-                .ToList();
-            string catValue = validSelected.Count == 0
-                ? L.T("settings.ambient_catalogs_default")
-                : L.F("settings.ambient_catalogs_count", validSelected.Count, AmbientModeConstants.MaxCatalogs);
-            AddPillRow(L.T("settings.ambient_catalogs"), catValue, "puzzle", showChevron: true, () =>
-            {
-                if (_availableCatalogs.Count == 0)
-                {
-                    SetStatus(L.T("settings.ambient_catalogs_default"));
-                    return;
-                }
-                OpenAmbientCatalogMultiPicker(validSelected);
-            });
-
-            AddPillRow(L.T("settings.ambient_preview"), string.Empty, "globe", showChevron: true, () =>
-                PreviewAmbientModeRequested?.Invoke());
-        }
-
-        AddSectionLabel("DEBRID");
+        AddSectionLabel("DEBRID DIRETO");
         AddPillRow("Debrid direto", _settings.DebridEnabled ? L.T("common.enabled") : L.T("common.disabled"), "puzzle", showChevron: false, () =>
             UpdateSettings(_settings with { DebridEnabled = !_settings.DebridEnabled }));
 
@@ -728,25 +947,28 @@ public sealed class SettingsView : View
             if (hasRd) OpenConnectedDebridActions("realdebrid", "Real-Debrid");
             else SetStatus("Real-Debrid: sincronize pela Conta Nuvio ou cole a API Key em Diagnóstico Técnico → Controle LAN.");
         });
+    }
 
-        AddSectionLabel(L.T("settings.section_system"));
-        AddPillRow(L.T("settings.clear_cache"), string.Empty, "gear", showChevron: true, () => ClearCacheRequested?.Invoke());
-        var lanBadge = _lanServerState is { IsRunning: true }
-            ? $"PIN {_lanServerState.FormattedPin}"
-            : L.T("common.disabled");
-        AddPillRow(L.T("settings.diagnostics"), lanBadge, "gear", showChevron: true, () => OpenDiagnosticsRequested?.Invoke());
+    private string BuildPlaybackSummary()
+    {
+        var mode = _settings.ForceLocalProxy ? "Proxy" : "Direct HW";
+        return _settings.AutoPlayBestSource ? $"Auto-play · {mode}" : mode;
+    }
 
-        for (int i = 0; i < _cards.Count; i++)
-        {
-            _cards[i].LeftFocusableView = null;
-            _cards[i].UpFocusableView = i > 0 ? _cards[i - 1] : _topReturnTarget;
-            _cards[i].DownFocusableView = i + 1 < _cards.Count ? _cards[i + 1] : _cards[i];
-        }
+    private string BuildIntegrationsSummary()
+    {
+        var active = new List<string>(6);
+        if (_traktSession?.IsAuthenticated == true) active.Add("Trakt");
+        if (_simklSession?.IsAuthenticated == true) active.Add("Simkl");
+        if (_mdbListSession?.IsAuthenticated == true || !string.IsNullOrWhiteSpace(_settings.MdbListApiKey) || _mdbListEnvApiKeyConfigured)
+            active.Add("MDBList");
+        if (!string.IsNullOrWhiteSpace(_debridKeys.TorboxApiKey)) active.Add("TorBox");
+        if (!string.IsNullOrWhiteSpace(_debridKeys.RealDebridApiKey)) active.Add("Real-Debrid");
+        if (!string.IsNullOrWhiteSpace(_debridKeys.PremiumizeApiKey)) active.Add("Premiumize");
 
-        if (keepFocusIndex)
-        {
-            RestoreFocusToSavedRow();
-        }
+        if (active.Count == 0) return "Configurar";
+        if (active.Count <= 2) return string.Join(" · ", active);
+        return $"{active.Count} ativas";
     }
 
     private void OpenSubPicker(string title, string iconKey, string currentValue, IReadOnlyList<PickerChoice> choices, Action<string> onSelect)
@@ -755,8 +977,8 @@ public sealed class SettingsView : View
         int curIdx = curFocused is not null ? _cards.IndexOf(curFocused) : -1;
         if (curIdx >= 0 && curIdx < _cardKeys.Count)
         {
-            _returnRowIndex = curIdx;
-            _focusedRowKey = _cardKeys[curIdx];
+            CurrentReturnRowIndex = curIdx;
+            CurrentFocusedKey = _cardKeys[curIdx];
         }
         _inSubPicker = true;
         _subPickerTitle.Text = title;
@@ -893,8 +1115,8 @@ public sealed class SettingsView : View
         int curIdx = curFocused is not null ? _cards.IndexOf(curFocused) : -1;
         if (curIdx >= 0 && curIdx < _cardKeys.Count)
         {
-            _returnRowIndex = curIdx;
-            _focusedRowKey = _cardKeys[curIdx];
+            CurrentReturnRowIndex = curIdx;
+            CurrentFocusedKey = _cardKeys[curIdx];
         }
         _inSubPicker = true;
         _subPickerTitle.Text = $"{L.T("settings.ambient_catalogs")} (máx. {AmbientModeConstants.MaxCatalogs})";
@@ -1146,8 +1368,8 @@ public sealed class SettingsView : View
         int listEntryIdx = _list.Count;
         card.FocusGained += (_, _) =>
         {
-            _returnRowIndex = myIndex;
-            _focusedRowKey = rowKey;
+            CurrentReturnRowIndex = myIndex;
+            CurrentFocusedKey = rowKey;
             holder.RaiseToTop();
             SetLeftIcon(iconKey);
             titleLbl.TextColor = NuvioThemeTokens.FromHex("#111113");
@@ -1162,8 +1384,8 @@ public sealed class SettingsView : View
         };
         card.Activated += (_, _) =>
         {
-            _returnRowIndex = myIndex;
-            _focusedRowKey = rowKey;
+            CurrentReturnRowIndex = myIndex;
+            CurrentFocusedKey = rowKey;
             onActivated();
         };
         _cards.Add(card);
@@ -1207,7 +1429,7 @@ public sealed class SettingsView : View
             "gear" =>
                 "<circle cx='120' cy='120' r='36' fill='none' stroke='#B4B9CB' stroke-width='10'/>" +
                 "<circle cx='120' cy='120' r='78' fill='none' stroke='#B4B9CB' stroke-width='10' stroke-dasharray='26 16'/>",
-            _ => // Nuvio TV Globe outline matching reference photo
+            _ =>
                 "<circle cx='120' cy='120' r='98' fill='none' stroke='#B4B9CB' stroke-width='10'/>" +
                 "<ellipse cx='120' cy='120' rx='46' ry='98' fill='none' stroke='#B4B9CB' stroke-width='10'/>" +
                 "<line x1='22' y1='120' x2='218' y2='120' stroke='#B4B9CB' stroke-width='10'/>" +
@@ -1246,7 +1468,7 @@ public sealed class SettingsView : View
         var order = _settings.GetEffectiveMdbListRatingOrder();
         var choices = new List<PickerChoice>(order.Count + 1);
         for (int i = 0; i < order.Count; i++)
-        {    
+        {
             var key = order[i];
             string label = FormatMdbListProviderName(key);
             string sub = i == 0
