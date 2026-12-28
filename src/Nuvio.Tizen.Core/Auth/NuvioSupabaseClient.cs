@@ -1209,9 +1209,9 @@ public sealed class NuvioSupabaseClient : IDisposable
         {
             foreach (var it in existingItems.OfType<JsonObject>())
             {
-                if (GetBool(it, "is_collection", false))
+                if (GetBool(it, "is_collection", false) && JsonNode.Parse(it.ToJsonString()) is JsonObject cloned)
                 {
-                    preservedCollections.Add(it.DeepClone().AsObject());
+                    preservedCollections.Add(cloned);
                 }
             }
         }
@@ -1335,7 +1335,7 @@ public sealed class NuvioSupabaseClient : IDisposable
         return nextSession;
     }
 
-    private static JsonObject EncodeTypedPref(string type, JsonNode value) => new()
+    private static JsonObject EncodeTypedPref(string type, JsonNode? value) => new()
     {
         ["type"] = type,
         ["value"] = value
