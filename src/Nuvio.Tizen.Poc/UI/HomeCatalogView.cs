@@ -758,7 +758,7 @@ public sealed class HomeCatalogView : View
         {
             if (enrichedById.TryGetValue(_heroSpotlights[i].Id, out var updated))
             {
-                if (!updated.IsReleased)
+                if (!updated.IsReleased || !HasRealHorizontalBackdrop(updated))
                 {
                     _heroSpotlights.RemoveAt(i);
                     heroListChanged = true;
@@ -2717,7 +2717,7 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
         _activeHeroItem = item;
         float dir = slideDirection >= 0 ? 1f : -1f;
 
-        var bgUrl = !string.IsNullOrWhiteSpace(item.Background) ? item.Background : item.Poster;
+        var bgUrl = GetHeroHorizontalBackdropUrl(item);
         bool backdropChanged = !string.IsNullOrWhiteSpace(bgUrl) && !string.Equals(bgUrl, _lastHeroUrl, StringComparison.OrdinalIgnoreCase);
 
         if (backdropChanged)
@@ -2814,7 +2814,13 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
 
                 onReady = (_, _) => BeginSlideNow();
                 standbyImg.ResourceReady += onReady;
-                _imageCache.LoadInto(standbyImg, bgUrl, isBackdrop: true);
+                var slideItemId = item.Id;
+                _imageCache.LoadInto(
+                    standbyImg,
+                    bgUrl,
+                    isBackdrop: true,
+                    rejectPortrait: true,
+                    onPortraitRejected: () => EvictHeroItemById(slideItemId));
 
                 if (standbyImg.LoadingStatus == ImageView.LoadingStatusType.Ready && !string.IsNullOrEmpty(standbyImg.ResourceUrl))
                 {
@@ -2839,7 +2845,13 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
             CancelPendingHeroSlide();
             _heroTextGroup.PositionX = 0f;
             _heroTextGroup.Opacity = 1f;
-            _imageCache.LoadInto(_heroActiveImg, bgUrl, isBackdrop: true);
+            var activeItemId = item.Id;
+            _imageCache.LoadInto(
+                _heroActiveImg,
+                bgUrl,
+                isBackdrop: true,
+                rejectPortrait: true,
+                onPortraitRejected: () => EvictHeroItemById(activeItemId));
             ApplyHeroTextContent(item);
             return;
         }
@@ -3377,7 +3389,7 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
                 {
                     if (string.IsNullOrWhiteSpace(it.Id)) continue;
                     if (!it.IsReleased) continue;
-                    if (string.IsNullOrWhiteSpace(it.Background ?? it.Poster)) continue;
+                    if (!HasRealHorizontalBackdrop(it)) continue;
                     if (skipWatched && _watchedContentIds.Contains(it.Id)) continue;
                     candidates.Add(it);
                 }
@@ -3473,13 +3485,44 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
                 {
                     if (_heroSpotlights.Count >= maxSlides) return;
                     if (string.IsNullOrWhiteSpace(it.Id) || !it.IsReleased) continue;
-                    if (string.IsNullOrWhiteSpace(it.Background ?? it.Poster)) continue;
+                    if (!HasRealHorizontalBackdrop(it)) continue;
                     if (skipWatched && _watchedContentIds.Contains(it.Id)) continue;
                     if (usedIds.Add(it.Id))
                     {
                         _heroSpotlights.Add(it);
                     }
                 }
+            }
+        }
+    }
+
+    private static string? GetHeroHorizontalBackdropUrl(CatalogItem item)
+    {
+        if (AmbientSlideBuilder.IsRealHorizontalBackdrop(item.Background, item.Poster)) return item.Background;
+        if (AmbientSlideBuilder.IsRealHorizontalBackdrop(item.LandscapePoster, item.Poster)) return item.LandscapePoster;
+        return null;
+    }
+
+    private static bool HasRealHorizontalBackdrop(CatalogItem item) =>
+        GetHeroHorizontalBackdropUrl(item) is not null;
+
+    private void EvictHeroItemById(string itemId)
+    {
+        if (string.IsNullOrWhiteSpace(itemId)) return;
+        int idx = _heroSpotlights.FindIndex(x => string.Equals(x.Id, itemId, StringComparison.OrdinalIgnoreCase));
+        if (idx < 0) return;
+        bool wasActive = idx == _heroIndex;
+        _heroSpotlights.RemoveAt(idx);
+        if (idx < _heroIndex) _heroIndex = Math.Max(0, _heroIndex - 1);
+        RefillHeroSpotlightsFromLoadedCatalogs();
+        RebuildHeroDots();
+        if (_heroSpotlights.Count > 0)
+        {
+            _heroIndex = Math.Clamp(_heroIndex, 0, _heroSpotlights.Count - 1);
+            if (wasActive || _activeHeroItem is null || string.Equals(_activeHeroItem.Id, itemId, StringComparison.OrdinalIgnoreCase))
+            {
+                _lastHeroUrl = string.Empty;
+                ApplyHeroItem(_heroSpotlights[_heroIndex], animate: false);
             }
         }
     }

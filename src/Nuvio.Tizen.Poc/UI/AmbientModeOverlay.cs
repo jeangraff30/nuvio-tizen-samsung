@@ -295,7 +295,27 @@ public sealed class AmbientModeOverlay : View
 
         onReady = (_, _) => RevealFirst();
         _activeImg.ResourceReady += onReady;
-        _imageCache.LoadInto(_activeImg, slide.BackdropUrl, isBackdrop: true, desiredWidth: 1920, desiredHeight: 1080, upgradeSmallTmdb: true);
+        _imageCache.LoadInto(
+            _activeImg,
+            slide.BackdropUrl,
+            isBackdrop: true,
+            desiredWidth: 1920,
+            desiredHeight: 1080,
+            upgradeSmallTmdb: true,
+            rejectPortrait: true,
+            onPortraitRejected: () =>
+            {
+                if (shown || gen != _sessionGen || !Visibility) return;
+                shown = true;
+                try { _activeImg.ResourceReady -= onReady; } catch { }
+                StopStandbyWaitTimer();
+                if (_slides.Count > 1)
+                {
+                    _slides.RemoveAt(0);
+                    _currentIndex = 0;
+                    ShowInitialSlide(gen);
+                }
+            });
 
         if (_activeImg.LoadingStatus == ImageView.LoadingStatusType.Ready && !string.IsNullOrEmpty(_activeImg.ResourceUrl))
         {
@@ -343,7 +363,26 @@ public sealed class AmbientModeOverlay : View
             }
         };
         _standbyImg.ResourceReady += onReady;
-        _imageCache.LoadInto(_standbyImg, next.BackdropUrl, isBackdrop: true, desiredWidth: 1920, desiredHeight: 1080, upgradeSmallTmdb: true);
+        _imageCache.LoadInto(
+            _standbyImg,
+            next.BackdropUrl,
+            isBackdrop: true,
+            desiredWidth: 1920,
+            desiredHeight: 1080,
+            upgradeSmallTmdb: true,
+            rejectPortrait: true,
+            onPortraitRejected: () =>
+            {
+                try { _standbyImg.ResourceReady -= onReady; } catch { }
+                if (gen != _sessionGen || !Visibility) return;
+                int badIdx = _slides.FindIndex(s => string.Equals(s.Id, next.Id, StringComparison.OrdinalIgnoreCase));
+                if (badIdx >= 0 && _slides.Count > 1)
+                {
+                    _slides.RemoveAt(badIdx);
+                    if (badIdx <= _currentIndex && _currentIndex > 0) _currentIndex--;
+                    PreloadStandbySlide((_currentIndex + 1) % _slides.Count, gen);
+                }
+            });
         if (_standbyImg.LoadingStatus == ImageView.LoadingStatusType.Ready && !string.IsNullOrEmpty(_standbyImg.ResourceUrl))
         {
             try { _standbyImg.ResourceReady -= onReady; } catch { }

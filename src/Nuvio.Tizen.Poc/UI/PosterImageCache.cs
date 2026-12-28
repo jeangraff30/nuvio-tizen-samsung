@@ -312,7 +312,9 @@ public sealed class PosterImageCache : IDisposable
         bool fadeInOnLoad = false,
         bool upgradeSmallTmdb = false,
         string? lowResFallbackUrl = null,
-        int minNativeWidth = 0)
+        int minNativeWidth = 0,
+        bool rejectPortrait = false,
+        Action? onPortraitRejected = null)
     {
         if (string.IsNullOrWhiteSpace(rawUrl))
         {
@@ -329,13 +331,19 @@ public sealed class PosterImageCache : IDisposable
 
         if (_knownCachedFiles.TryGetValue(key, out var cachedPath))
         {
+            if (rejectPortrait && IsPortraitImageFile(cachedPath))
+            {
+                ReleaseFrom(target, resetOpacityToZero: true);
+                onPortraitRejected?.Invoke();
+                return;
+            }
             if (minNativeWidth > 0 &&
                 !string.IsNullOrWhiteSpace(lowResFallbackUrl) &&
                 !string.Equals(lowResFallbackUrl.Trim(), cleanRaw, StringComparison.OrdinalIgnoreCase) &&
                 TryGetCachedDimensions(cachedPath, out int cachedW, out _) &&
                 cachedW > 0 && cachedW < minNativeWidth)
             {
-                LoadInto(target, lowResFallbackUrl, isBackdrop, desiredWidth, desiredHeight, clearBeforeLoad, fadeInOnLoad, upgradeSmallTmdb: upgradeSmallTmdb);
+                LoadInto(target, lowResFallbackUrl, isBackdrop, desiredWidth, desiredHeight, clearBeforeLoad, fadeInOnLoad, upgradeSmallTmdb: upgradeSmallTmdb, rejectPortrait: rejectPortrait, onPortraitRejected: onPortraitRejected);
                 return;
             }
             try
@@ -377,7 +385,12 @@ public sealed class PosterImageCache : IDisposable
             catch { /* ignore */ }
         }
 
-        _ = LoadAsync(target, url, cleanRaw, key, isBackdrop, desiredWidth, desiredHeight, fadeInOnLoad, upgradeSmallTmdb, lowResFallbackUrl, minNativeWidth);
+        _ = LoadAsync(target, url, cleanRaw, key, isBackdrop, desiredWidth, desiredHeight, fadeInOnLoad, upgradeSmallTmdb, lowResFallbackUrl, minNativeWidth, rejectPortrait, onPortraitRejected);
+    }
+
+    private bool IsPortraitImageFile(string localPath)
+    {
+        return TryGetCachedDimensions(localPath, out int w, out int h) && w > 0 && h > 0 && ((float)w / h) < 1.15f;
     }
 
     private static void ApplyImageWithSafeFadeIn(ImageView target, string localPath)
@@ -637,7 +650,9 @@ public sealed class PosterImageCache : IDisposable
         bool fadeInOnLoad = false,
         bool upgradeSmallTmdb = false,
         string? lowResFallbackUrl = null,
-        int minNativeWidth = 0)
+        int minNativeWidth = 0,
+        bool rejectPortrait = false,
+        Action? onPortraitRejected = null)
     {
         var path = await GetOrStartDownloadAsync(url, fallbackRawUrl, key, isPreload: false).ConfigureAwait(false);
         if (string.IsNullOrEmpty(path))
@@ -650,7 +665,7 @@ public sealed class PosterImageCache : IDisposable
                     if (_expectedUrlByView.TryGetValue(target, out var box) &&
                         string.Equals(box.Value, url, StringComparison.Ordinal))
                     {
-                        LoadInto(target, lowResFallbackUrl, isBackdrop, desiredWidth, desiredHeight, clearBeforeLoad: false, fadeInOnLoad: fadeInOnLoad, upgradeSmallTmdb: upgradeSmallTmdb);
+                        LoadInto(target, lowResFallbackUrl, isBackdrop, desiredWidth, desiredHeight, clearBeforeLoad: false, fadeInOnLoad: fadeInOnLoad, upgradeSmallTmdb: upgradeSmallTmdb, rejectPortrait: rejectPortrait, onPortraitRejected: onPortraitRejected);
                     }
                 });
             }
@@ -658,7 +673,21 @@ public sealed class PosterImageCache : IDisposable
         }
 
         // Pré-lê dimensões em background para zero I/O na thread de UI
-        TryGetCachedDimensions(path, out int imgW, out _);
+        TryGetCachedDimensions(path, out int imgW, out int imgH);
+
+        if (rejectPortrait && imgW > 0 && imgH > 0 && ((float)imgW / imgH) < 1.15f)
+        {
+            UiThreadDispatcher.Post(() =>
+            {
+                if (_expectedUrlByView.TryGetValue(target, out var box) &&
+                    string.Equals(box.Value, url, StringComparison.Ordinal))
+                {
+                    ReleaseFrom(target, resetOpacityToZero: true);
+                    onPortraitRejected?.Invoke();
+                }
+            });
+            return;
+        }
 
         if (minNativeWidth > 0 &&
             !string.IsNullOrWhiteSpace(lowResFallbackUrl) &&
@@ -670,7 +699,7 @@ public sealed class PosterImageCache : IDisposable
                 if (_expectedUrlByView.TryGetValue(target, out var box) &&
                     string.Equals(box.Value, url, StringComparison.Ordinal))
                 {
-                    LoadInto(target, lowResFallbackUrl, isBackdrop, desiredWidth, desiredHeight, clearBeforeLoad: false, fadeInOnLoad: fadeInOnLoad, upgradeSmallTmdb: upgradeSmallTmdb);
+                    LoadInto(target, lowResFallbackUrl, isBackdrop, desiredWidth, desiredHeight, clearBeforeLoad: false, fadeInOnLoad: fadeInOnLoad, upgradeSmallTmdb: upgradeSmallTmdb, rejectPortrait: rejectPortrait, onPortraitRejected: onPortraitRejected);
                 }
             });
             return;

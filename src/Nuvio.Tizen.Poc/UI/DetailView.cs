@@ -332,7 +332,22 @@ public sealed class DetailView : View
                     _pendingEntryRevealAction = StartStage1Crossfade;
                     ScheduleEntryRevealSafetyTimeout(entryGen, StartStage1Crossfade, 320u);
                 }
-                _imageCache.LoadInto(_ambientBackdrop, candidateBg, isBackdrop: true, desiredWidth: 1280, desiredHeight: 720, clearBeforeLoad: true, fadeInOnLoad: false);
+                _imageCache.LoadInto(
+                    _ambientBackdrop,
+                    candidateBg,
+                    isBackdrop: true,
+                    desiredWidth: 1280,
+                    desiredHeight: 720,
+                    clearBeforeLoad: true,
+                    fadeInOnLoad: false,
+                    rejectPortrait: true,
+                    onPortraitRejected: () =>
+                    {
+                        _loadedBackdropUrl = string.Empty;
+                        _loadedBackdropIsRealBackground = false;
+                        _imageCache.ReleaseFrom(_stage2BlurBackdrop, resetOpacityToZero: true);
+                        _pendingEntryRevealAction?.Invoke();
+                    });
                 _imageCache.LoadSoftBlurredBackdropInto(_stage2BlurBackdrop, candidateBg, sourceWidthHint: 1280);
             }
             else
@@ -385,21 +400,8 @@ public sealed class DetailView : View
         timer.Start();
     }
 
-    private static bool IsRealHorizontalBackdrop(string? url, string? posterUrl)
-    {
-        if (string.IsNullOrWhiteSpace(url)) return false;
-        if (!string.IsNullOrWhiteSpace(posterUrl) && string.Equals(url, posterUrl, StringComparison.OrdinalIgnoreCase)) return false;
-        if (url.Contains("/w342/", StringComparison.OrdinalIgnoreCase) ||
-            url.Contains("w600_and_h900", StringComparison.OrdinalIgnoreCase) ||
-            url.Contains("/posters/", StringComparison.OrdinalIgnoreCase) ||
-            url.Contains("/proxy/poster/", StringComparison.OrdinalIgnoreCase) ||
-            url.Contains("shape=poster", StringComparison.OrdinalIgnoreCase) ||
-            url.Contains("shape%3Dposter", StringComparison.OrdinalIgnoreCase))
-        {
-            return false;
-        }
-        return true;
-    }
+    private static bool IsRealHorizontalBackdrop(string? url, string? posterUrl) =>
+        AmbientSlideBuilder.IsRealHorizontalBackdrop(url, posterUrl);
 
     public void BindMeta(
         MetaDetail meta,
@@ -438,17 +440,45 @@ public sealed class DetailView : View
         }
 
         // Mantém o backdrop horizontal já exibido na abertura para evitar troca/piscada de imagem.
-        // Só substitui se antes estava vazio ou exibindo um pôster vertical como fallback.
+        // Sem backdrop horizontal real, mantém o fundo cinza-ardósia limpo da Home (nunca amplia pôster vertical).
         bool metaHasRealBg = IsRealHorizontalBackdrop(meta.Background, meta.Poster);
-        var bg = metaHasRealBg ? meta.Background : meta.Poster;
-        bool shouldUpdateBg = !string.IsNullOrWhiteSpace(bg) && !string.Equals(_loadedBackdropUrl, bg, StringComparison.Ordinal) && (string.IsNullOrWhiteSpace(_loadedBackdropUrl) || (!_loadedBackdropIsRealBackground && metaHasRealBg));
-        if (shouldUpdateBg)
+        if (!metaHasRealBg)
         {
-            _loadedBackdropUrl = bg!;
-            _loadedBackdropIsRealBackground = metaHasRealBg;
-            bool waitingForInitialReveal = _pendingEntryRevealAction is not null;
-            _imageCache.LoadInto(_ambientBackdrop, bg!, isBackdrop: true, desiredWidth: 1280, desiredHeight: 720, clearBeforeLoad: _ambientBackdrop.Opacity < 0.1f, fadeInOnLoad: !waitingForInitialReveal);
-            _imageCache.LoadSoftBlurredBackdropInto(_stage2BlurBackdrop, bg!, sourceWidthHint: 1280);
+            if (!_loadedBackdropIsRealBackground)
+            {
+                _loadedBackdropUrl = string.Empty;
+                _imageCache.ReleaseFrom(_ambientBackdrop, resetOpacityToZero: true);
+                _imageCache.ReleaseFrom(_stage2BlurBackdrop, resetOpacityToZero: true);
+                _pendingEntryRevealAction?.Invoke();
+            }
+        }
+        else
+        {
+            var bg = meta.Background!;
+            bool shouldUpdateBg = !string.Equals(_loadedBackdropUrl, bg, StringComparison.Ordinal) && (string.IsNullOrWhiteSpace(_loadedBackdropUrl) || !_loadedBackdropIsRealBackground);
+            if (shouldUpdateBg)
+            {
+                _loadedBackdropUrl = bg;
+                _loadedBackdropIsRealBackground = true;
+                bool waitingForInitialReveal = _pendingEntryRevealAction is not null;
+                _imageCache.LoadInto(
+                    _ambientBackdrop,
+                    bg,
+                    isBackdrop: true,
+                    desiredWidth: 1280,
+                    desiredHeight: 720,
+                    clearBeforeLoad: _ambientBackdrop.Opacity < 0.1f,
+                    fadeInOnLoad: !waitingForInitialReveal,
+                    rejectPortrait: true,
+                    onPortraitRejected: () =>
+                    {
+                        _loadedBackdropUrl = string.Empty;
+                        _loadedBackdropIsRealBackground = false;
+                        _imageCache.ReleaseFrom(_stage2BlurBackdrop, resetOpacityToZero: true);
+                        _pendingEntryRevealAction?.Invoke();
+                    });
+                _imageCache.LoadSoftBlurredBackdropInto(_stage2BlurBackdrop, bg, sourceWidthHint: 1280);
+            }
         }
 
         RebuildAllSections(focusPrimary: !keepCurrentStage, animateHeroFadeIn: animateHeroIn, restoreExactFocus: keepCurrentStage);

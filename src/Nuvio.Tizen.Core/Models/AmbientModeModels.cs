@@ -59,6 +59,26 @@ public static class AmbientSlideBuilder
         return candidates[random.Next(candidates.Length)];
     }
 
+    public static bool IsRealHorizontalBackdrop(string? url, string? posterUrl)
+    {
+        if (string.IsNullOrWhiteSpace(url)) return false;
+        var clean = url.Trim();
+        if (!string.IsNullOrWhiteSpace(posterUrl) && string.Equals(clean, posterUrl.Trim(), StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+        if (clean.Contains("/w342/", StringComparison.OrdinalIgnoreCase) ||
+            clean.Contains("w600_and_h900", StringComparison.OrdinalIgnoreCase) ||
+            clean.Contains("/posters/", StringComparison.OrdinalIgnoreCase) ||
+            clean.Contains("/proxy/poster/", StringComparison.OrdinalIgnoreCase) ||
+            clean.Contains("shape=poster", StringComparison.OrdinalIgnoreCase) ||
+            clean.Contains("shape%3Dposter", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+        return true;
+    }
+
     public static List<AmbientSlide> BuildSlides(
         IReadOnlyList<CatalogRowData> catalogRows,
         IReadOnlyList<string>? selectedCatalogKeys,
@@ -95,9 +115,9 @@ public static class AmbientSlideBuilder
                 : raw;
 
             if (!item.IsReleased) return;
-            var bg = !string.IsNullOrWhiteSpace(item.Background)
+            var bg = IsRealHorizontalBackdrop(item.Background, item.Poster)
                 ? item.Background!.Trim()
-                : (!string.IsNullOrWhiteSpace(item.LandscapePoster) ? item.LandscapePoster!.Trim() : null);
+                : (IsRealHorizontalBackdrop(item.LandscapePoster, item.Poster) ? item.LandscapePoster!.Trim() : null);
             if (string.IsNullOrWhiteSpace(bg)) return;
             if (!seenIds.Add(item.Id)) return;
 
