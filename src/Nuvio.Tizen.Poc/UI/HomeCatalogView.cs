@@ -1582,16 +1582,16 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
             rankBadge.RaiseToTop();
         }
 
-        float bottomScrimY = isLandscape ? 300f : 253f;
-        float bottomScrimH = isLandscape ? 340f : 140f;
+        float bottomScrimY = isLandscape ? 404f : 253f;
+        float bottomScrimH = isLandscape ? 236f : 140f;
         var bottomScrim = isLandscape
             ? PlayerVisualHelper.CreateVerticalGradient(
                 0f, bottomScrimY, cardW, bottomScrimH,
                 NuvioThemeTokens.BottomRadius(NuvioUiComponents.CardCornerRadius),
                 (0.00f, Color.Transparent),
-                (0.24f, NuvioThemeTokens.FromHex("#16161B", 0.36f)),
-                (0.52f, NuvioThemeTokens.FromHex("#16161B", 0.84f)),
-                (0.78f, NuvioThemeTokens.FromHex("#101014", 0.96f)),
+                (0.22f, NuvioThemeTokens.FromHex("#16161B", 0.36f)),
+                (0.42f, NuvioThemeTokens.FromHex("#16161B", 0.88f)),
+                (0.62f, NuvioThemeTokens.FromHex("#101014", 0.97f)),
                 (1.00f, NuvioThemeTokens.FromHex("#101014", 0.99f)))
             : PlayerVisualHelper.CreateVerticalGradient(
                 0f, bottomScrimY, cardW, bottomScrimH,
@@ -1929,9 +1929,9 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
                     new Vector2(0f, 0.5f),
                     NuvioThemeTokens.BottomRadius(NuvioUiComponents.CardCornerRadius),
                     (0.00f, Color.Transparent),
-                    (0.24f, new Color(midR, midG, midB, 0.62f)),
-                    (0.48f, new Color(midR, midG, midB, 0.96f)),
-                    (0.60f, new Color(deepR, deepG, deepB, 0.99f)),
+                    (0.22f, new Color(midR, midG, midB, 0.48f)),
+                    (0.42f, new Color(midR, midG, midB, 0.95f)),
+                    (0.62f, new Color(deepR, deepG, deepB, 0.99f)),
                     (1.00f, new Color(deepR, deepG, deepB, 1.00f)));
 
                 // Mesmo estilo de texto do destaque: características em branco nítido negrito + descrição com vibrância de vidro fosco
