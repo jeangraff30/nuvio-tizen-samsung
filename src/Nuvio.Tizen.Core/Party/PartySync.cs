@@ -56,22 +56,29 @@ public static class PartySync
         long localPositionMs,
         long expectedPositionMs,
         PartyPlayback playback,
-        bool nudging)
+        bool nudging,
+        bool allowNudge = true,
+        long seekThresholdMs = SeekThresholdMs,
+        long pausedToleranceMs = PausedToleranceMs)
     {
         long drift = localPositionMs - expectedPositionMs;
         long distance = Math.Abs(drift);
         if (playback.Paused)
         {
-            return distance > PausedToleranceMs
+            return distance > pausedToleranceMs
                 ? new PartyCorrection.Seek(expectedPositionMs)
                 : new PartyCorrection.InSync();
         }
 
-        long threshold = nudging ? NudgeStopMs : NudgeStartMs;
-        if (distance > SeekThresholdMs)
+        if (distance > seekThresholdMs)
         {
             return new PartyCorrection.Seek(expectedPositionMs);
         }
+        if (!allowNudge)
+        {
+            return new PartyCorrection.InSync();
+        }
+        long threshold = nudging ? NudgeStopMs : NudgeStartMs;
         if (distance > threshold)
         {
             float factor = drift > 0L ? 1f - NudgeFactor : 1f + NudgeFactor;

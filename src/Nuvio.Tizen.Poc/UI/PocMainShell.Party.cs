@@ -8,6 +8,13 @@ namespace Nuvio.Tizen.Poc.UI;
 
 public sealed partial class PocMainShell
 {
+    // Tolerâncias adaptadas ao Samsung AVPlay (sem micro-nudge ±5% e com busca precisa em sync).
+    private const long PartySeekThresholdMs = 2_800L;
+    private const long PartyPausedToleranceMs = 1_500L;
+    private const long PartySeekSettleMs = 4_500L;
+    private const long PartyCorrectionIntervalMs = 750L;
+    private const long PartyBufferingReportDelayMs = 1_500L;
+
     private PartyApi? _partyApi;
     private PartyManager? _partyManager;
     private string _partyDeviceId = string.Empty;
@@ -502,6 +509,7 @@ public sealed partial class PocMainShell
                 long posMs = Math.Max(0L, _player.LastPositionMs);
                 long durMs = Math.Max(0L, _player.DurationMs);
                 bool loading = _player.IsSeekingOrBuffering;
+                bool networkBuffering = _player.IsBufferingOnly;
                 var pb = manager.CurrentPlayback;
 
                 long? behindGap = pb is not null && _partyBehind && string.Equals(party.Media.Key, key, StringComparison.Ordinal)
@@ -513,10 +521,12 @@ public sealed partial class PocMainShell
                 {
                     status = PartyMemberStatus.Behind;
                 }
-                else if (loading)
+                else if (networkBuffering && !_player.IsRemotePartySeekInFlight)
                 {
                     if (_partyBufferingSinceTicks == 0) _partyBufferingSinceTicks = Stopwatch.GetTimestamp();
-                    status = ElapsedMs(_partyBufferingSinceTicks) > 1000 ? PartyMemberStatus.Buffering : PartyMemberStatus.Ready;
+                    status = ElapsedMs(_partyBufferingSinceTicks) > PartyBufferingReportDelayMs
+                        ? PartyMemberStatus.Buffering
+                        : PartyMemberStatus.Ready;
                 }
                 else
                 {
@@ -595,7 +605,8 @@ public sealed partial class PocMainShell
 
                     ApplyRemotePauseState(pb.Paused, forced);
                     bool own = string.Equals(pb.MemberId, party.MemberId, StringComparison.Ordinal) && !forced;
-                    if ((!own || pb.Paused) && Math.Abs(posMs - expected) > PartySync.PausedToleranceMs)
+                    long seqTolerance = pb.Paused || forced ? PartyPausedToleranceMs : PartySeekThresholdMs;
+                    if ((!own || pb.Paused) && Math.Abs(posMs - expected) > seqTolerance)
                     {
                         long target = pb.Paused ? expected : expected + _partySeekLeadMs;
                         ApplyRemoteSeek(durMs > 0 ? Math.Min(target, durMs) : target, !pb.Paused);
@@ -640,8 +651,8 @@ public sealed partial class PocMainShell
                 }
                 _partyMismatchSinceTicks = 0;
 
-                bool settled = _lastPartySeekTicks == 0 || ElapsedMs(_lastPartySeekTicks) > 2500;
-                bool due = _lastPartyCorrectionTicks == 0 || ElapsedMs(_lastPartyCorrectionTicks) >= 500;
+                bool settled = _lastPartySeekTicks == 0 || ElapsedMs(_lastPartySeekTicks) > PartySeekSettleMs;
+                bool due = _lastPartyCorrectionTicks == 0 || ElapsedMs(_lastPartyCorrectionTicks) >= PartyCorrectionIntervalMs;
                 if (!settled || !due) continue;
                 _lastPartyCorrectionTicks = Stopwatch.GetTimestamp();
 
@@ -651,11 +662,18 @@ public sealed partial class PocMainShell
                     _partyMeasureSeekLead = false;
                     if (Math.Abs(drift) < 3000)
                     {
-                        _partySeekLeadMs = Math.Clamp(_partySeekLeadMs - drift, 0L, 3000L);
+                        _partySeekLeadMs = Math.Clamp(_partySeekLeadMs - drift, 0L, 2_500L);
                     }
                 }
 
-                var correction = PartySync.GetCorrection(posMs, expected, pb, _partyRateNudge.HasValue);
+                var correction = PartySync.GetCorrection(
+                    posMs,
+                    expected,
+                    pb,
+                    nudging: false,
+                    allowNudge: false,
+                    seekThresholdMs: PartySeekThresholdMs,
+                    pausedToleranceMs: PartyPausedToleranceMs);
                 switch (correction)
                 {
                     case PartyCorrection.Seek seek:

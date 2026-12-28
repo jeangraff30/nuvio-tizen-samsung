@@ -70,9 +70,11 @@ public sealed class TizenPlayerController : IDisposable
     private long _lastPositionMs;
     private long _lastPositionSampleTicks;
     private bool _isSeekInFlight;
+    private bool _isRemotePartySeekInFlight;
     private bool _resumeAfterSeek;
     private volatile bool _shuttlePauseHold;
     private long? _queuedSeekTargetMs;
+    private bool _queuedSeekIsRemoteParty;
     private long _seekLockUntilTicks;
     private long _seekLockTargetMs;
     private int _seekSessionId;
@@ -256,7 +258,9 @@ public sealed class TizenPlayerController : IDisposable
     public event Action<string>? SubtitleLanguagePreferenceChanged;
 
     public bool IsSeekInFlight => _isSeekInFlight;
-    public bool IsSeekingOrBuffering => _isSeekInFlight || (_hasVideoStarted && _bufferingPercent > 0 && _bufferingPercent < 100);
+    public bool IsRemotePartySeekInFlight => _isRemotePartySeekInFlight;
+    public bool IsBufferingOnly => _hasVideoStarted && _bufferingPercent > 0 && _bufferingPercent < 100;
+    public bool IsSeekingOrBuffering => _isSeekInFlight || IsBufferingOnly;
 
     public TizenPlayerController(Window window, LocalStreamProxy proxy)
     {
@@ -1091,8 +1095,10 @@ public sealed class TizenPlayerController : IDisposable
 
             _seekSessionId++;
             _isSeekInFlight = false;
+            _isRemotePartySeekInFlight = false;
             _shuttlePauseHold = false;
             _queuedSeekTargetMs = null;
+            _queuedSeekIsRemoteParty = false;
             _seekLockUntilTicks = 0;
             _seekLockTargetMs = 0;
 
@@ -1521,7 +1527,10 @@ public sealed class TizenPlayerController : IDisposable
                 if (_previewPaused)
                 {
                     _previewPaused = false;
-                    ManualPauseChanged?.Invoke(false);
+                    if (!isRemotePartySync)
+                    {
+                        ManualPauseChanged?.Invoke(false);
+                    }
                     EmitTelemetryNow();
                 }
             }
@@ -1536,10 +1545,12 @@ public sealed class TizenPlayerController : IDisposable
         if (_isSeekInFlight)
         {
             _queuedSeekTargetMs = target;
+            _queuedSeekIsRemoteParty = isRemotePartySync;
             return;
         }
 
         _isSeekInFlight = true;
+        _isRemotePartySeekInFlight = isRemotePartySync;
         int sessionId = _seekSessionId;
         UiThreadDispatcher.Post(() =>
         {
@@ -1548,7 +1559,7 @@ public sealed class TizenPlayerController : IDisposable
                 SeekLoadingStateChanged?.Invoke(true);
             }
         });
-        _ = RunNativeSeekLoopAsync(target, sessionId);
+        _ = RunNativeSeekLoopAsync(target, sessionId, isRemotePartySync);
     }
 
     private async Task InvokeSetPlayPositionOnUiAsync(int positionMs, bool accurate)
@@ -1567,9 +1578,10 @@ public sealed class TizenPlayerController : IDisposable
         }
     }
 
-    private async Task RunNativeSeekLoopAsync(long initialTarget, int sessionId)
+    private async Task RunNativeSeekLoopAsync(long initialTarget, int sessionId, bool initialIsRemotePartySync)
     {
         long target = initialTarget;
+        bool isRemotePartySync = initialIsRemotePartySync;
         try
         {
             while (sessionId == _seekSessionId &&
@@ -1577,23 +1589,26 @@ public sealed class TizenPlayerController : IDisposable
                    _player is not null &&
                    _player.State is PlayerState.Playing or PlayerState.Paused or PlayerState.Ready)
             {
+                _isRemotePartySeekInFlight = isRemotePartySync;
                 int nativeTarget = (int)Math.Clamp(target, 0L, int.MaxValue);
                 long beforePos = 0;
                 try { beforePos = _player.GetPlayPosition(); } catch { }
                 var sw = System.Diagnostics.Stopwatch.StartNew();
                 var initialState = _player.State;
-                NuvioDiagnosticsLog.Write("PLAYER", $"Seek -> {nativeTarget}ms (atual={beforePos}ms, dur={_durationMs}ms, state={initialState}, buf={_bufferingPercent}%)");
+                bool preferAccurate = isRemotePartySync;
+                NuvioDiagnosticsLog.Write("PLAYER", $"Seek -> {nativeTarget}ms (atual={beforePos}ms, dur={_durationMs}ms, state={initialState}, buf={_bufferingPercent}%, accurate={preferAccurate})");
 
                 try
                 {
-                    // Keyframe seek (accurate=false) é 3x-5x mais rápido e fluido em TVs Samsung ARM32 (evita decodificar frames intermediários)
-                    await InvokeSetPlayPositionOnUiAsync(nativeTarget, false);
+                    // Watch Party usa seek preciso (accurate=true) para evitar salto de keyframe (±2s) e loop de correção;
+                    // seeks manuais usam keyframe (accurate=false) para scrubbing rápido.
+                    await InvokeSetPlayPositionOnUiAsync(nativeTarget, preferAccurate);
                 }
                 catch (Exception primaryEx)
                 {
                     if (initialState == PlayerState.Playing && _player is not null && sessionId == _seekSessionId)
                     {
-                        NuvioDiagnosticsLog.Write("PLAYER", $"Seek(Playing) falhou ({primaryEx.Message}) — tentando Pause -> Seek -> Start");
+                        NuvioDiagnosticsLog.Write("PLAYER", $"Seek(Playing, accurate={preferAccurate}) falhou ({primaryEx.Message}) — tentando Pause -> Seek -> Start");
                         bool didPause = false;
                         try
                         {
@@ -1608,11 +1623,11 @@ public sealed class TizenPlayerController : IDisposable
                             await Task.Delay(60);
                             try
                             {
-                                await InvokeSetPlayPositionOnUiAsync(nativeTarget, false);
+                                await InvokeSetPlayPositionOnUiAsync(nativeTarget, preferAccurate);
                             }
                             catch
                             {
-                                await InvokeSetPlayPositionOnUiAsync(nativeTarget, true);
+                                await InvokeSetPlayPositionOnUiAsync(nativeTarget, !preferAccurate);
                             }
                         }
                         finally
@@ -1632,8 +1647,8 @@ public sealed class TizenPlayerController : IDisposable
                     }
                     else
                     {
-                        NuvioDiagnosticsLog.Write("PLAYER", $"Seek(accurate=false) falhou ({primaryEx.Message}), tentando accurate=true");
-                        await InvokeSetPlayPositionOnUiAsync(nativeTarget, true);
+                        NuvioDiagnosticsLog.Write("PLAYER", $"Seek(accurate={preferAccurate}) falhou ({primaryEx.Message}), tentando accurate={!preferAccurate}");
+                        await InvokeSetPlayPositionOnUiAsync(nativeTarget, !preferAccurate);
                     }
                 }
 
@@ -1669,6 +1684,8 @@ public sealed class TizenPlayerController : IDisposable
                 if (_queuedSeekTargetMs is { } nextTarget)
                 {
                     _queuedSeekTargetMs = null;
+                    isRemotePartySync = _queuedSeekIsRemoteParty;
+                    _queuedSeekIsRemoteParty = false;
                     target = nextTarget;
                     continue;
                 }
@@ -1687,8 +1704,11 @@ public sealed class TizenPlayerController : IDisposable
         {
             if (sessionId == _seekSessionId)
             {
+                bool completedRemotePartySync = _isRemotePartySeekInFlight;
                 _isSeekInFlight = false;
+                _isRemotePartySeekInFlight = false;
                 _queuedSeekTargetMs = null;
+                _queuedSeekIsRemoteParty = false;
                 _seekLockUntilTicks = Environment.TickCount64 + 1500;
                 bool shouldResume = _resumeAfterSeek && !_shuttlePauseHold;
                 _resumeAfterSeek = false;
@@ -1701,7 +1721,10 @@ public sealed class TizenPlayerController : IDisposable
                             if (!_shuttlePauseHold && _player is not null && _player.State is PlayerState.Paused or PlayerState.Ready)
                             {
                                 _player.Start();
-                                ManualPauseChanged?.Invoke(false);
+                                if (!completedRemotePartySync)
+                                {
+                                    ManualPauseChanged?.Invoke(false);
+                                }
                             }
                         }
                         catch { }
@@ -3547,7 +3570,9 @@ public sealed class TizenPlayerController : IDisposable
         FlushLibassQueueAndDisplayState();
         _seekSessionId++;
         _isSeekInFlight = false;
+        _isRemotePartySeekInFlight = false;
         _queuedSeekTargetMs = null;
+        _queuedSeekIsRemoteParty = false;
         _seekLockUntilTicks = 0;
         _seekLockTargetMs = 0;
         _durationMs = 0;
