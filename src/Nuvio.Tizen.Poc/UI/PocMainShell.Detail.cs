@@ -142,7 +142,7 @@ public sealed partial class PocMainShell
                         Type = item.Type,
                         Name = item.Name,
                         Poster = item.Poster,
-                        Background = !string.IsNullOrWhiteSpace(item.Background) ? item.Background : item.LandscapePoster,
+                        Background = AmbientSlideBuilder.IsRealHorizontalBackdrop(item.Background, item.Poster) ? item.Background : null,
                         Logo = item.Logo,
                         Description = item.Description,
                         ReleaseInfo = item.ReleaseInfo,

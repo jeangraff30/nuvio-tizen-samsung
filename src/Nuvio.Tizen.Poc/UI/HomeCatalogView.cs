@@ -3498,9 +3498,7 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
 
     private static string? GetHeroHorizontalBackdropUrl(CatalogItem item)
     {
-        if (AmbientSlideBuilder.IsRealHorizontalBackdrop(item.Background, item.Poster)) return item.Background;
-        if (AmbientSlideBuilder.IsRealHorizontalBackdrop(item.LandscapePoster, item.Poster)) return item.LandscapePoster;
-        return null;
+        return AmbientSlideBuilder.IsRealHorizontalBackdrop(item.Background, item.Poster) ? item.Background : null;
     }
 
     private static bool HasRealHorizontalBackdrop(CatalogItem item) =>

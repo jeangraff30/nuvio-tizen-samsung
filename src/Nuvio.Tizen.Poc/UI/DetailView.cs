@@ -26,6 +26,7 @@ public sealed class DetailView : View
 
     private readonly PosterImageCache _imageCache;
     private readonly ImageView _ambientBackdrop;
+    private readonly View _backdropScrim;
     private readonly View _stage2BlurContainer;
     private readonly ImageView _stage2BlurBackdrop;
     private readonly View _stage2BlurPass;
@@ -59,6 +60,8 @@ public sealed class DetailView : View
     private MdbListRatings? _mdbListRatings;
     private AppUserSettings _mdbListSettings = new();
     private View? _mdbListRatingsStrip;
+    private View? _heroLeftScrim;
+    private View? _heroBottomScrim;
 
     private NuvioFocusableCard? _primaryHeroPlayBtn;
     private TextLabel? _primaryHeroPlayLabel;
@@ -111,7 +114,7 @@ public sealed class DetailView : View
         _imageCache = imageCache;
         Size = new Size(NuvioThemeTokens.ViewportWidth, NuvioThemeTokens.ViewportHeight);
         Position = new Position(0, 0);
-        BackgroundColor = NuvioThemeTokens.Background;
+        BackgroundColor = NuvioThemeTokens.SlateBackground;
         ClippingMode = ClippingModeType.ClipToBoundingBox;
 
         // Crisp full-resolution Stage 1 Hero backdrop (zero vertical poster swap mid-entry!)
@@ -132,7 +135,7 @@ public sealed class DetailView : View
         {
             Position = new Position(0, 0),
             Size = new Size(NuvioThemeTokens.ViewportWidth, NuvioThemeTokens.ViewportHeight),
-            BackgroundColor = Color.Black,
+            BackgroundColor = NuvioThemeTokens.SlateBackground,
             Opacity = 0f
         };
 
@@ -169,11 +172,12 @@ public sealed class DetailView : View
         _stage2BlurContainer.Hide();
         Add(_stage2BlurContainer);
 
-        Add(PlayerVisualHelper.CreateVerticalGradient(
+        _backdropScrim = PlayerVisualHelper.CreateVerticalGradient(
             0f, 0f, NuvioThemeTokens.ViewportWidth, NuvioThemeTokens.ViewportHeight,
             (0.0f, NuvioThemeTokens.FromHex("#121212", 0.08f)),
             (0.60f, NuvioThemeTokens.FromHex("#121212", 0.16f)),
-            (1.0f, NuvioThemeTokens.FromHex("#000000", 0.44f))));
+            (1.0f, NuvioThemeTokens.FromHex("#000000", 0.44f)));
+        Add(_backdropScrim);
 
         // Full-Screen Nuvio TV Cinema Hero placed BEHIND _sectionsList so peeking episode/trailer cards
         // at Y=1004..1080 are 100% bright and unshadowed, and no dark scrim ever passes over Stage 2!
@@ -316,7 +320,7 @@ public sealed class DetailView : View
 
         var candidateBg = IsRealHorizontalBackdrop(preview.Background, preview.Poster)
             ? preview.Background
-            : (IsRealHorizontalBackdrop(preview.LandscapePoster, preview.Poster) ? preview.LandscapePoster : null);
+            : null;
 
         if (!string.IsNullOrWhiteSpace(candidateBg))
         {
@@ -327,6 +331,7 @@ public sealed class DetailView : View
             {
                 _loadedBackdropUrl = candidateBg;
                 _loadedBackdropIsRealBackground = true;
+                SetHasBackdropVisual(true);
                 if (!bgAlreadyCached)
                 {
                     _pendingEntryRevealAction = StartStage1Crossfade;
@@ -346,13 +351,18 @@ public sealed class DetailView : View
                         _loadedBackdropUrl = string.Empty;
                         _loadedBackdropIsRealBackground = false;
                         _imageCache.ReleaseFrom(_stage2BlurBackdrop, resetOpacityToZero: true);
+                        SetHasBackdropVisual(false);
                         _pendingEntryRevealAction?.Invoke();
                     });
-                _imageCache.LoadSoftBlurredBackdropInto(_stage2BlurBackdrop, candidateBg, sourceWidthHint: 1280);
+                if (_loadedBackdropIsRealBackground)
+                {
+                    _imageCache.LoadSoftBlurredBackdropInto(_stage2BlurBackdrop, candidateBg, sourceWidthHint: 1280);
+                }
             }
             else
             {
                 _loadedBackdropIsRealBackground = true;
+                SetHasBackdropVisual(true);
                 _ambientBackdrop.Opacity = 1f;
             }
 
@@ -365,8 +375,9 @@ public sealed class DetailView : View
         {
             _loadedBackdropUrl = string.Empty;
             _loadedBackdropIsRealBackground = false;
-            _imageCache.ReleaseFrom(_ambientBackdrop);
-            _imageCache.ReleaseFrom(_stage2BlurBackdrop);
+            _imageCache.ReleaseFrom(_ambientBackdrop, resetOpacityToZero: true);
+            _imageCache.ReleaseFrom(_stage2BlurBackdrop, resetOpacityToZero: true);
+            SetHasBackdropVisual(false);
             // Sem backdrop no preview: aguarda até 320ms o BindMeta entregar o backdrop horizontal real antes de revelar
             _pendingEntryRevealAction = StartStage1Crossfade;
             ScheduleEntryRevealSafetyTimeout(entryGen, StartStage1Crossfade, 320u);
@@ -402,6 +413,27 @@ public sealed class DetailView : View
 
     private static bool IsRealHorizontalBackdrop(string? url, string? posterUrl) =>
         AmbientSlideBuilder.IsRealHorizontalBackdrop(url, posterUrl);
+
+    private void SetHasBackdropVisual(bool hasBackdrop)
+    {
+        if (hasBackdrop)
+        {
+            _ambientBackdrop.Show();
+            _backdropScrim.Show();
+            _heroLeftScrim?.Show();
+            _heroBottomScrim?.Show();
+        }
+        else
+        {
+            _ambientBackdrop.Opacity = 0f;
+            _ambientBackdrop.Hide();
+            _backdropScrim.Hide();
+            _heroLeftScrim?.Hide();
+            _heroBottomScrim?.Hide();
+            _stage2BlurContainer.Opacity = 0f;
+            _stage2BlurContainer.Hide();
+        }
+    }
 
     public void BindMeta(
         MetaDetail meta,
@@ -439,27 +471,26 @@ public sealed class DetailView : View
                 : (seasons.Count > 0 ? seasons[0] : 1);
         }
 
-        // Mantém o backdrop horizontal já exibido na abertura para evitar troca/piscada de imagem.
-        // Sem backdrop horizontal real, mantém o fundo cinza-ardósia limpo da Home (nunca amplia pôster vertical).
+        // Sem backdrop horizontal real, limpa imediatamente e mantém o fundo cinza-ardósia limpo da Home (#2B303D).
         bool metaHasRealBg = IsRealHorizontalBackdrop(meta.Background, meta.Poster);
         if (!metaHasRealBg)
         {
-            if (!_loadedBackdropIsRealBackground)
-            {
-                _loadedBackdropUrl = string.Empty;
-                _imageCache.ReleaseFrom(_ambientBackdrop, resetOpacityToZero: true);
-                _imageCache.ReleaseFrom(_stage2BlurBackdrop, resetOpacityToZero: true);
-                _pendingEntryRevealAction?.Invoke();
-            }
+            _loadedBackdropUrl = string.Empty;
+            _loadedBackdropIsRealBackground = false;
+            _imageCache.ReleaseFrom(_ambientBackdrop, resetOpacityToZero: true);
+            _imageCache.ReleaseFrom(_stage2BlurBackdrop, resetOpacityToZero: true);
+            SetHasBackdropVisual(false);
+            _pendingEntryRevealAction?.Invoke();
         }
         else
         {
             var bg = meta.Background!;
-            bool shouldUpdateBg = !string.Equals(_loadedBackdropUrl, bg, StringComparison.Ordinal) && (string.IsNullOrWhiteSpace(_loadedBackdropUrl) || !_loadedBackdropIsRealBackground);
+            bool shouldUpdateBg = !string.Equals(_loadedBackdropUrl, bg, StringComparison.Ordinal) || !_loadedBackdropIsRealBackground;
             if (shouldUpdateBg)
             {
                 _loadedBackdropUrl = bg;
                 _loadedBackdropIsRealBackground = true;
+                SetHasBackdropVisual(true);
                 bool waitingForInitialReveal = _pendingEntryRevealAction is not null;
                 _imageCache.LoadInto(
                     _ambientBackdrop,
@@ -475,9 +506,13 @@ public sealed class DetailView : View
                         _loadedBackdropUrl = string.Empty;
                         _loadedBackdropIsRealBackground = false;
                         _imageCache.ReleaseFrom(_stage2BlurBackdrop, resetOpacityToZero: true);
+                        SetHasBackdropVisual(false);
                         _pendingEntryRevealAction?.Invoke();
                     });
-                _imageCache.LoadSoftBlurredBackdropInto(_stage2BlurBackdrop, bg, sourceWidthHint: 1280);
+                if (_loadedBackdropIsRealBackground)
+                {
+                    _imageCache.LoadSoftBlurredBackdropInto(_stage2BlurBackdrop, bg, sourceWidthHint: 1280);
+                }
             }
         }
 
@@ -747,8 +782,15 @@ public sealed class DetailView : View
         {
             _isScrolledDown = false;
             _isStage2Deep = false;
-            _ambientBackdrop.Opacity = 1f;
-            _ambientBackdrop.Show();
+            if (_loadedBackdropIsRealBackground)
+            {
+                _ambientBackdrop.Opacity = 1f;
+                SetHasBackdropVisual(true);
+            }
+            else
+            {
+                SetHasBackdropVisual(false);
+            }
             _stage2BlurContainer.PositionY = 0f;
             _stage2BlurContainer.Opacity = 0f;
             _stage2BlurContainer.Hide();
@@ -778,11 +820,18 @@ public sealed class DetailView : View
         }
         else if (_isScrolledDown)
         {
-            _ambientBackdrop.Opacity = 1f;
-            _ambientBackdrop.Show();
-            _stage2BlurContainer.PositionY = 0f;
-            _stage2BlurContainer.Opacity = 1f;
-            _stage2BlurContainer.Show();
+            if (_loadedBackdropIsRealBackground)
+            {
+                _ambientBackdrop.Opacity = 1f;
+                SetHasBackdropVisual(true);
+                _stage2BlurContainer.PositionY = 0f;
+                _stage2BlurContainer.Opacity = 1f;
+                _stage2BlurContainer.Show();
+            }
+            else
+            {
+                SetHasBackdropVisual(false);
+            }
             _stage2Header.PositionY = _isStage2Deep ? -_activeStage2HeaderH : 0f;
             _stage2Header.Opacity = _isStage2Deep ? 0f : 1f;
             _stage2Header.Show();
@@ -920,20 +969,30 @@ public sealed class DetailView : View
 
             _sectionsList.Opacity = 1f;
             _sectionsList.Show();
-            _ambientBackdrop.Opacity = 1f;
-            _ambientBackdrop.Show();
+            if (_loadedBackdropIsRealBackground)
+            {
+                _ambientBackdrop.Opacity = 1f;
+                SetHasBackdropVisual(true);
+            }
+            else
+            {
+                SetHasBackdropVisual(false);
+            }
             _stage2BlurContainer.PositionY = 0f;
 
             if (scrolledDown && !wasScrolledDown)
             {
                 // ── Descendo: 1º Estágio -> 2º Estágio (400ms) ──
                 // 1. Static full-bleed backdrop crossfades smoothly into deep atmospheric color-cloud blur (0..220ms)
-                if (!_stage2BlurContainer.Visibility)
+                if (_loadedBackdropIsRealBackground)
                 {
-                    _stage2BlurContainer.Opacity = 0f;
-                    _stage2BlurContainer.Show();
+                    if (!_stage2BlurContainer.Visibility)
+                    {
+                        _stage2BlurContainer.Opacity = 0f;
+                        _stage2BlurContainer.Show();
+                    }
+                    _modeTransitionAnim.AnimateTo(_stage2BlurContainer, "Opacity", 1f, 0, 220);
                 }
-                _modeTransitionAnim.AnimateTo(_stage2BlurContainer, "Opacity", 1f, 0, 220);
 
                 // 2. Hero block slides UP (-440px) + fades OUT cleanly (0..220ms)
                 _heroLayer.Show();
@@ -997,12 +1056,12 @@ public sealed class DetailView : View
             _sectionsList.Opacity = 1f;
             _sectionsList.PositionY = targetSectionsY;
             _stage2BlurContainer.PositionY = 0f;
-            _stage2BlurContainer.Opacity = targetBlurOpacity;
+            _stage2BlurContainer.Opacity = _loadedBackdropIsRealBackground ? targetBlurOpacity : 0f;
             _heroLayer.PositionY = targetHeroY;
             _heroLayer.Opacity = targetHeroOpacity;
             _stage2Header.PositionY = targetHeaderY;
             _stage2Header.Opacity = targetHeaderOpacity;
-            if (scrolledDown) _stage2BlurContainer.Show();
+            if (scrolledDown && _loadedBackdropIsRealBackground) _stage2BlurContainer.Show();
             else _stage2BlurContainer.Hide();
         }
     }
@@ -1019,6 +1078,8 @@ public sealed class DetailView : View
 
     private void ClearHeroLayer()
     {
+        _heroLeftScrim = null;
+        _heroBottomScrim = null;
         while (_heroLayer.ChildCount > 0)
         {
             var c = _heroLayer.GetChildAt(0);
@@ -1032,19 +1093,23 @@ public sealed class DetailView : View
         const float heroH = NuvioThemeTokens.ViewportHeight; // Full-screen 1080px edge-to-edge sobre o _ambientBackdrop persistente
         var section = _heroLayer;
 
-        // Full-height left readability vignette (starts at Y=0 so ZERO horizontal seam ever appears mid-screen!)
-        // + smooth bottom dark gradient BEHIND _sectionsList (so Hero text pops cleanly WITHOUT darkening peeking episode cards!).
-        section.Add(PlayerVisualHelper.CreateHorizontalGradient(
-            0f, 0f, 1180f, heroH,
-            (0.0f, NuvioThemeTokens.FromHex("#000000", 0.62f)),
-            (0.50f, NuvioThemeTokens.FromHex("#000000", 0.18f)),
-            (1.0f, Color.Transparent)));
+        // Vinhetas escuras apenas quando há backdrop real; sem backdrop, mantém o cinza-ardósia limpo da Home (#2B303D).
+        if (_loadedBackdropIsRealBackground)
+        {
+            _heroLeftScrim = PlayerVisualHelper.CreateHorizontalGradient(
+                0f, 0f, 1180f, heroH,
+                (0.0f, NuvioThemeTokens.FromHex("#000000", 0.62f)),
+                (0.50f, NuvioThemeTokens.FromHex("#000000", 0.18f)),
+                (1.0f, Color.Transparent));
+            section.Add(_heroLeftScrim);
 
-        section.Add(PlayerVisualHelper.CreateVerticalGradient(
-            0f, 480f, NuvioThemeTokens.ViewportWidth, heroH - 480f,
-            (0.0f, Color.Transparent),
-            (0.62f, NuvioThemeTokens.FromHex("#000000", 0.68f)),
-            (1.0f, NuvioThemeTokens.FromHex("#000000", 0.90f))));
+            _heroBottomScrim = PlayerVisualHelper.CreateVerticalGradient(
+                0f, 480f, NuvioThemeTokens.ViewportWidth, heroH - 480f,
+                (0.0f, Color.Transparent),
+                (0.62f, NuvioThemeTokens.FromHex("#000000", 0.68f)),
+                (1.0f, NuvioThemeTokens.FromHex("#000000", 0.90f)));
+            section.Add(_heroBottomScrim);
+        }
 
         // Synopsis / Featured Episode Preview (descrição completa sem cortar com "...")
         string previewText;

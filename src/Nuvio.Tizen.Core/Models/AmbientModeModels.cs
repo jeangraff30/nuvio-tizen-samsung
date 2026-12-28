@@ -70,13 +70,39 @@ public static class AmbientSlideBuilder
         if (clean.Contains("/w342/", StringComparison.OrdinalIgnoreCase) ||
             clean.Contains("w600_and_h900", StringComparison.OrdinalIgnoreCase) ||
             clean.Contains("/posters/", StringComparison.OrdinalIgnoreCase) ||
-            clean.Contains("/proxy/poster/", StringComparison.OrdinalIgnoreCase) ||
+            clean.Contains("/poster/", StringComparison.OrdinalIgnoreCase) ||
+            clean.Contains("/proxy/poster", StringComparison.OrdinalIgnoreCase) ||
+            clean.Contains("/proxy/landscape", StringComparison.OrdinalIgnoreCase) ||
+            clean.Contains("poster-cache/proxy/", StringComparison.OrdinalIgnoreCase) ||
+            clean.Contains("/poster-proxy", StringComparison.OrdinalIgnoreCase) ||
+            clean.Contains("/api/poster", StringComparison.OrdinalIgnoreCase) ||
+            clean.Contains("postersplus.stremio.ru", StringComparison.OrdinalIgnoreCase) ||
+            clean.Contains("ratingposterdb.com", StringComparison.OrdinalIgnoreCase) ||
+            clean.Contains("top-streaming.stream", StringComparison.OrdinalIgnoreCase) ||
+            clean.Contains("topposters", StringComparison.OrdinalIgnoreCase) ||
+            clean.Contains("missing_poster", StringComparison.OrdinalIgnoreCase) ||
+            clean.Contains("/landscape/", StringComparison.OrdinalIgnoreCase) ||
             clean.Contains("shape=poster", StringComparison.OrdinalIgnoreCase) ||
-            clean.Contains("shape%3Dposter", StringComparison.OrdinalIgnoreCase))
+            clean.Contains("shape%3Dposter", StringComparison.OrdinalIgnoreCase) ||
+            clean.Contains("shape=landscape", StringComparison.OrdinalIgnoreCase) ||
+            clean.Contains("shape%3Dlandscape", StringComparison.OrdinalIgnoreCase) ||
+            clean.Contains("badge=", StringComparison.OrdinalIgnoreCase) ||
+            clean.Contains("badges=", StringComparison.OrdinalIgnoreCase))
         {
             return false;
         }
         return true;
+    }
+
+    public static bool IsTrustedCleanBackdropHost(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url)) return false;
+        var clean = url.Trim();
+        return clean.Contains("image.tmdb.org/", StringComparison.OrdinalIgnoreCase) ||
+               clean.Contains("images.metahub.space/background/", StringComparison.OrdinalIgnoreCase) ||
+               clean.Contains("assets.fanart.tv/", StringComparison.OrdinalIgnoreCase) ||
+               clean.Contains("artworks.thetvdb.com/", StringComparison.OrdinalIgnoreCase) ||
+               clean.Contains("thetvdb.com/banners/", StringComparison.OrdinalIgnoreCase);
     }
 
     public static List<AmbientSlide> BuildSlides(
@@ -117,7 +143,7 @@ public static class AmbientSlideBuilder
             if (!item.IsReleased) return;
             var bg = IsRealHorizontalBackdrop(item.Background, item.Poster)
                 ? item.Background!.Trim()
-                : (IsRealHorizontalBackdrop(item.LandscapePoster, item.Poster) ? item.LandscapePoster!.Trim() : null);
+                : null;
             if (string.IsNullOrWhiteSpace(bg)) return;
             if (!seenIds.Add(item.Id)) return;
 

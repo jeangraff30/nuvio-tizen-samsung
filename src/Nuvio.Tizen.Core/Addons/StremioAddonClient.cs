@@ -291,7 +291,7 @@ public sealed class StremioAddonClient : IDisposable
                 IsLandscapeUrl(rawPoster);
             var resolvedPoster = ResolveBestVerticalPoster(rawPoster, rawPosterFallback, providerPoster, posterShape, out var resolvedShape);
             var resolvedTmdbId = ExtractTmdbId(node, id, rawPoster, landscapePoster);
-            var resolvedBg = ResolveCleanBackground(providerBg, GetNullableStr(node, "background"), providerLandscape, landscapePoster);
+            var resolvedBg = ResolveCleanBackground(providerBg, GetNullableStr(node, "background"));
             var resolvedLogo = GetNullableStr(node, "logo") ?? providerLogo;
             var appExtras = node["app_extras"] as JsonObject;
             var certLocal = appExtras is not null ? GetNullableStr(appExtras, "certificationLocal") : null;
@@ -334,9 +334,7 @@ public sealed class StremioAddonClient : IDisposable
 
     private static bool IsBadgedOrPlaceholderArtUrl(string? url) =>
         string.IsNullOrWhiteSpace(url) ||
-        url.Contains("poster-cache/proxy/", StringComparison.OrdinalIgnoreCase) ||
-        url.Contains("postersplus.stremio.ru", StringComparison.OrdinalIgnoreCase) ||
-        url.Contains("missing_poster", StringComparison.OrdinalIgnoreCase);
+        !AmbientSlideBuilder.IsRealHorizontalBackdrop(url, null);
 
     private static string? TryExtractCleanProxyFallback(string? url)
     {
@@ -537,9 +535,7 @@ public sealed class StremioAddonClient : IDisposable
             out _);
         var metaBg = ResolveCleanBackground(
             metaProviderArt is not null ? GetNullableStr(metaProviderArt, "background") : null,
-            GetNullableStr(meta, "background"),
-            metaProviderArt is not null ? GetNullableStr(metaProviderArt, "landscape") : null,
-            GetNullableStr(meta, "landscapePoster"));
+            GetNullableStr(meta, "background"));
         var metaLogo = GetNullableStr(meta, "logo")
             ?? (metaProviderArt is not null ? GetNullableStr(metaProviderArt, "logo") : null);
 

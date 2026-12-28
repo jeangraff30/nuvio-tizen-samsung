@@ -299,8 +299,11 @@ public sealed class TmdbMetadataClient : IDisposable
             }
 
             string? logoUrl = PickBestLogo(root["images"]?["logos"] as JsonArray) ?? meta.Logo;
+            string? fallbackMetaBg = AmbientSlideBuilder.IsRealHorizontalBackdrop(meta.Background, meta.Poster) && AmbientSlideBuilder.IsTrustedCleanBackdropHost(meta.Background)
+                ? meta.Background
+                : null;
             string? cleanBgUrl = PickCleanBackdrop(root["images"]?["backdrops"] as JsonArray)
-                ?? (!string.IsNullOrWhiteSpace(backdropPath) ? $"{TmdbBackdropBase}{backdropPath}" : meta.Background);
+                ?? (!string.IsNullOrWhiteSpace(backdropPath) ? $"{TmdbBackdropBase}{backdropPath}" : fallbackMetaBg);
 
             var genres = new List<string>();
             if (root["genres"] is JsonArray genreArr)
@@ -1280,8 +1283,11 @@ public sealed class TmdbMetadataClient : IDisposable
             var defaultPosterPath = GetNullableStr(root, "poster_path");
 
             var (pickedBackdrop, backdropIsTextless) = PickCleanBackdropWithFlag(root["images"]?["backdrops"] as JsonArray);
+            string? fallbackItemBg = AmbientSlideBuilder.IsRealHorizontalBackdrop(item.Background, item.Poster) && AmbientSlideBuilder.IsTrustedCleanBackdropHost(item.Background)
+                ? item.Background
+                : null;
             var cleanBackdrop = pickedBackdrop
-                ?? (!string.IsNullOrWhiteSpace(defaultBackdropPath) ? $"{TmdbBackdropBase}{defaultBackdropPath}" : item.Background);
+                ?? (!string.IsNullOrWhiteSpace(defaultBackdropPath) ? $"{TmdbBackdropBase}{defaultBackdropPath}" : fallbackItemBg);
 
             var logoUrl = PickBestLogo(root["images"]?["logos"] as JsonArray) ?? item.Logo;
 
