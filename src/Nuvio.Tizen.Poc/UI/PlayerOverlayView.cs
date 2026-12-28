@@ -441,7 +441,7 @@ public sealed class PlayerOverlayView : View
         // 5 Circular Frosted Action Buttons (Watch Together, Video Speed/Aspect, Subtitles, Audio, Sources/Addons)
         (_partyBtn, _) = CreateNuvioCircleButton(1528f, 834f, "ic_nav_party.svg", () =>
         {
-            if (_popover.IsOpen) _popover.Close(notifyCaller: false, immediate: true);
+            if (_popover?.IsOpen == true) _popover.Close(notifyCaller: false, immediate: true);
             if (_trayTab != TrayTab.None) CloseTray(restoreScrubberFocus: false, immediate: true);
             _lastPopoverTriggerBtn = _partyBtn;
             TouchInteraction();
