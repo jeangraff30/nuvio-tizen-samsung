@@ -700,11 +700,11 @@ public sealed partial class PocMainShell
         };
         _nuvioTopPillIcon.ResourceUrl = NuvioUiComponents.IconPath(iconFile);
         _nuvioTopPillLabel.Text = text;
-        float textW = Math.Max(114f, NuvioUiComponents.EstimateBoldTextWidth(text, 36f) + 28f);
-        float pillW = 92f + textW + 28f;
+        float textW = Math.Max(68f, NuvioUiComponents.EstimateBoldTextWidth(text, 22.5f) + 6f);
+        float pillW = 58f + textW + 20f;
         _nuvioTopPillLabel.SizeWidth = textW;
         _nuvioTopPill.SizeWidth = pillW;
-        _nuvioTopPillContainer.SizeWidth = Math.Max(400f, 40f + pillW + 14f);
+        _nuvioTopPillContainer.SizeWidth = Math.Max(240f, 25f + pillW + 12f);
     }
 
     private void SyncTopNavDownExit()

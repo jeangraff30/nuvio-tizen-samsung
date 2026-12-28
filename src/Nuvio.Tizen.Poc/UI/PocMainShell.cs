@@ -335,64 +335,71 @@ public sealed partial class PocMainShell : IDisposable
         _dashboardContainer.Add(_homeView);
         _dashboardContainer.Add(_workspace);
 
-        // 3. Floating Nuvio TV Top-Left Pill matching Photo 4: external monochrome chevron + borderless glass pill
+        // 3. Floating Nuvio TV Top-Left Pill: compact frosted glass matching sidebar (146x54 pill, 5px concentric inset, 44px circle, tight-hugging chevron)
         _nuvioTopPillContainer = new View
         {
-            Position = new Position(42, 22),
-            Size = new Size(480, 92),
+            Position = new Position(46, 30),
+            Size = new Size(320, 56),
             BackgroundColor = Color.Transparent
         };
-        _nuvioTopPillContainer.Add(NuvioUiComponents.CreateMonochromeIcon("ic_nuvio_chevron_left.svg", 0f, 30f, 32f, new Color(1f, 1f, 1f, 0.86f)));
+        _nuvioTopPillContainer.Add(NuvioUiComponents.CreateMonochromeIcon("ic_nuvio_chevron_left.svg", 0f, 11f, 34f, new Color(1f, 1f, 1f, 0.90f)));
+        var topPillGlassRim = new Color(1f, 1f, 1f, 0.20f);
         _nuvioTopPill = new NuvioFocusableCard(
-            width: 266f,
-            height: 90f,
+            width: 146f,
+            height: 54f,
             normalBackground: NuvioUiComponents.GlassPanelBackground,
             focusedBackground: NuvioThemeTokens.Accent,
             focusRingColor: Color.Transparent,
-            cornerRadius: 45f,
+            cornerRadius: 27f,
             focusedScale: 1.05f,
             borderless: true,
             enableDepthShadow: true)
         {
-            Position = new Position(40, 1)
+            Position = new Position(25, 1),
+            BorderlineWidth = 1.0f,
+            BorderlineColor = topPillGlassRim
         };
         if (!UiAnimationHelper.TryApplyBackgroundBlur(_nuvioTopPill, NuvioUiComponents.GlassBlurRadius))
         {
             _nuvioTopPill.SetNormalBackground(NuvioUiComponents.GlassPanelFallbackBackground);
         }
-        // 60 FPS: frosted translucent charcoal pill without per-frame FBO blur pass
         _nuvioTopPillIconBg = new View
         {
-            Position = new Position(14, 14),
-            Size = new Size(62, 62),
-            BackgroundColor = new Color(1f, 1f, 1f, 0.16f),
-            CornerRadius = NuvioThemeTokens.UniformRadius(31f)
+            Position = new Position(5, 5),
+            Size = new Size(44, 44),
+            BackgroundColor = new Color(1f, 1f, 1f, 0.22f),
+            CornerRadius = NuvioThemeTokens.UniformRadius(22f),
+            CornerRadiusPolicy = VisualTransformPolicyType.Absolute
         };
-        _nuvioTopPillIcon = NuvioUiComponents.CreateMonochromeIcon("ic_nav_home.svg", 12f, 12f, 38f, Color.White);
+        _nuvioTopPillIcon = NuvioUiComponents.CreateMonochromeIcon("ic_nav_home.svg", 4f, 4f, 36f, Color.White);
         _nuvioTopPillIconBg.Add(_nuvioTopPillIcon);
         _nuvioTopPill.Add(_nuvioTopPillIconBg);
         _nuvioTopPillLabel = new TextLabel
         {
-            Position = new Position(92, 0),
-            Size = new Size(146, 90),
+            Position = new Position(58, 0),
+            Size = new Size(68, 54),
             Text = "Início",
             FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-            PixelSize = 36f,
+            PixelSize = 22.5f,
             TextColor = Color.White,
             VerticalAlignment = VerticalAlignment.Center,
             Ellipsis = false
         };
-        NuvioUiComponents.ApplyFontWeight(_nuvioTopPillLabel, "bold");
+        NuvioUiComponents.ApplyFontWeight(_nuvioTopPillLabel, "extraBold");
         _nuvioTopPill.Add(_nuvioTopPillLabel);
         _nuvioTopPill.FocusGained += (_, _) =>
         {
-            _nuvioTopPillIconBg.BackgroundColor = new Color(0f, 0f, 0f, 0.08f);
+            _nuvioTopPill.BorderlineWidth = 0f;
+            _nuvioTopPill.BorderlineColor = Color.Transparent;
+            _nuvioTopPillIconBg.BackgroundColor = new Color(0f, 0f, 0f, 0.10f);
             _nuvioTopPillIcon.Color = Color.Black;
             _nuvioTopPillLabel.TextColor = Color.Black;
         };
         _nuvioTopPill.FocusLost += (_, _) =>
         {
-            _nuvioTopPillIconBg.BackgroundColor = new Color(1f, 1f, 1f, 0.16f);
+            _nuvioTopPill.BorderlineWidth = 1.0f;
+            _nuvioTopPill.BorderlineColor = topPillGlassRim;
+            _nuvioTopPillIconBg.BackgroundColor = new Color(1f, 1f, 1f, 0.22f);
             _nuvioTopPillIcon.Color = Color.White;
             _nuvioTopPillLabel.TextColor = Color.White;
         };

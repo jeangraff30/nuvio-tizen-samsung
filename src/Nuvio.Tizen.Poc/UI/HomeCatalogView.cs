@@ -315,8 +315,8 @@ public sealed class HomeCatalogView : View
 
         _heroMetaRow = new View
         {
-            Position = new Position(68, 560),
-            Size = new Size(880, 38),
+            Position = new Position(68, 556),
+            Size = new Size(880, 40),
             BackgroundColor = Color.Transparent,
             ClippingMode = ClippingModeType.ClipToBoundingBox,
             Layout = new LinearLayout
@@ -332,31 +332,31 @@ public sealed class HomeCatalogView : View
             HeightSpecification = LayoutParamPolicies.WrapContent,
             Text = string.Empty,
             FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-            PixelSize = 25f,
-            TextColor = new Color(0.92f, 0.93f, 0.96f, 0.82f),
-            TextShadow = new TextShadow(new Color(0f, 0f, 0f, 0.26f), new Vector2(0f, 1.5f), 4f),
+            PixelSize = 26.5f,
+            TextColor = new Color(0.96f, 0.97f, 0.99f, 0.95f),
+            TextShadow = new TextShadow(new Color(0f, 0f, 0f, 0.34f), new Vector2(0f, 1.5f), 5f),
             VerticalAlignment = VerticalAlignment.Center,
             MultiLine = false,
             Ellipsis = false
         };
-        NuvioUiComponents.ApplyFontWeight(_heroMeta, "bold");
+        NuvioUiComponents.ApplyFontWeight(_heroMeta, "extraBold");
         _heroMetaRow.Add(_heroMeta);
         _heroTextGroup.Add(_heroMetaRow);
 
         _heroOverview = new TextLabel
         {
-            Position = new Position(68, 606),
-            Size = new Size(760, 114),
+            Position = new Position(68, 604),
+            Size = new Size(760, 118),
             Text = string.Empty,
             FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-            PixelSize = 23.5f,
-            TextColor = new Color(0.90f, 0.91f, 0.95f, 0.76f),
-            TextShadow = new TextShadow(new Color(0f, 0f, 0f, 0.24f), new Vector2(0f, 1.5f), 4f),
+            PixelSize = 24.5f,
+            TextColor = new Color(0.92f, 0.94f, 0.97f, 0.82f),
+            TextShadow = new TextShadow(new Color(0f, 0f, 0f, 0.30f), new Vector2(0f, 1.5f), 6f),
             MultiLine = true,
             LineWrapMode = LineWrapMode.Word,
             Ellipsis = true
         };
-        NuvioUiComponents.ApplyFontWeight(_heroOverview, "bold");
+        NuvioUiComponents.ApplyFontWeight(_heroOverview, "extraBold");
         _heroTextGroup.Add(_heroOverview);
 
         // Universal Nuvio TV Hero Action Buttons (Photo 1): [▶ Reproduzir]  [+]  [ⓘ]  ›
@@ -1942,7 +1942,7 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
         }
         if (!string.IsNullOrWhiteSpace(item.Certification))
         {
-            _heroAgeBadge = NuvioUiComponents.CreateAgeRatingBadge(item.Certification, x: 0f, y: 0f, height: 26f);
+            _heroAgeBadge = NuvioUiComponents.CreateAgeRatingBadge(item.Certification, x: 0f, y: 0f, height: 28f);
             _heroMetaRow.Add(_heroAgeBadge);
         }
 
@@ -1964,7 +1964,11 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
             if (!string.Equals(_heroAccentUrl, bgUrl, StringComparison.Ordinal)) return;
             try
             {
-                // Vibrância de vidro fosco nos destaques (fiel ao estilo Apple TV da foto)
+                // Características em branco nítido negrito + descrição mais grossa com vibrância de vidro fosco (estilo Apple TV)
+                float metaR = Math.Clamp(0.93f + ambient.R * 0.10f, 0.93f, 1.0f);
+                float metaG = Math.Clamp(0.93f + ambient.G * 0.10f, 0.93f, 1.0f);
+                float metaB = Math.Clamp(0.93f + ambient.B * 0.10f, 0.93f, 1.0f);
+
                 float frostR = Math.Clamp(0.86f + ambient.R * 0.22f, 0.86f, 1.0f);
                 float frostG = Math.Clamp(0.86f + ambient.G * 0.22f, 0.86f, 1.0f);
                 float frostB = Math.Clamp(0.86f + ambient.B * 0.22f, 0.86f, 1.0f);
@@ -1973,10 +1977,10 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
                 float shadowG = Math.Clamp(ambient.G * 0.14f, 0f, 0.08f);
                 float shadowB = Math.Clamp(ambient.B * 0.14f, 0f, 0.08f);
 
-                _heroMeta.TextColor = new Color(frostR, frostG, frostB, 0.82f);
-                _heroMeta.TextShadow = new TextShadow(new Color(shadowR, shadowG, shadowB, 0.26f), new Vector2(0f, 1.5f), 4f);
-                _heroOverview.TextColor = new Color(frostR, frostG, frostB, 0.76f);
-                _heroOverview.TextShadow = new TextShadow(new Color(shadowR, shadowG, shadowB, 0.24f), new Vector2(0f, 1.5f), 4f);
+                _heroMeta.TextColor = new Color(metaR, metaG, metaB, 0.95f);
+                _heroMeta.TextShadow = new TextShadow(new Color(shadowR, shadowG, shadowB, 0.34f), new Vector2(0f, 1.5f), 5f);
+                _heroOverview.TextColor = new Color(frostR, frostG, frostB, 0.82f);
+                _heroOverview.TextShadow = new TextShadow(new Color(shadowR, shadowG, shadowB, 0.30f), new Vector2(0f, 1.5f), 6f);
             }
             catch { }
         });
