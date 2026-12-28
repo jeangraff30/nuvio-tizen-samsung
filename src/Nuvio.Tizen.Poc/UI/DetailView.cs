@@ -1079,14 +1079,14 @@ public sealed class DetailView : View
             HeightSpecification = LayoutParamPolicies.WrapContent,
             Text = metaLineText,
             FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-            PixelSize = 22f,
-            TextColor = new Color(1f, 1f, 1f, 0.94f),
-            TextShadow = new TextShadow(Color.Black, new Vector2(0f, 2f), 5f),
+            PixelSize = 24.5f,
+            TextColor = new Color(0.96f, 0.97f, 0.99f, 0.95f),
+            TextShadow = new TextShadow(new Color(0f, 0f, 0f, 0.34f), new Vector2(0f, 1.5f), 5f),
             VerticalAlignment = VerticalAlignment.Center,
             MultiLine = false,
             Ellipsis = false
         };
-        NuvioUiComponents.ApplyFontWeight(metaLbl, "semibold");
+        NuvioUiComponents.ApplyFontWeight(metaLbl, "extraBold");
         metaRow.Add(metaLbl);
 
         if (hasCert)
@@ -1095,7 +1095,7 @@ public sealed class DetailView : View
                 meta.Certification!,
                 x: 0f,
                 y: 0f,
-                height: 26f));
+                height: 27f));
         }
         section.Add(metaRow);
 
@@ -1111,18 +1111,21 @@ public sealed class DetailView : View
             previewText = meta.Description ?? string.Empty;
         }
 
-        section.Add(new TextLabel
+        var previewLbl = new TextLabel
         {
             Position = new Position(68, 746),
-            Size = new Size(880, 68),
+            Size = new Size(880, 70),
             Text = previewText,
             FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-            PixelSize = 21f,
-            TextColor = new Color(1f, 1f, 1f, 0.88f),
-            TextShadow = new TextShadow(Color.Black, new Vector2(0f, 2f), 5f),
+            PixelSize = 23f,
+            TextColor = new Color(0.92f, 0.94f, 0.97f, 0.84f),
+            TextShadow = new TextShadow(new Color(0f, 0f, 0f, 0.30f), new Vector2(0f, 1.5f), 6f),
             MultiLine = true,
+            LineWrapMode = LineWrapMode.Word,
             Ellipsis = true
-        });
+        };
+        NuvioUiComponents.ApplyFontWeight(previewLbl, "extraBold");
+        section.Add(previewLbl);
 
         // Date + Runtime + Real Metadata Badges only (no fake hardcoded 4K/HDR/5.1 chips)
         var infoRow = new View
@@ -1688,10 +1691,11 @@ public sealed class DetailView : View
                     ? $"{L.T("detail.specials").ToUpperInvariant()} {episode.Episode}"
                     : L.F("detail.episode_n", episode.Episode),
                 FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-                PixelSize = 18f,
-                TextColor = new Color(1f, 1f, 1f, 0.68f)
+                PixelSize = 18.5f,
+                TextColor = new Color(0.93f, 0.95f, 0.98f, 0.78f),
+                TextShadow = new TextShadow(new Color(0f, 0f, 0f, 0.26f), new Vector2(0f, 1f), 4f)
             };
-            NuvioUiComponents.ApplyFontWeight(epEyebrowLbl, "semibold");
+            NuvioUiComponents.ApplyFontWeight(epEyebrowLbl, "extraBold");
             infoBox.Add(epEyebrowLbl);
 
             var epTitleLbl = new TextLabel
@@ -1700,24 +1704,28 @@ public sealed class DetailView : View
                 Size = new Size(382, 28),
                 Text = string.IsNullOrWhiteSpace(episode.Title) ? $"Episódio {episode.Episode}" : episode.Title,
                 FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-                PixelSize = 21f,
-                TextColor = new Color(1f, 1f, 1f, 0.88f),
+                PixelSize = 21.5f,
+                TextColor = new Color(0.96f, 0.97f, 0.99f, 0.94f),
+                TextShadow = new TextShadow(new Color(0f, 0f, 0f, 0.30f), new Vector2(0f, 1.5f), 5f),
                 Ellipsis = true
             };
-            NuvioUiComponents.ApplyFontWeight(epTitleLbl, "bold");
+            NuvioUiComponents.ApplyFontWeight(epTitleLbl, "extraBold");
             infoBox.Add(epTitleLbl);
 
             var epDescLbl = new TextLabel
             {
-                Position = new Position(18, 71),
-                Size = new Size(382, 74),
+                Position = new Position(18, 70),
+                Size = new Size(382, 76),
                 Text = episode.Overview ?? string.Empty,
                 FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-                PixelSize = 17f,
-                TextColor = new Color(1f, 1f, 1f, 0.70f),
+                PixelSize = 18.5f,
+                TextColor = new Color(0.92f, 0.94f, 0.97f, 0.78f),
+                TextShadow = new TextShadow(new Color(0f, 0f, 0f, 0.26f), new Vector2(0f, 1f), 5f),
                 MultiLine = true,
+                LineWrapMode = LineWrapMode.Word,
                 Ellipsis = true
             };
+            NuvioUiComponents.ApplyFontWeight(epDescLbl, "extraBold");
             infoBox.Add(epDescLbl);
 
             TextLabel? epFooterLbl = null;
@@ -1760,13 +1768,14 @@ public sealed class DetailView : View
                     HeightSpecification = LayoutParamPolicies.WrapContent,
                     Text = footerText,
                     FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-                    PixelSize = 16f,
-                    TextColor = new Color(1f, 1f, 1f, 0.56f),
+                    PixelSize = 16.5f,
+                    TextColor = new Color(0.92f, 0.94f, 0.97f, 0.72f),
+                    TextShadow = new TextShadow(new Color(0f, 0f, 0f, 0.24f), new Vector2(0f, 1f), 4f),
                     VerticalAlignment = VerticalAlignment.Center,
                     MultiLine = false,
                     Ellipsis = false
                 };
-                NuvioUiComponents.ApplyFontWeight(epFooterLbl, "semibold");
+                NuvioUiComponents.ApplyFontWeight(epFooterLbl, "bold");
                 footerRow.Add(epFooterLbl);
                 _episodeFooterTargets[(episode.Season, episode.Episode)] = (epFooterLbl, episode.Released, epHasCert);
 
@@ -1792,10 +1801,10 @@ public sealed class DetailView : View
                     statusIcon.Color = Color.White;
                     statusTimeLbl.TextColor = Color.White;
                     if (inlineProgressFill is not null) inlineProgressFill.BackgroundColor = Color.White;
-                    epEyebrowLbl.TextColor = new Color(1f, 1f, 1f, 0.90f);
+                    epEyebrowLbl.TextColor = new Color(0.96f, 0.97f, 0.99f, 0.94f);
                     epTitleLbl.TextColor = Color.White;
-                    epDescLbl.TextColor = new Color(1f, 1f, 1f, 0.94f);
-                    if (epFooterLbl is not null) epFooterLbl.TextColor = new Color(1f, 1f, 1f, 0.90f);
+                    epDescLbl.TextColor = new Color(0.95f, 0.96f, 0.99f, 0.92f);
+                    if (epFooterLbl is not null) epFooterLbl.TextColor = new Color(0.95f, 0.96f, 0.99f, 0.90f);
                     if (!blurApplied)
                     {
                         blurApplied = true;
@@ -1814,10 +1823,10 @@ public sealed class DetailView : View
                     statusIcon.Color = unfocusedTint;
                     statusTimeLbl.TextColor = unfocusedTint;
                     if (inlineProgressFill is not null) inlineProgressFill.BackgroundColor = unfocusedTint;
-                    epEyebrowLbl.TextColor = new Color(1f, 1f, 1f, 0.68f);
-                    epTitleLbl.TextColor = new Color(1f, 1f, 1f, 0.88f);
-                    epDescLbl.TextColor = new Color(1f, 1f, 1f, 0.70f);
-                    if (epFooterLbl is not null) epFooterLbl.TextColor = new Color(1f, 1f, 1f, 0.68f);
+                    epEyebrowLbl.TextColor = new Color(0.93f, 0.95f, 0.98f, 0.78f);
+                    epTitleLbl.TextColor = new Color(0.96f, 0.97f, 0.99f, 0.94f);
+                    epDescLbl.TextColor = new Color(0.92f, 0.94f, 0.97f, 0.78f);
+                    if (epFooterLbl is not null) epFooterLbl.TextColor = new Color(0.92f, 0.94f, 0.97f, 0.72f);
                     infoBlurBg.Hide();
                 }
             };

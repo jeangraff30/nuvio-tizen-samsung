@@ -60,6 +60,8 @@ public sealed class HomeCatalogView : View
     private sealed class ThematicCardState
     {
         public View BottomScrim { get; }
+        public View? FrostBlurView { get; }
+        public bool HasGpuBlur { get; }
         public TextLabel? PrimaryText { get; }
         public ImageView? SecondaryIcon { get; }
         public bool IsContinueWatching { get; }
@@ -69,9 +71,11 @@ public sealed class HomeCatalogView : View
         public Color UnfocusedTextColor = new(0.92f, 0.94f, 0.97f, 0.84f);
         public Color FocusedTextColor = new(0.98f, 0.99f, 1.0f, 0.98f);
 
-        public ThematicCardState(View bottomScrim, TextLabel? primaryText, ImageView? secondaryIcon, bool isContinueWatching, int desiredWidth)
+        public ThematicCardState(View bottomScrim, TextLabel? primaryText, ImageView? secondaryIcon, bool isContinueWatching, int desiredWidth, View? frostBlurView = null, bool hasGpuBlur = false)
         {
             BottomScrim = bottomScrim;
+            FrostBlurView = frostBlurView;
+            HasGpuBlur = hasGpuBlur;
             PrimaryText = primaryText;
             SecondaryIcon = secondaryIcon;
             IsContinueWatching = isContinueWatching;
@@ -1283,13 +1287,28 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
         var imgUrl = !string.IsNullOrWhiteSpace(entry.Backdrop) ? entry.Backdrop : entry.Poster;
         targets.Add((img, imgUrl, true, 364, 248));
 
-        // Degradê inferior temático (cor dominante da arte, estilo Apple TV)
+        // Faixa inferior de vidro fosco (~24% do card) + degradê temático suave acima (estilo Apple TV)
+        var cwFrostBlur = new View
+        {
+            Position = new Position(0f, 188f),
+            Size = new Size(364f, 60f),
+            BackgroundColor = new Color(0.14f, 0.16f, 0.20f, 0.28f),
+            CornerRadius = NuvioThemeTokens.BottomRadius(NuvioUiComponents.CardCornerRadius),
+            CornerRadiusPolicy = VisualTransformPolicyType.Absolute
+        };
+        bool cwHasGpuBlur = UiAnimationHelper.TryApplyBackgroundBlur(cwFrostBlur, 26f);
+        if (!cwHasGpuBlur)
+        {
+            cwFrostBlur.BackgroundColor = new Color(0.12f, 0.14f, 0.18f, 0.62f);
+        }
+        card.Add(cwFrostBlur);
+
         var cwScrim = PlayerVisualHelper.CreateVerticalGradient(
-            0f, 108f, 364f, 140f,
+            0f, 112f, 364f, 136f,
             NuvioThemeTokens.BottomRadius(NuvioUiComponents.CardCornerRadius),
             (0.0f, Color.Transparent),
-            (0.55f, NuvioThemeTokens.FromHex("#16181E", 0.56f)),
-            (1.0f, NuvioThemeTokens.FromHex("#12141A", 0.88f)));
+            (0.52f, NuvioThemeTokens.FromHex("#16181E", cwHasGpuBlur ? 0.34f : 0.54f)),
+            (1.0f, NuvioThemeTokens.FromHex("#12141A", cwHasGpuBlur ? 0.54f : 0.86f)));
         card.Add(cwScrim);
 
         var cwLogoImg = new ImageView
@@ -1343,7 +1362,7 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
         };
         NuvioUiComponents.ApplyFontWeight(infoLbl, "extraBold");
         card.Add(infoLbl);
-        var cwState = new ThematicCardState(cwScrim, infoLbl, playIcon, isContinueWatching: true, desiredWidth: 364);
+        var cwState = new ThematicCardState(cwScrim, infoLbl, playIcon, isContinueWatching: true, desiredWidth: 364, frostBlurView: cwFrostBlur, hasGpuBlur: cwHasGpuBlur);
         _thematicCardByPosterImg[img] = cwState;
 
         if (isFirst) card.KeyEvent += OnLeftEdgeOpenSidebar;
@@ -1895,7 +1914,7 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
 
             try
             {
-                // Degradê inferior com tom temático mais forte e saturado da arte (estilo Apple TV)
+                // Degradê inferior com tom temático mais forte, saturado e quase opaco já na linha do tipo/gênero (estilo Apple TV)
                 var (midR, midG, midB, deepR, deepG, deepB) = ComputeThematicTones(ambient, strongerEditorial: true);
 
                 PlayerVisualHelper.ApplyLinearGradient(
@@ -1904,10 +1923,10 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
                     new Vector2(0f, 0.5f),
                     NuvioThemeTokens.BottomRadius(NuvioUiComponents.CardCornerRadius),
                     (0.00f, Color.Transparent),
-                    (0.22f, new Color(midR, midG, midB, 0.46f)),
-                    (0.50f, new Color(midR, midG, midB, 0.88f)),
-                    (0.76f, new Color(deepR, deepG, deepB, 0.97f)),
-                    (1.00f, new Color(deepR, deepG, deepB, 0.99f)));
+                    (0.24f, new Color(midR, midG, midB, 0.62f)),
+                    (0.48f, new Color(midR, midG, midB, 0.96f)),
+                    (0.60f, new Color(deepR, deepG, deepB, 0.99f)),
+                    (1.00f, new Color(deepR, deepG, deepB, 1.00f)));
 
                 // Mesmo estilo de texto do destaque: características em branco nítido negrito + descrição com vibrância de vidro fosco
                 float metaR = Math.Clamp(0.93f + ambient.R * 0.10f, 0.93f, 1.0f);
@@ -1954,9 +1973,9 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
 
     private static (float midR, float midG, float midB, float deepR, float deepG, float deepB) ComputeThematicTones(Color ambient, bool strongerEditorial)
     {
-        // Realça a saturação/croma da cor dominante para evitar tons cinzentos apagados
+        // Realça a saturação/croma da cor dominante para manter o tom vivo (ex: turquesa, âmbar, marrom quente)
         float avg = (ambient.R + ambient.G + ambient.B) / 3f;
-        float satBoost = strongerEditorial ? 1.50f : 1.38f;
+        float satBoost = strongerEditorial ? 1.68f : 1.42f;
         float vr = Math.Clamp(avg + (ambient.R - avg) * satBoost, 0f, 1f);
         float vg = Math.Clamp(avg + (ambient.G - avg) * satBoost, 0f, 1f);
         float vb = Math.Clamp(avg + (ambient.B - avg) * satBoost, 0f, 1f);
@@ -1964,21 +1983,21 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
         if (strongerEditorial)
         {
             return (
-                Math.Clamp(vr * 0.72f, 0.06f, 0.56f),
-                Math.Clamp(vg * 0.72f, 0.06f, 0.56f),
-                Math.Clamp(vb * 0.72f, 0.06f, 0.56f),
-                Math.Clamp(vr * 0.50f, 0.04f, 0.40f),
-                Math.Clamp(vg * 0.50f, 0.04f, 0.40f),
-                Math.Clamp(vb * 0.50f, 0.04f, 0.40f));
+                Math.Clamp(vr * 0.82f, 0.06f, 0.76f),
+                Math.Clamp(vg * 0.82f, 0.06f, 0.76f),
+                Math.Clamp(vb * 0.82f, 0.06f, 0.76f),
+                Math.Clamp(vr * 0.68f, 0.04f, 0.64f),
+                Math.Clamp(vg * 0.68f, 0.04f, 0.64f),
+                Math.Clamp(vb * 0.68f, 0.04f, 0.64f));
         }
 
         return (
-            Math.Clamp(vr * 0.68f, 0.05f, 0.66f),
-            Math.Clamp(vg * 0.68f, 0.05f, 0.66f),
-            Math.Clamp(vb * 0.68f, 0.05f, 0.66f),
-            Math.Clamp(vr * 0.48f, 0.04f, 0.54f),
-            Math.Clamp(vg * 0.48f, 0.04f, 0.54f),
-            Math.Clamp(vb * 0.48f, 0.04f, 0.54f));
+            Math.Clamp(vr * 0.72f, 0.05f, 0.70f),
+            Math.Clamp(vg * 0.72f, 0.05f, 0.70f),
+            Math.Clamp(vb * 0.72f, 0.05f, 0.70f),
+            Math.Clamp(vr * 0.54f, 0.04f, 0.58f),
+            Math.Clamp(vg * 0.54f, 0.04f, 0.58f),
+            Math.Clamp(vb * 0.54f, 0.04f, 0.58f));
     }
 
     private void ApplyThematicCardTheme(ThematicCardState state, string artUrl, bool isBackdrop)
@@ -1995,15 +2014,19 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
                 var (midR, midG, midB, deepR, deepG, deepB) = ComputeThematicTones(ambient, strongerEditorial: false);
                 if (state.IsContinueWatching)
                 {
+                    if (state.FrostBlurView is not null)
+                    {
+                        state.FrostBlurView.BackgroundColor = new Color(midR, midG, midB, state.HasGpuBlur ? 0.28f : 0.62f);
+                    }
                     PlayerVisualHelper.ApplyLinearGradient(
                         state.BottomScrim,
                         new Vector2(0f, -0.5f),
                         new Vector2(0f, 0.5f),
                         NuvioThemeTokens.BottomRadius(NuvioUiComponents.CardCornerRadius),
                         (0.00f, Color.Transparent),
-                        (0.45f, new Color(midR, midG, midB, 0.54f)),
-                        (0.82f, new Color(deepR, deepG, deepB, 0.86f)),
-                        (1.00f, new Color(deepR, deepG, deepB, 0.94f)));
+                        (0.48f, new Color(midR, midG, midB, state.HasGpuBlur ? 0.34f : 0.52f)),
+                        (0.74f, new Color(deepR, deepG, deepB, state.HasGpuBlur ? 0.52f : 0.78f)),
+                        (1.00f, new Color(deepR, deepG, deepB, state.HasGpuBlur ? 0.60f : 0.88f)));
                 }
                 else
                 {
