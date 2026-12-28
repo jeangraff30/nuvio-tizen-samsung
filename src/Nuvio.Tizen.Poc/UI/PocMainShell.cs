@@ -412,6 +412,7 @@ public sealed partial class PocMainShell : IDisposable
             _nuvioTopPillIcon.Color = Color.White;
             _nuvioTopPillLabel.TextColor = Color.White;
         };
+        _nuvioTopPill.UpFocusableView = _nuvioTopPill;
         _nuvioTopPill.Activated += (_, _) => OpenNuvioSidebar();
         _nuvioTopPill.KeyEvent += (_, e) =>
         {

@@ -161,7 +161,7 @@ public sealed class CalendarView : View
         _agendaTabBtn.RightFocusableView = _refreshBtn;
         _refreshBtn.LeftFocusableView = _agendaTabBtn;
         _refreshBtn.RightFocusableView = _refreshBtn;
-        _monthTabBtn.KeyEvent += OnLeftEdgeOpenSidebar;
+        _monthTabBtn.KeyEvent += (s, e) => _mode == CalendarViewMode.Agenda && OnLeftEdgeOpenSidebar(s, e);
 
         // ===== MONTH MODE CONTAINER =====
         _monthContainer = new View
@@ -454,13 +454,25 @@ public sealed class CalendarView : View
     {
         if (_mode == CalendarViewMode.Month)
         {
-            var downTarget = _gridCells.Count > 0 ? (View)_gridCells[Math.Min(6, _gridCells.Count - 1)] : _monthTabBtn;
+            _monthTabBtn.LeftFocusableView = _todayBtn;
+            var downTarget = _gridCells.Count > 0 ? (View)_gridCells[Math.Min(6, _gridCells.Count - 1)] : _prevMonthBtn;
             _monthTabBtn.DownFocusableView = downTarget;
             _agendaTabBtn.DownFocusableView = downTarget;
             _refreshBtn.DownFocusableView = downTarget;
+            _prevMonthBtn.DownFocusableView = _gridCells.Count > 0 ? _gridCells[0] : _prevMonthBtn;
+            _nextMonthBtn.DownFocusableView = _gridCells.Count > 0 ? _gridCells[Math.Min(3, _gridCells.Count - 1)] : _nextMonthBtn;
+            _todayBtn.DownFocusableView = _gridCells.Count > 0 ? _gridCells[Math.Min(5, _gridCells.Count - 1)] : _todayBtn;
+
+            if (Visibility && _topNavReturnTarget is not null)
+            {
+                // Aponta para controle estável do modo Mês (nunca sofre Dispose ao reconstruir o grid)
+                _topNavReturnTarget.DownFocusableView = _prevMonthBtn;
+                _topNavReturnTarget.RightFocusableView = _monthTabBtn;
+            }
         }
         else
         {
+            _monthTabBtn.LeftFocusableView = null;
             if (_agendaFirstRowCards.Count > 0)
             {
                 _monthTabBtn.DownFocusableView = _agendaFirstRowCards[0];
@@ -472,6 +484,14 @@ public sealed class CalendarView : View
                 _monthTabBtn.DownFocusableView = _monthTabBtn;
                 _agendaTabBtn.DownFocusableView = _agendaTabBtn;
                 _refreshBtn.DownFocusableView = _refreshBtn;
+            }
+
+            if (Visibility && _topNavReturnTarget is not null)
+            {
+                _topNavReturnTarget.DownFocusableView = _agendaFirstRowCards.Count > 0
+                    ? (View)_agendaFirstRowCards[0]
+                    : _agendaTabBtn;
+                _topNavReturnTarget.RightFocusableView = _monthTabBtn;
             }
         }
     }
@@ -589,6 +609,7 @@ public sealed class CalendarView : View
         _monthTitleLbl.Text = FormatMonthYear(_displayYear, _displayMonth);
         _monthDirty = false;
         RebuildMonthGrid();
+        RewireModeDownNavigation();
         var firstDayTag = new DateTime(_displayYear, _displayMonth, 1).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
         var focusTarget = _gridCells.FirstOrDefault(c => string.Equals(c.TagId, firstDayTag, StringComparison.Ordinal))
                           ?? (_gridCells.Count > 0 ? _gridCells[0] : _nextMonthBtn);
@@ -604,6 +625,7 @@ public sealed class CalendarView : View
         _monthDirty = false;
         RebuildMonthGrid();
         RebuildDayPanel();
+        RewireModeDownNavigation();
         var todayTag = _today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
         var todayCell = _gridCells.FirstOrDefault(c => string.Equals(c.TagId, todayTag, StringComparison.Ordinal));
         if (todayCell is not null) FocusManager.Instance.SetCurrentFocusView(todayCell);

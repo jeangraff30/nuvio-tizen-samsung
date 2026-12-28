@@ -763,6 +763,7 @@ public sealed partial class PocMainShell
         _accountView.BindTopExitView(_nuvioTopPill);
         _settingsView.BindTopExitView(_nuvioTopPill);
 
+        _nuvioTopPill.RightFocusableView = _nuvioTopPill;
         var primaryContent = GetActivePrimaryFocusView(_activeScreen);
         if (primaryContent is not null)
         {
