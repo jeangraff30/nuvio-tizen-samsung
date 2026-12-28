@@ -918,7 +918,7 @@ public sealed class NuvioSupabaseClient : IDisposable
             var pageItems = ParseLibraryItemsJson(body);
             foreach (var item in pageItems)
             {
-                var dedupKey = $"{item.Type}:{item.ContentId}";
+                var dedupKey = $"{item.Type}:{item.Id}";
                 if (seenKeys.Add(dedupKey))
                 {
                     allItems.Add(item);
