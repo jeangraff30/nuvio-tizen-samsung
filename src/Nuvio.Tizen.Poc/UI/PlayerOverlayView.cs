@@ -724,8 +724,8 @@ public sealed class PlayerOverlayView : View
             _postPlayCard.Add(blackSlice);
         }
 
-        // 4 cantos arredondados pretos opacos (backing dos cantos arredondados do PiP para zero vazamento da TV)
-        var (blackCornerSvgs, alphaCornerSvgs) = EnsurePostPlayCornerSvgPaths();
+        // 4 cantos arredondados pretos opacos em PNG 64x64 anti-aliased (DALi AlphaMaskURL exige PNG raster, não SVG)
+        var (blackCornerSvgs, alphaCornerSvgs) = EnsurePostPlayCornerPngPaths();
         for (int c = 0; c < 4; c++)
         {
             var blackCorner = new ImageView
@@ -3807,39 +3807,130 @@ public sealed class PlayerOverlayView : View
         }
     }
 
-    private static (string[] BlackCorners, string[] AlphaCorners) EnsurePostPlayCornerSvgPaths()
+    private static (string[] BlackCorners, string[] AlphaCorners) EnsurePostPlayCornerPngPaths()
     {
+        const int size = 64;
         var black = new string[4];
         var alpha = new string[4];
-        // 4 outer corner triangles outside a radius-20 quarter circle (viewBox 0..20, sweep=0 CCW)
-        string[] paths =
-        {
-            "M0 0 L20 0 A20 20 0 0 0 0 20 Z",      // Top-Left
-            "M0 0 L20 0 L20 20 A20 20 0 0 0 0 0 Z", // Top-Right
-            "M0 0 A20 20 0 0 0 20 20 L0 20 Z",      // Bottom-Left
-            "M20 0 L20 20 L0 20 A20 20 0 0 0 20 0 Z" // Bottom-Right
-        };
         var dir = System.IO.Path.GetTempPath();
-        for (int i = 0; i < 4; i++)
+
+        for (int c = 0; c < 4; c++)
         {
-            string bPath = System.IO.Path.Combine(dir, $"nuvio_pip_corner_b_{i}.svg");
-            string aPath = System.IO.Path.Combine(dir, $"nuvio_pip_corner_a_{i}.svg");
+            string bPath = System.IO.Path.Combine(dir, $"nuvio_pip_corner_b_v2_{c}.png");
+            string aPath = System.IO.Path.Combine(dir, $"nuvio_pip_corner_a_v2_{c}.png");
             try
             {
-                if (!System.IO.File.Exists(bPath))
+                if (!System.IO.File.Exists(bPath) || !System.IO.File.Exists(aPath))
                 {
-                    System.IO.File.WriteAllText(bPath, $"<svg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 20 20'><path d='{paths[i]}' fill='#000000'/></svg>");
-                }
-                if (!System.IO.File.Exists(aPath))
-                {
-                    System.IO.File.WriteAllText(aPath, $"<svg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 20 20'><path d='{paths[i]}' fill='#FFFFFF'/></svg>");
+                    float cx = (c == 0 || c == 2) ? size : 0f;
+                    float cy = (c == 0 || c == 1) ? size : 0f;
+                    float rSq = size * size;
+                    var blackRgba = new byte[size * size * 4];
+                    var alphaRgba = new byte[size * size * 4];
+
+                    for (int y = 0; y < size; y++)
+                    {
+                        for (int x = 0; x < size; x++)
+                        {
+                            int outside = 0;
+                            for (int sy = 0; sy < 4; sy++)
+                            {
+                                float py = y + (sy + 0.5f) * 0.25f;
+                                float dy = py - cy;
+                                for (int sx = 0; sx < 4; sx++)
+                                {
+                                    float px = x + (sx + 0.5f) * 0.25f;
+                                    float dx = px - cx;
+                                    if (dx * dx + dy * dy >= rSq) outside++;
+                                }
+                            }
+                            byte a = (byte)((outside * 255 + 8) / 16);
+                            int idx = (y * size + x) * 4;
+                            blackRgba[idx] = 0;
+                            blackRgba[idx + 1] = 0;
+                            blackRgba[idx + 2] = 0;
+                            blackRgba[idx + 3] = a;
+
+                            alphaRgba[idx] = 255;
+                            alphaRgba[idx + 1] = 255;
+                            alphaRgba[idx + 2] = 255;
+                            alphaRgba[idx + 3] = a;
+                        }
+                    }
+
+                    if (!System.IO.File.Exists(bPath)) WriteRgbaPng(bPath, size, size, blackRgba);
+                    if (!System.IO.File.Exists(aPath)) WriteRgbaPng(aPath, size, size, alphaRgba);
                 }
             }
             catch { /* ignore temp write failure */ }
-            black[i] = bPath;
-            alpha[i] = aPath;
+            black[c] = bPath;
+            alpha[c] = aPath;
         }
         return (black, alpha);
+    }
+
+    private static void WriteRgbaPng(string path, int width, int height, byte[] rgba)
+    {
+        using var ms = new System.IO.MemoryStream();
+        ms.Write(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 });
+
+        var ihdr = new byte[13];
+        WriteBe32(ihdr, 0, (uint)width);
+        WriteBe32(ihdr, 4, (uint)height);
+        ihdr[8] = 8; // bit depth
+        ihdr[9] = 6; // RGBA
+        WritePngChunk(ms, "IHDR", ihdr);
+
+        byte[] idat;
+        using (var zms = new System.IO.MemoryStream())
+        {
+            using (var zs = new System.IO.Compression.ZLibStream(zms, System.IO.Compression.CompressionLevel.Optimal, leaveOpen: true))
+            {
+                int stride = width * 4;
+                for (int y = 0; y < height; y++)
+                {
+                    zs.WriteByte(0); // filter: None
+                    zs.Write(rgba, y * stride, stride);
+                }
+            }
+            idat = zms.ToArray();
+        }
+        WritePngChunk(ms, "IDAT", idat);
+        WritePngChunk(ms, "IEND", Array.Empty<byte>());
+        System.IO.File.WriteAllBytes(path, ms.ToArray());
+    }
+
+    private static void WriteBe32(byte[] buf, int offset, uint val)
+    {
+        buf[offset] = (byte)(val >> 24);
+        buf[offset + 1] = (byte)(val >> 16);
+        buf[offset + 2] = (byte)(val >> 8);
+        buf[offset + 3] = (byte)val;
+    }
+
+    private static void WritePngChunk(System.IO.Stream s, string type, byte[] data)
+    {
+        var lenBuf = new byte[4];
+        WriteBe32(lenBuf, 0, (uint)data.Length);
+        s.Write(lenBuf, 0, 4);
+        var typeBytes = System.Text.Encoding.ASCII.GetBytes(type);
+        s.Write(typeBytes, 0, 4);
+        if (data.Length > 0) s.Write(data, 0, data.Length);
+        uint crc = 0xFFFFFFFFu;
+        foreach (byte b in typeBytes) crc = UpdateCrc32(crc, b);
+        foreach (byte b in data) crc = UpdateCrc32(crc, b);
+        WriteBe32(lenBuf, 0, crc ^ 0xFFFFFFFFu);
+        s.Write(lenBuf, 0, 4);
+    }
+
+    private static uint UpdateCrc32(uint crc, byte b)
+    {
+        crc ^= b;
+        for (int k = 0; k < 8; k++)
+        {
+            crc = (crc & 1) != 0 ? (0xEDB88320u ^ (crc >> 1)) : (crc >> 1);
+        }
+        return crc;
     }
 
     private void SyncPostPlayArtCornerResources()
@@ -3871,7 +3962,7 @@ public sealed class PlayerOverlayView : View
             return;
         }
 
-        float r = MathF.Ceiling(cornerRadius) + 1f;
+        float r = MathF.Ceiling(cornerRadius);
         var baseArea = _postPlayThumbSlices[0].PixelArea;
         float bu = baseArea.X;
         float bv = baseArea.Y;
@@ -3922,12 +4013,12 @@ public sealed class PlayerOverlayView : View
         const float screenW = NuvioThemeTokens.ViewportWidth;
         const float screenH = NuvioThemeTokens.ViewportHeight;
 
-        // 2px inward overlap on the 4 ALWAYS-OPAQUE BLACK backing slices guarantees ZERO subpixel gap
-        // where the transparent NUI window could ever expose the Samsung TV launcher!
-        float holeX = Math.Clamp(pipX + 2f, 0f, screenW);
-        float holeY = Math.Clamp(pipY + 2f, 0f, screenH);
-        float holeR = Math.Clamp(pipX + pipW - 2f, holeX, screenW);
-        float holeB = Math.Clamp(pipY + pipH - 2f, holeY, screenH);
+        // 0.5px inward overlap on the 4 ALWAYS-OPAQUE BLACK backing slices prevents subpixel launcher leak
+        // without sticking a 2px black square lip into the rounded PiP corners!
+        float holeX = Math.Clamp(pipX + 0.5f, 0f, screenW);
+        float holeY = Math.Clamp(pipY + 0.5f, 0f, screenH);
+        float holeR = Math.Clamp(pipX + pipW - 0.5f, holeX, screenW);
+        float holeB = Math.Clamp(pipY + pipH - 0.5f, holeY, screenH);
         float holeH = Math.Max(0f, holeB - holeY);
 
         var blackRects = new (float X, float Y, float W, float H)[]
