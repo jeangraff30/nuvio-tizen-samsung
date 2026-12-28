@@ -2,7 +2,6 @@ using System.Runtime.InteropServices;
 using Nuvio.Tizen.Core.Party;
 using Nuvio.Tizen.Core.Utils;
 using Nuvio.Tizen.Poc.Theme;
-using Nuvio.Tizen.Poc.UI.Player;
 using Tizen.NUI;
 using Tizen.NUI.BaseComponents;
 
@@ -29,7 +28,6 @@ public sealed class WatchPartyView : View
     private static readonly Color ReconnectingDot = new(0.95f, 0.68f, 0.20f, 1f);
 
     private readonly PosterImageCache _imageCache;
-    private readonly ImageView _backdropImg;
     private readonly TextLabel _titleLbl;
     private readonly TextLabel _subtitleLbl;
 
@@ -67,7 +65,6 @@ public sealed class WatchPartyView : View
     private PixelData? _qrPixelData;
     private ImageUrl? _qrImageUrl;
     private string _lastQrPayload = string.Empty;
-    private string _lastBackdropUrl = string.Empty;
 
     private string _enteredCode = string.Empty;
     private PartyPreview? _preview;
@@ -95,24 +92,6 @@ public sealed class WatchPartyView : View
         Position = new Position(0, 0);
         BackgroundColor = NuvioThemeTokens.SlateBackground;
         ClippingMode = ClippingModeType.ClipToBoundingBox;
-
-        // Full-bleed dynamic backdrop
-        _backdropImg = new ImageView
-        {
-            Position = new Position(0, 0),
-            Size = new Size(NuvioThemeTokens.ViewportWidth, NuvioThemeTokens.ViewportHeight),
-            FittingMode = FittingModeType.ScaleToFill,
-            Opacity = 0f
-        };
-        Add(_backdropImg);
-
-        var backdropScrim = PlayerVisualHelper.CreateVerticalGradient(
-            0f, 0f, NuvioThemeTokens.ViewportWidth, NuvioThemeTokens.ViewportHeight,
-            NuvioThemeTokens.UniformRadius(0f),
-            (0.00f, NuvioThemeTokens.FromHex("#0D0F14", 0.72f)),
-            (0.55f, NuvioThemeTokens.FromHex("#0D0F14", 0.86f)),
-            (1.00f, NuvioThemeTokens.FromHex("#0D0F14", 0.96f)));
-        Add(backdropScrim);
 
         // Header aligned with Calendar/Library
         _titleLbl = new TextLabel
@@ -686,7 +665,6 @@ public sealed class WatchPartyView : View
         _previewTitleLbl.Text = "Digite o código de 6 letras";
         _previewMetaLbl.Text = "Convide seus amigos. Cada um usa sua própria fonte, e todos assistem em sincronia.";
         _previewSeatsLbl.Text = string.Empty;
-        UpdateBackdrop(null);
     }
 
     private void TriggerPreviewLookup(string code)
@@ -731,7 +709,6 @@ public sealed class WatchPartyView : View
                     if (!string.IsNullOrWhiteSpace(art))
                     {
                         _imageCache.LoadInto(_previewArtImg, art, isBackdrop: true, desiredWidth: 662, desiredHeight: 320, fadeInOnLoad: true);
-                        UpdateBackdrop(art);
                     }
                     if (result.IsFull)
                     {
@@ -821,7 +798,6 @@ public sealed class WatchPartyView : View
         if (!string.IsNullOrWhiteSpace(art))
         {
             _imageCache.LoadInto(_activeArtImg, art, isBackdrop: true, desiredWidth: 746, desiredHeight: 276, fadeInOnLoad: true);
-            UpdateBackdrop(art);
         }
 
         _activeCodeLbl.Text = PartyCodeHelper.Format(party.Code);
@@ -1186,20 +1162,6 @@ public sealed class WatchPartyView : View
         btn.FocusLost += (_, _) => lbl.TextColor = Color.White;
         btn.Activated += (_, _) => onActivate();
         return (btn, lbl);
-    }
-
-    private void UpdateBackdrop(string? url)
-    {
-        var clean = url?.Trim() ?? string.Empty;
-        if (string.Equals(_lastBackdropUrl, clean, StringComparison.Ordinal)) return;
-        _lastBackdropUrl = clean;
-        if (string.IsNullOrEmpty(clean))
-        {
-            _backdropImg.Opacity = 0f;
-            _backdropImg.ResourceUrl = string.Empty;
-            return;
-        }
-        _imageCache.LoadInto(_backdropImg, clean, isBackdrop: true, desiredWidth: 960, desiredHeight: 540, fadeInOnLoad: true);
     }
 
     private void RenderQr(string payload)
