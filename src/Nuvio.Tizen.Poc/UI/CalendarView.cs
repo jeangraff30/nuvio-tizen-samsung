@@ -2,6 +2,7 @@ using System.Globalization;
 using Nuvio.Tizen.Core.Calendar;
 using Nuvio.Tizen.Core.Models;
 using Nuvio.Tizen.Poc.Theme;
+using Nuvio.Tizen.Poc.UI.Player;
 using Tizen.NUI;
 using Tizen.NUI.BaseComponents;
 
