@@ -358,16 +358,28 @@ public sealed partial class PocMainShell
                 var ep = meta.Videos.FirstOrDefault(v => v.Season == autoPlaySeason && v.Episode == autoPlayEpisode);
                 if (ep is not null)
                 {
-                    if (!directAutoPlay)
+                    UiThreadDispatcher.Post(() =>
                     {
-                        UiThreadDispatcher.Post(() =>
+                        if (Volatile.Read(ref _detailGeneration) != detailGen) return;
+                        if (directAutoPlay)
                         {
-                            if (Volatile.Read(ref _detailGeneration) == detailGen)
+                            // Prepara a pilha de navegação e pré-vincula _detailView oculto em segundo plano
+                            // (zero flash cinza/arte na entrada, mas retorno instantâneo 0ms para Detalhes ao apertar Voltar no player!)
+                            var curFocus = FocusManager.Instance.GetCurrentFocusView();
+                            if (screenBefore is ActiveScreen.Home or ActiveScreen.Series or ActiveScreen.Movies
+                                or ActiveScreen.Discover or ActiveScreen.Collections or ActiveScreen.Search
+                                or ActiveScreen.Library or ActiveScreen.SeeAll)
                             {
-                                BindDetailToCurrentMeta();
+                                _navBackStack.Clear();
+                                PushNavBackEntry(new NavBackEntry(screenBefore, null, null, null, curFocus));
+                                _focusBeforeDetail = curFocus;
                             }
-                        });
-                    }
+                            _activeScreen = ActiveScreen.Detail;
+                        }
+                        BindDetailToCurrentMeta();
+                    });
+                    _ = LoadDetailRecommendationsAsync(meta, detailGen, ct);
+                    _ = LoadDetailMdbListRatingsAsync(meta, detailGen, ct);
                     await OpenStreamPickerAsync(meta, ep).ConfigureAwait(false);
                     return;
                 }
