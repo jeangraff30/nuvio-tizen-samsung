@@ -519,7 +519,7 @@ public sealed class TizenPlayerController : IDisposable
             await RunOnUiAsync(() =>
             {
                 if (_player is null) return;
-                InspectStreamInfo();
+                InspectStreamInfo(includeEmbeddedSubtitles: false);
                 ApplyCurrentAspectMode();
                 if (Math.Abs(_playbackSpeed - 1.0f) > 0.01f)
                 {
@@ -535,12 +535,13 @@ public sealed class TizenPlayerController : IDisposable
             {
                 try
                 {
-                    await InvokeSetPlayPositionOnUiAsync((int)request.ResumePositionMs, true).ConfigureAwait(false);
+                    // Keyframe seek (accurate=false) evita decodificação quadro-a-quadro no startup (~1s -> ~200ms)
+                    await InvokeSetPlayPositionOnUiAsync((int)request.ResumePositionMs, accurate: false).ConfigureAwait(false);
                     _lastPositionMs = request.ResumePositionMs;
                     _lastCheckpointMs = request.ResumePositionMs;
                     ResetLibassClock(request.ResumePositionMs);
                     resumedBeforeStart = true;
-                    NuvioDiagnosticsLog.Write("PLAYER", $"Resume(Ready) aplicado -> {request.ResumePositionMs}ms");
+                    NuvioDiagnosticsLog.Write("PLAYER", $"Resume(Ready, keyframe) aplicado -> {request.ResumePositionMs}ms");
                 }
                 catch (Exception resumeEx)
                 {
@@ -559,6 +560,13 @@ public sealed class TizenPlayerController : IDisposable
                 _playerStateBackoffUntilTicks = 0;
                 PlaybackStarted?.Invoke();
                 EmitTelemetryNow();
+                // Adia enumeração de legendas embutidas (ex.: 36 faixas em animes) para o tick seguinte ao Start()
+                UiThreadDispatcher.Post(() =>
+                {
+                    if (_player is null || ct.IsCancellationRequested || !_isInPlaybackMode) return;
+                    InspectEmbeddedSubtitleTracks();
+                    EmitTelemetryNow();
+                });
             }).ConfigureAwait(false);
 
             // Samsung Tizen 9/10 compositor refresh: toggling DisplaySettings.IsVisible right after Start()
@@ -2820,7 +2828,7 @@ public sealed class TizenPlayerController : IDisposable
         }
     }
 
-    private void InspectStreamInfo()
+    private void InspectStreamInfo(bool includeEmbeddedSubtitles = true)
     {
         if (_player is null) return;
 
@@ -2931,6 +2939,15 @@ public sealed class TizenPlayerController : IDisposable
             _selectedAudioTrack = -1;
         }
 
+        if (includeEmbeddedSubtitles)
+        {
+            InspectEmbeddedSubtitleTracks();
+        }
+    }
+
+    private void InspectEmbeddedSubtitleTracks()
+    {
+        if (_player is null) return;
         _embeddedSubtitleTracks.Clear();
         _embeddedSubtitleBindings.Clear();
         try
