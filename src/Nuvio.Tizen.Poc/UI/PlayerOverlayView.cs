@@ -117,6 +117,8 @@ public sealed class PlayerOverlayView : View
     private Animation? _hudFadeAnim;
     private Animation? _trayAnim;
     private Animation? _trayContentFadeAnim;
+    private Animation? _subtitlePosAnim;
+    private float _lastBottomSubtitleY = -1f;
 
     // 5. Floating Frosted Popover Menu (Photos 1 & 4)
     private readonly NuvioPlayerPopover _popover;
@@ -719,9 +721,9 @@ public sealed class PlayerOverlayView : View
         {
             Position = new Position(0f, 0f),
             Size = new Size(1768f, 220f),
-            BackgroundColor = NuvioThemeTokens.FromHex("#1C1C1E", 0.84f),
-            BorderlineWidth = 1f,
-            BorderlineColor = new Color(1f, 1f, 1f, 0.16f)
+            BackgroundColor = new Color(0.38f, 0.41f, 0.46f, 0.56f),
+            BorderlineWidth = 1.25f,
+            BorderlineColor = new Color(1f, 1f, 1f, 0.36f)
         };
         NuvioUiComponents.ApplyCircularRoundedCorners(_trayInfoBoxBg, 34f);
         NuvioUiComponents.ApplyDepthShadow(_trayInfoBoxBg, blurRadius: 28f, opacity: 0.48f, offsetY: 12f, extents: 2f);
@@ -1342,6 +1344,10 @@ public sealed class PlayerOverlayView : View
         _lastTapSkipUntilTicks = 0;
         StopThumbSpinner();
         StopHudFadeAnim();
+        StopSubtitlePosAnim();
+        _lastBottomSubtitleY = -1f;
+        _mainBarGroup.PositionY = 0f;
+        _pillsRow.PositionY = 976f;
         _hudContainer.Opacity = 1f;
         _hudContainer.Hide();
         _hudVisible = false;
@@ -1397,6 +1403,10 @@ public sealed class PlayerOverlayView : View
         StopThumbSpinner();
         StopHudFadeAnim();
         StopSkipBtnAnim();
+        StopSubtitlePosAnim();
+        _lastBottomSubtitleY = -1f;
+        _mainBarGroup.PositionY = 0f;
+        _pillsRow.PositionY = 976f;
         _hudContainer.Opacity = 1f;
         _hudContainer.Hide();
         _hudVisible = false;
@@ -1525,6 +1535,16 @@ public sealed class PlayerOverlayView : View
         }
     }
 
+    private void StopSubtitlePosAnim()
+    {
+        var a = _subtitlePosAnim;
+        _subtitlePosAnim = null;
+        if (a is not null)
+        {
+            try { a.Stop(); a.Dispose(); } catch { }
+        }
+    }
+
     private float ComputeDesiredSkipButtonY()
     {
         if (_hudVisible && !_seekOnlyHudActive) return 746f;
@@ -1607,6 +1627,7 @@ public sealed class PlayerOverlayView : View
         {
             _hudChromeGroup.Show();
             _pillsRow.Show();
+            _hudChromeGroup.PositionY = 0f;
             _mainBarGroup.PositionY = 0f;
             _mainBarGroup.Opacity = 1f;
             _mainBarGroup.Show();
@@ -1617,23 +1638,61 @@ public sealed class PlayerOverlayView : View
         _hudContainer.Show();
         if (upgradingFromSeekOnly)
         {
-            // Keep timeline bar solid while smoothly fading in title/buttons/pills
+            // Keep timeline bar solid while smoothly gliding + fading in title/buttons/pills
             _hudContainer.Opacity = 1.0f;
-            UiAnimationHelper.FadeIn(_hudChromeGroup, 200);
-            UiAnimationHelper.FadeIn(_pillsRow, 200);
+            try
+            {
+                _hudChromeGroup.Opacity = 0.02f;
+                _hudChromeGroup.PositionY = 12f;
+                _pillsRow.Opacity = 0.02f;
+                _pillsRow.PositionY = 976f + 14f;
+                var anim = new Animation(220)
+                {
+                    DefaultAlphaFunction = UiAnimationHelper.SmoothDecelCurve()
+                };
+                anim.AnimateTo(_hudChromeGroup, "Opacity", 1.0f);
+                anim.AnimateTo(_hudChromeGroup, "PositionY", 0f);
+                anim.AnimateTo(_pillsRow, "Opacity", 1.0f);
+                anim.AnimateTo(_pillsRow, "PositionY", 976f);
+                _hudFadeAnim = anim;
+                anim.Finished += (_, _) =>
+                {
+                    if (ReferenceEquals(_hudFadeAnim, anim)) _hudFadeAnim = null;
+                    try { anim.Dispose(); } catch { }
+                };
+                anim.Play();
+            }
+            catch
+            {
+                _hudChromeGroup.Opacity = 1.0f;
+                _hudChromeGroup.PositionY = 0f;
+                _pillsRow.Opacity = 1.0f;
+                _pillsRow.PositionY = 976f;
+            }
         }
         else if (!wasFullVisible)
         {
             _hudChromeGroup.Opacity = 1.0f;
+            _hudChromeGroup.PositionY = 0f;
             _pillsRow.Opacity = 1.0f;
             try
             {
                 _hudContainer.Opacity = 0.02f;
-                var anim = new Animation(260)
+                if (_trayTab == TrayTab.None)
+                {
+                    _mainBarGroup.PositionY = 18f;
+                    _pillsRow.PositionY = 976f + 18f;
+                }
+                var anim = new Animation(280)
                 {
                     DefaultAlphaFunction = UiAnimationHelper.SmoothDecelCurve()
                 };
                 anim.AnimateTo(_hudContainer, "Opacity", 1.0f);
+                if (_trayTab == TrayTab.None)
+                {
+                    anim.AnimateTo(_mainBarGroup, "PositionY", 0f);
+                    anim.AnimateTo(_pillsRow, "PositionY", 976f);
+                }
                 _hudFadeAnim = anim;
                 anim.Finished += (_, _) =>
                 {
@@ -1645,12 +1704,18 @@ public sealed class PlayerOverlayView : View
             catch
             {
                 _hudContainer.Opacity = 1.0f;
+                if (_trayTab == TrayTab.None)
+                {
+                    _mainBarGroup.PositionY = 0f;
+                    _pillsRow.PositionY = 976f;
+                }
             }
         }
         else
         {
             _hudContainer.Opacity = 1.0f;
             _hudChromeGroup.Opacity = 1.0f;
+            _hudChromeGroup.PositionY = 0f;
             _pillsRow.Opacity = 1.0f;
         }
 
@@ -1660,7 +1725,7 @@ public sealed class PlayerOverlayView : View
         }
 
         SyncSkipButtonPosition(animate: true);
-        RepositionSubtitleBox();
+        RepositionSubtitleBox(animateBottomGlide: true);
         TouchInteraction();
 
         if (!_popover.IsOpen && _trayTab == TrayTab.None)
@@ -1700,11 +1765,13 @@ public sealed class PlayerOverlayView : View
             try
             {
                 _hudContainer.Opacity = 0.02f;
-                var anim = new Animation(180)
+                _mainBarGroup.PositionY = 14f;
+                var anim = new Animation(200)
                 {
                     DefaultAlphaFunction = UiAnimationHelper.SmoothDecelCurve()
                 };
                 anim.AnimateTo(_hudContainer, "Opacity", 1.0f);
+                anim.AnimateTo(_mainBarGroup, "PositionY", 0f);
                 _hudFadeAnim = anim;
                 anim.Finished += (_, _) =>
                 {
@@ -1716,11 +1783,13 @@ public sealed class PlayerOverlayView : View
             catch
             {
                 _hudContainer.Opacity = 1.0f;
+                _mainBarGroup.PositionY = 0f;
             }
         }
         else
         {
             _hudContainer.Opacity = 1.0f;
+            _mainBarGroup.PositionY = 0f;
         }
 
         if (focusScrubber)
@@ -1728,7 +1797,7 @@ public sealed class PlayerOverlayView : View
             FocusManager.Instance.SetCurrentFocusView(_scrubberFocusView);
         }
         SyncSkipButtonPosition(animate: true);
-        RepositionSubtitleBox();
+        RepositionSubtitleBox(animateBottomGlide: true);
     }
 
     public void HideHud(bool immediate = false)
@@ -1750,11 +1819,13 @@ public sealed class PlayerOverlayView : View
         }
         SyncSkipButtonPosition(animate: !immediate);
         StopThumbSpinner();
-        RepositionSubtitleBox();
+        RepositionSubtitleBox(animateBottomGlide: !immediate);
 
         StopHudFadeAnim();
         if (immediate || !wasVisible)
         {
+            _mainBarGroup.PositionY = 0f;
+            _pillsRow.PositionY = 976f;
             _hudContainer.Opacity = 1.0f;
             _hudContainer.Hide();
             return;
@@ -1762,11 +1833,13 @@ public sealed class PlayerOverlayView : View
 
         try
         {
-            var anim = new Animation(180)
+            var anim = new Animation(220)
             {
                 DefaultAlphaFunction = new AlphaFunction(AlphaFunction.BuiltinFunctions.EaseOut)
             };
             anim.AnimateTo(_hudContainer, "Opacity", 0.0f);
+            anim.AnimateTo(_mainBarGroup, "PositionY", 14f);
+            anim.AnimateTo(_pillsRow, "PositionY", 976f + 14f);
             _hudFadeAnim = anim;
             anim.Finished += (_, _) =>
             {
@@ -1776,12 +1849,16 @@ public sealed class PlayerOverlayView : View
                 {
                     _hudContainer.Hide();
                     _hudContainer.Opacity = 1.0f;
+                    _mainBarGroup.PositionY = 0f;
+                    _pillsRow.PositionY = 976f;
                 }
             };
             anim.Play();
         }
         catch
         {
+            _mainBarGroup.PositionY = 0f;
+            _pillsRow.PositionY = 976f;
             _hudContainer.Opacity = 1.0f;
             _hudContainer.Hide();
         }
@@ -2074,11 +2151,20 @@ public sealed class PlayerOverlayView : View
         TouchInteraction();
     }
 
+    private static int GetTrayTabOrder(TrayTab tab) => tab switch
+    {
+        TrayTab.Info or TrayTab.Cast => 0,
+        TrayTab.ContinueWatching => 1,
+        TrayTab.Episodes => 2,
+        _ => 0
+    };
+
     private void OpenTray(TrayTab tab, bool focusTrayContent = false)
     {
         _popover.Close(notifyCaller: false, immediate: true);
-        bool wasClosed = _trayTab == TrayTab.None;
-        bool tabChanged = _trayTab != tab;
+        var previousTab = _trayTab;
+        bool wasClosed = previousTab == TrayTab.None;
+        bool tabChanged = previousTab != tab;
         _trayTab = tab;
 
         bool isBorderlessCardRow = tab is TrayTab.ContinueWatching or TrayTab.Episodes;
@@ -2127,7 +2213,7 @@ public sealed class PlayerOverlayView : View
             }
         }
 
-        RepositionSubtitleBox();
+        RepositionSubtitleBox(animateBottomGlide: true);
         HighlightActivePill(tab);
         SyncSkipButtonPosition(animate: true);
 
@@ -2141,6 +2227,7 @@ public sealed class PlayerOverlayView : View
             {
                 _trayCard.PositionY = trayY + 52f;
                 _trayCard.Opacity = 0.02f;
+                _trayContentHost.PositionX = 0f;
                 _trayContentHost.Opacity = 1f;
                 _mainBarGroup.Show();
 
@@ -2200,11 +2287,14 @@ public sealed class PlayerOverlayView : View
 
                 if (tabChanged)
                 {
+                    float slideFromX = GetTrayTabOrder(tab) >= GetTrayTabOrder(previousTab) ? 26f : -26f;
+                    _trayContentHost.PositionX = slideFromX;
                     _trayContentHost.Opacity = 0.04f;
-                    var fade = new Animation(190)
+                    var fade = new Animation(210)
                     {
-                        DefaultAlphaFunction = new AlphaFunction(AlphaFunction.BuiltinFunctions.EaseOutSine)
+                        DefaultAlphaFunction = UiAnimationHelper.SmoothDecelCurve()
                     };
+                    fade.AnimateTo(_trayContentHost, "PositionX", 0f);
                     fade.AnimateTo(_trayContentHost, "Opacity", 1f);
                     _trayContentFadeAnim = fade;
                     fade.Finished += (_, _) =>
@@ -2220,6 +2310,7 @@ public sealed class PlayerOverlayView : View
                 _pillsRow.PositionY = targetPillsY;
                 _trayCard.PositionY = trayY;
                 _trayCard.Opacity = 1f;
+                _trayContentHost.PositionX = 0f;
                 _trayContentHost.Opacity = 1f;
             }
         }
@@ -2243,7 +2334,7 @@ public sealed class PlayerOverlayView : View
         HighlightActivePill(TrayTab.None);
         SyncSkipButtonPosition(animate: !immediate);
         StopThumbSpinner();
-        RepositionSubtitleBox();
+        RepositionSubtitleBox(animateBottomGlide: !immediate);
 
         _infoPillBtn.DownFocusableView = null;
         _cwPillBtn.DownFocusableView = null;
@@ -2255,6 +2346,7 @@ public sealed class PlayerOverlayView : View
         {
             _trayCard.Hide();
             _trayCard.Opacity = 1f;
+            _trayContentHost.PositionX = 0f;
             ClearTrayContent();
             _pillsRow.PositionY = 976f;
             _mainBarGroup.PositionY = 0f;
@@ -3794,11 +3886,13 @@ public sealed class PlayerOverlayView : View
             : new TextShadow(Color.Transparent, new Vector2(0f, 0f), 0f);
     }
 
-    private void RepositionSubtitleBox()
+    private void RepositionSubtitleBox(bool animateBottomGlide = false)
     {
         UpdateLibassPosition();
         if (_activeSubtitleFrame.IsEmpty)
         {
+            StopSubtitlePosAnim();
+            _lastBottomSubtitleY = -1f;
             _topSubtitleLabel.Text = string.Empty;
             _midSubtitleLabel.Text = string.Empty;
             _subtitleLabel.Text = string.Empty;
@@ -3808,12 +3902,12 @@ public sealed class PlayerOverlayView : View
             return;
         }
 
-        RenderSubtitleZone(SubtitleVerticalPosition.Top, _topSubtitleBox, _topSubtitleLabel);
-        RenderSubtitleZone(SubtitleVerticalPosition.Middle, _midSubtitleBox, _midSubtitleLabel);
-        RenderSubtitleZone(SubtitleVerticalPosition.Bottom, _subtitleBox, _subtitleLabel);
+        RenderSubtitleZone(SubtitleVerticalPosition.Top, _topSubtitleBox, _topSubtitleLabel, animatePositionY: false);
+        RenderSubtitleZone(SubtitleVerticalPosition.Middle, _midSubtitleBox, _midSubtitleLabel, animatePositionY: false);
+        RenderSubtitleZone(SubtitleVerticalPosition.Bottom, _subtitleBox, _subtitleLabel, animatePositionY: animateBottomGlide);
     }
 
-    private void RenderSubtitleZone(SubtitleVerticalPosition zone, View box, TextLabel label)
+    private void RenderSubtitleZone(SubtitleVerticalPosition zone, View box, TextLabel label, bool animatePositionY)
     {
         var zoneBlocks = _activeSubtitleFrame.Blocks
             .Where(b => b.Vertical == zone && !string.IsNullOrWhiteSpace(b.PlainText))
@@ -3821,6 +3915,11 @@ public sealed class PlayerOverlayView : View
 
         if (zoneBlocks.Count == 0)
         {
+            if (zone == SubtitleVerticalPosition.Bottom)
+            {
+                StopSubtitlePosAnim();
+                _lastBottomSubtitleY = -1f;
+            }
             label.Text = string.Empty;
             box.Hide();
             return;
@@ -3899,7 +3998,40 @@ public sealed class PlayerOverlayView : View
         box.SizeWidth = boxWidth;
         box.SizeHeight = boxHeight;
         box.PositionX = posX;
-        box.PositionY = posY;
+
+        if (zone == SubtitleVerticalPosition.Bottom && animatePositionY && box.Visibility && _lastBottomSubtitleY >= 0f && Math.Abs(_lastBottomSubtitleY - posY) > 1f)
+        {
+            StopSubtitlePosAnim();
+            try
+            {
+                var anim = new Animation(240)
+                {
+                    DefaultAlphaFunction = UiAnimationHelper.SmoothDecelCurve()
+                };
+                anim.AnimateTo(box, "PositionY", posY);
+                _subtitlePosAnim = anim;
+                anim.Finished += (_, _) =>
+                {
+                    if (ReferenceEquals(_subtitlePosAnim, anim)) _subtitlePosAnim = null;
+                    try { anim.Dispose(); } catch { }
+                };
+                anim.Play();
+            }
+            catch
+            {
+                box.PositionY = posY;
+            }
+        }
+        else
+        {
+            if (zone == SubtitleVerticalPosition.Bottom) StopSubtitlePosAnim();
+            box.PositionY = posY;
+        }
+
+        if (zone == SubtitleVerticalPosition.Bottom)
+        {
+            _lastBottomSubtitleY = posY;
+        }
 
         label.PositionX = padX;
         label.PositionY = padY;
@@ -4844,9 +4976,9 @@ public sealed class PlayerOverlayView : View
 
     private void HighlightActivePill(TrayTab tab)
     {
-        // Subtle elevated fill on the active pill when tray content below is focused
-        var normal = NuvioThemeTokens.FromHex("#2C2C2E", 0.78f);
-        var active = NuvioThemeTokens.FromHex("#3A3A3C", 0.94f);
+        // Frosted Liquid Glass resting pill with subtle bright lift on the active tab when tray content below is focused
+        var normal = new Color(0.43f, 0.45f, 0.50f, 0.48f);
+        var active = new Color(0.68f, 0.71f, 0.76f, 0.58f);
         _infoPillBtn.SetNormalBackground(tab is TrayTab.Info or TrayTab.Cast ? active : normal);
         _cwPillBtn.SetNormalBackground(tab == TrayTab.ContinueWatching ? active : normal);
         _episodesPillBtn.SetNormalBackground(tab == TrayTab.Episodes ? active : normal);
@@ -4867,15 +4999,16 @@ public sealed class PlayerOverlayView : View
 
     private (NuvioFocusableCard Card, ImageView Icon) CreateNuvioCircleButton(float x, float y, string iconFile, Action onActivated)
     {
+        var focusedInk = NuvioThemeTokens.FromHex("#141416");
         var card = new NuvioFocusableCard(
             width: 52f, height: 52f,
-            normalBackground: new Color(0.84f, 0.88f, 0.96f, 0.24f),
+            normalBackground: new Color(0.61f, 0.64f, 0.69f, 0.42f),
             focusedBackground: Color.White,
             focusRingColor: Color.Transparent,
-            cornerRadius: 26f, focusedScale: 1.08f, borderless: true, enableDepthShadow: true,
+            cornerRadius: 26f, focusedScale: 1.10f, borderless: true, enableDepthShadow: true,
             animateBackgroundFill: true, focusAnimDurationMs: 180,
-            restingBorderColor: new Color(1f, 1f, 1f, 0.50f),
-            restingBorderWidth: 1.5f)
+            restingBorderColor: new Color(1f, 1f, 1f, 0.48f),
+            restingBorderWidth: 1.4f)
         {
             Position = new Position(x, y)
         };
@@ -4888,7 +5021,7 @@ public sealed class PlayerOverlayView : View
             Color = Color.White
         };
         card.Add(icon);
-        card.FocusGained += (_, _) => { icon.Color = Color.Black; TouchInteraction(); };
+        card.FocusGained += (_, _) => { icon.Color = focusedInk; TouchInteraction(); };
         card.FocusLost += (_, _) => { icon.Color = Color.White; };
         card.Activated += (_, _) => { TouchInteraction(); onActivated(); };
         return (card, icon);
@@ -4896,15 +5029,16 @@ public sealed class PlayerOverlayView : View
 
     private static (NuvioFocusableCard Card, TextLabel Label) CreateNuvioBottomPill(float x, float w, string text)
     {
+        var focusedInk = NuvioThemeTokens.FromHex("#141416");
         var card = new NuvioFocusableCard(
             width: w, height: 50f,
-            normalBackground: new Color(0.84f, 0.88f, 0.96f, 0.24f),
+            normalBackground: new Color(0.43f, 0.45f, 0.50f, 0.48f),
             focusedBackground: Color.White,
             focusRingColor: Color.Transparent,
-            cornerRadius: 25f, focusedScale: 1.05f, borderless: true, enableDepthShadow: true,
+            cornerRadius: 25f, focusedScale: 1.06f, borderless: true, enableDepthShadow: true,
             animateBackgroundFill: true, focusAnimDurationMs: 170,
-            restingBorderColor: new Color(1f, 1f, 1f, 0.46f),
-            restingBorderWidth: 1.5f)
+            restingBorderColor: new Color(1f, 1f, 1f, 0.42f),
+            restingBorderWidth: 1.4f)
         {
             Position = new Position(x, 0)
         };
@@ -4921,22 +5055,23 @@ public sealed class PlayerOverlayView : View
         };
         NuvioUiComponents.ApplyFontWeight(lbl, "bold");
         card.Add(lbl);
-        card.FocusGained += (_, _) => lbl.TextColor = Color.Black;
+        card.FocusGained += (_, _) => lbl.TextColor = focusedInk;
         card.FocusLost += (_, _) => lbl.TextColor = Color.White;
         return (card, lbl);
     }
 
     private NuvioFocusableCard CreateTrayActionButton(float x, float y, float w, float h, string text, string iconFile, Action onActivated)
     {
+        var focusedInk = NuvioThemeTokens.FromHex("#141416");
         var card = new NuvioFocusableCard(
             width: w, height: h,
-            normalBackground: new Color(0.84f, 0.88f, 0.96f, 0.22f),
+            normalBackground: new Color(1f, 1f, 1f, 0.20f),
             focusedBackground: Color.White,
             focusRingColor: Color.Transparent,
-            cornerRadius: h / 2f, focusedScale: 1.04f, borderless: true,
+            cornerRadius: h / 2f, focusedScale: 1.05f, borderless: true, enableDepthShadow: true,
             animateBackgroundFill: true, focusAnimDurationMs: 170,
-            restingBorderColor: new Color(1f, 1f, 1f, 0.42f),
-            restingBorderWidth: 1.4f)
+            restingBorderColor: new Color(1f, 1f, 1f, 0.38f),
+            restingBorderWidth: 1.25f)
         {
             Position = new Position(x, y)
         };
@@ -4965,7 +5100,7 @@ public sealed class PlayerOverlayView : View
         NuvioUiComponents.ApplyFontWeight(lbl, "bold");
         card.Add(lbl);
 
-        card.FocusGained += (_, _) => { icon.Color = Color.Black; lbl.TextColor = Color.Black; TouchInteraction(); };
+        card.FocusGained += (_, _) => { icon.Color = focusedInk; lbl.TextColor = focusedInk; TouchInteraction(); };
         card.FocusLost += (_, _) => { icon.Color = Color.White; lbl.TextColor = Color.White; };
         card.Activated += (_, _) => { TouchInteraction(); onActivated(); };
         return card;
