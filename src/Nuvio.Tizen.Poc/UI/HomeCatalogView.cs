@@ -779,16 +779,23 @@ public sealed class HomeCatalogView : View
             }
         }
 
-        if (heroListChanged)
+        bool hadNoHeroSpotlights = _heroSpotlights.Count == 0;
+        if (heroListChanged || _heroSpotlights.Count < 8)
         {
-            RefillHeroSpotlightsFromLoadedCatalogs();
-            if (_heroSpotlights.Count > 0)
+            int countBefore = _heroSpotlights.Count;
+            RefillHeroSpotlightsFromLoadedCatalogs(enrichedById);
+            if (_heroSpotlights.Count != countBefore)
             {
-                _heroIndex = Math.Clamp(_heroIndex, 0, _heroSpotlights.Count - 1);
+                heroListChanged = true;
+            }
+            if (_heroSpotlights.Count > 0 && (heroListChanged || hadNoHeroSpotlights))
+            {
+                _heroIndex = hadNoHeroSpotlights ? 0 : Math.Clamp(_heroIndex, 0, _heroSpotlights.Count - 1);
                 RebuildHeroDots();
+                if (hadNoHeroSpotlights) _lastHeroUrl = string.Empty;
                 activeHeroUpdated = true;
             }
-            else
+            else if (heroListChanged)
             {
                 RebuildHeroDots();
             }
@@ -3466,7 +3473,7 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
         }
     }
 
-    private void RefillHeroSpotlightsFromLoadedCatalogs()
+    private void RefillHeroSpotlightsFromLoadedCatalogs(IReadOnlyDictionary<string, CatalogItem>? enrichedById = null)
     {
         const int maxSlides = 8;
         if (_heroSpotlights.Count >= maxSlides) return;
@@ -3481,9 +3488,10 @@ private void AddContinueWatchingRow(List<WatchProgressEntry> items)
             bool skipWatched = pass == 0;
             foreach (var row in filteredCatalogs)
             {
-                foreach (var it in row.Items.Take(12))
+                foreach (var raw in row.Items.Take(12))
                 {
                     if (_heroSpotlights.Count >= maxSlides) return;
+                    var it = enrichedById is not null && !string.IsNullOrWhiteSpace(raw.Id) && enrichedById.TryGetValue(raw.Id, out var updated) ? updated : raw;
                     if (string.IsNullOrWhiteSpace(it.Id) || !it.IsReleased) continue;
                     if (!HasRealHorizontalBackdrop(it)) continue;
                     if (skipWatched && _watchedContentIds.Contains(it.Id)) continue;

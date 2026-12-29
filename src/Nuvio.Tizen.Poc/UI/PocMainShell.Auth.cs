@@ -320,7 +320,7 @@ public sealed partial class PocMainShell
 
                 // Revela a Home assim que o primeiro lote de catálogos + Hero estiver pronto
                 // (enriquecimento TMDB, recomendações e catálogos extras terminam em background).
-                await Task.WhenAny(readyTcs.Task, loadTask, Task.Delay(10000)).ConfigureAwait(false);
+                await Task.WhenAny(readyTcs.Task, loadTask, Task.Delay(5500)).ConfigureAwait(false);
             }
         }
         catch
@@ -357,6 +357,8 @@ public sealed partial class PocMainShell
     public async Task SwitchProfileAsync(int profileId)
     {
         if (_store.Current.ActiveProfileId == profileId) return;
+        var staleCatalogCts = Interlocked.Exchange(ref _catalogCts, null);
+        try { staleCatalogCts?.Cancel(); staleCatalogCts?.Dispose(); } catch { }
         _homeFullLoadCompleted = false;
         _homeLoadedProfileId = 0;
         _lastLibraryRefreshUtc = DateTimeOffset.MinValue;

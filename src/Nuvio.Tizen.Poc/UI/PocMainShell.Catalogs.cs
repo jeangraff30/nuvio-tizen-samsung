@@ -356,8 +356,8 @@ public sealed partial class PocMainShell
                         Items = items
                     };
 
-                    // First paint progressivo (inclusive ao abrir perfil): publica assim que os 4 primeiros catálogos chegarem
-                    if (Interlocked.Increment(ref readyCount) >= Math.Min(4, selected.Count) &&
+                    // First paint progressivo (inclusive ao abrir perfil): publica assim que os 2 primeiros catálogos chegarem
+                    if (Interlocked.Increment(ref readyCount) >= Math.Min(2, selected.Count) &&
                         Interlocked.CompareExchange(ref firstPaintSent, 1, 0) == 0)
                     {
                         var partial = orderedSlots.Where(r => r is not null).Cast<CatalogRowData>().ToList();

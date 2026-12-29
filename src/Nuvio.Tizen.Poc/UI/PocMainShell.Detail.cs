@@ -77,40 +77,50 @@ public sealed partial class PocMainShell
             _originBeforeDetail = screenBefore;
         }
 
-        UiThreadDispatcher.Post(() =>
-        {
-            var curFocus = FocusManager.Instance.GetCurrentFocusView();
-            if (screenBefore == ActiveScreen.Detail && metaBefore is not null)
-            {
-                PushNavBackEntry(new NavBackEntry(ActiveScreen.Detail, metaBefore, null, null, curFocus));
-            }
-            else if (screenBefore == ActiveScreen.PersonDetail)
-            {
-                PushNavBackEntry(new NavBackEntry(ActiveScreen.PersonDetail, null, personMemberBefore, personDetailBefore, curFocus));
-            }
-            else if (screenBefore is ActiveScreen.Home or ActiveScreen.Series or ActiveScreen.Movies
-                or ActiveScreen.Discover or ActiveScreen.Collections or ActiveScreen.Search
-                or ActiveScreen.Library or ActiveScreen.SeeAll)
-            {
-                _navBackStack.Clear();
-                PushNavBackEntry(new NavBackEntry(screenBefore, null, null, null, curFocus));
-                _focusBeforeDetail = curFocus;
-            }
+        bool directAutoPlay = autoPlaySeason is > 0 && autoPlayEpisode is > 0 && _store.Current.Settings.AutoPlayBestSource && !_isEmulator;
 
-            _currentEpisode = null;
-            _activeScreen = ActiveScreen.Detail;
-            UpdateTopBarVisibilityForScreen();
-            // Keep underlying Catalog visible behind _detailView during Stage 1 crossfade (0 -> 300ms) so there is zero hard cut!
-            _detailView.Show();
-            _detailView.RaiseToTop();
-            _detailView.ShowLoading(item, onBackgroundCovered: () =>
+        if (directAutoPlay)
+        {
+            // Modo automático: vai direto para a cortina preta de carregamento com spinner sem piscar DetailView cinza nem arte intermediária!
+            FadeToBlackForPlayback($"Carregando {item.Name}...");
+        }
+        else
+        {
+            UiThreadDispatcher.Post(() =>
             {
-                if (_activeScreen == ActiveScreen.Detail && _detailView.Visibility)
+                var curFocus = FocusManager.Instance.GetCurrentFocusView();
+                if (screenBefore == ActiveScreen.Detail && metaBefore is not null)
                 {
-                    SetOnlyVisible(_detailView);
+                    PushNavBackEntry(new NavBackEntry(ActiveScreen.Detail, metaBefore, null, null, curFocus));
                 }
+                else if (screenBefore == ActiveScreen.PersonDetail)
+                {
+                    PushNavBackEntry(new NavBackEntry(ActiveScreen.PersonDetail, null, personMemberBefore, personDetailBefore, curFocus));
+                }
+                else if (screenBefore is ActiveScreen.Home or ActiveScreen.Series or ActiveScreen.Movies
+                    or ActiveScreen.Discover or ActiveScreen.Collections or ActiveScreen.Search
+                    or ActiveScreen.Library or ActiveScreen.SeeAll)
+                {
+                    _navBackStack.Clear();
+                    PushNavBackEntry(new NavBackEntry(screenBefore, null, null, null, curFocus));
+                    _focusBeforeDetail = curFocus;
+                }
+
+                _currentEpisode = null;
+                _activeScreen = ActiveScreen.Detail;
+                UpdateTopBarVisibilityForScreen();
+                // Keep underlying Catalog visible behind _detailView during Stage 1 crossfade (0 -> 300ms) so there is zero hard cut!
+                _detailView.Show();
+                _detailView.RaiseToTop();
+                _detailView.ShowLoading(item, onBackgroundCovered: () =>
+                {
+                    if (_activeScreen == ActiveScreen.Detail && _detailView.Visibility)
+                    {
+                        SetOnlyVisible(_detailView);
+                    }
+                });
             });
-        });
+        }
 
         try
         {
@@ -348,21 +358,45 @@ public sealed partial class PocMainShell
                 var ep = meta.Videos.FirstOrDefault(v => v.Season == autoPlaySeason && v.Episode == autoPlayEpisode);
                 if (ep is not null)
                 {
-                    UiThreadDispatcher.Post(() =>
+                    if (!directAutoPlay)
                     {
-                        if (Volatile.Read(ref _detailGeneration) == detailGen)
+                        UiThreadDispatcher.Post(() =>
                         {
-                            BindDetailToCurrentMeta();
-                        }
-                    });
+                            if (Volatile.Read(ref _detailGeneration) == detailGen)
+                            {
+                                BindDetailToCurrentMeta();
+                            }
+                        });
+                    }
                     await OpenStreamPickerAsync(meta, ep).ConfigureAwait(false);
                     return;
                 }
             }
 
+            if (directAutoPlay)
+            {
+                HidePlayTransitionCurtain();
+            }
+
             UiThreadDispatcher.Post(() =>
             {
                 if (Volatile.Read(ref _detailGeneration) != detailGen) return;
+                if (directAutoPlay)
+                {
+                    var curFocus = FocusManager.Instance.GetCurrentFocusView();
+                    if (screenBefore is ActiveScreen.Home or ActiveScreen.Series or ActiveScreen.Movies
+                        or ActiveScreen.Discover or ActiveScreen.Collections or ActiveScreen.Search
+                        or ActiveScreen.Library or ActiveScreen.SeeAll)
+                    {
+                        _navBackStack.Clear();
+                        PushNavBackEntry(new NavBackEntry(screenBefore, null, null, null, curFocus));
+                        _focusBeforeDetail = curFocus;
+                    }
+                    _currentEpisode = null;
+                    _activeScreen = ActiveScreen.Detail;
+                    UpdateTopBarVisibilityForScreen();
+                    SetOnlyVisible(_detailView);
+                }
                 BindDetailToCurrentMeta();
                 TriggerDetailStreamPrefetch(meta);
             });
@@ -379,10 +413,11 @@ public sealed partial class PocMainShell
         }
         catch (OperationCanceledException)
         {
-            // Superseded.
+            if (directAutoPlay) HidePlayTransitionCurtain();
         }
         catch (Exception ex)
         {
+            if (directAutoPlay) HidePlayTransitionCurtain();
             UiThreadDispatcher.Post(() => SetStatusMessage($"Erro detalhes: {ex.Message}"));
         }
     }

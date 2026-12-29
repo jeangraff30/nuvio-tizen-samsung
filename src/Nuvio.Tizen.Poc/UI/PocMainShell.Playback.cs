@@ -362,31 +362,47 @@ public sealed partial class PocMainShell
     private async Task OpenDirectMovieStreamsAsync(CatalogItem item, bool forceManualPicker = false, EpisodeItem? episode = null)
     {
         StopInlineHeroTrailer();
-        string lookupId = item.Id;
-        if (TmdbMetadataClient.TryParseTmdbNumericId(item.Id, out int tmdbId) && _tmdb.IsConfigured)
+        bool directAutoPlay = !forceManualPicker && _store.Current.Settings.AutoPlayBestSource && !_isEmulator;
+        if (directAutoPlay)
         {
-            lookupId = await _tmdb.ResolveImdbIdAsync(item.Type, tmdbId).ConfigureAwait(false) ?? item.Id;
+            FadeToBlackForPlayback($"Carregando {item.Name}...");
         }
 
-        var meta = new MetaDetail
+        MetaDetail meta;
+        try
         {
-            Id = lookupId,
-            ImdbId = lookupId.StartsWith("tt", StringComparison.OrdinalIgnoreCase) ? lookupId : null,
-            Type = item.Type,
-            Name = item.Name,
-            Poster = item.Poster,
-            Background = item.Background,
-            Logo = item.Logo,
-            Description = item.Description,
-            ReleaseInfo = item.ReleaseInfo,
-            ImdbRating = item.ImdbRating,
-            Genres = item.Genres,
-            AddonBaseUrl = item.AddonBaseUrl
-        };
+            string lookupId = item.Id;
+            if (TmdbMetadataClient.TryParseTmdbNumericId(item.Id, out int tmdbId) && _tmdb.IsConfigured)
+            {
+                lookupId = await _tmdb.ResolveImdbIdAsync(item.Type, tmdbId).ConfigureAwait(false) ?? item.Id;
+            }
 
-        if (_store.Current.Settings.EnrichMetadataWithTmdbPtBr && _tmdb.IsConfigured)
+            meta = new MetaDetail
+            {
+                Id = lookupId,
+                ImdbId = lookupId.StartsWith("tt", StringComparison.OrdinalIgnoreCase) ? lookupId : null,
+                Type = item.Type,
+                Name = item.Name,
+                Poster = item.Poster,
+                Background = item.Background,
+                Logo = item.Logo,
+                Description = item.Description,
+                ReleaseInfo = item.ReleaseInfo,
+                ImdbRating = item.ImdbRating,
+                Genres = item.Genres,
+                AddonBaseUrl = item.AddonBaseUrl
+            };
+
+            if (_store.Current.Settings.EnrichMetadataWithTmdbPtBr && _tmdb.IsConfigured)
+            {
+                meta = await _tmdb.EnrichMetaAsync(meta, "pt-BR").ConfigureAwait(false);
+            }
+        }
+        catch (Exception ex)
         {
-            meta = await _tmdb.EnrichMetaAsync(meta, "pt-BR").ConfigureAwait(false);
+            if (directAutoPlay) HidePlayTransitionCurtain();
+            UiThreadDispatcher.Post(() => SetStatusMessage($"Erro ao abrir fontes: {ex.Message}"));
+            return;
         }
 
         _currentMeta = meta;
