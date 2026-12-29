@@ -1,6 +1,32 @@
-# Nuvio TV — Samsung Tizen 9 / 10 Native (`v0.2.0`)
+# Nuvio TV — Samsung Tizen 9 / 10 Native (`v0.2.1`)
 
-Cliente **nativo em C# / .NET + DALi (`Tizen.NUI` + `Tizen.Multimedia.MediaPlayer`)** para **Samsung Smart TVs (Tizen 9.0 / API Level 12 e Tizen 10.0+)**, com interface cinema moderna, renderizador nativo `libass` ARMv7 para legendas estilizadas e pacote `.tpk` pronto para instalação via **Apps2Samsung** ou `sdb`.
+Cliente **nativo em C# / .NET + DALi (`Tizen.NUI` + `Tizen.Multimedia.MediaPlayer`)** para **Samsung Smart TVs (Tizen 9.0 / API Level 12 e Tizen 10.0+)**, com interface cinema moderna (Liquid Glass), renderizador nativo `libass` ARMv7 para legendas estilizadas e pacote `.tpk` pronto para instalação via **Apps2Samsung** ou `sdb`.
+
+---
+
+## Capturas de Tela
+
+<table>
+  <tr>
+    <td colspan="2" align="center">
+      <img src="docs/screenshots/home-hero.png" alt="Tela Inicial em Destaque" width="100%" />
+      <br />
+      <sub><b>Tela Inicial — Destaque</b></sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/screenshots/home-continue-watching.png" alt="Continuar Assistindo" width="100%" />
+      <br />
+      <sub><b>Continuar Assistindo</b></sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/screenshots/detail-view.png" alt="Tela de Detalhes da Série ou Filme" width="100%" />
+      <br />
+      <sub><b>Tela de Detalhes (Série/Filme)</b></sub>
+    </td>
+  </tr>
+</table>
 
 ---
 
@@ -9,22 +35,23 @@ Cliente **nativo em C# / .NET + DALi (`Tizen.NUI` + `Tizen.Multimedia.MediaPlaye
 | Funcionalidade | Status |
 | :--- | :---: |
 | Conta Nuvio (Supabase Sync), Perfis e Login por QR Code | ✅ Funcionando |
-| Addons Stremio, Catálogos, Busca, Descobrir e Coleções | ✅ Funcionando |
-| Debrid Direto (TorBox, Real-Debrid e Premiumize) | ✅ Funcionando |
-| Home, Tela de Detalhes e Detalhes de Elenco/Pessoa | ✅ Funcionando |
-| Player 4K Hardware (AVPlay) + Controle Remoto Samsung | ✅ Funcionando |
+| Addons Stremio, Catálogos, Busca, Descobrir, Ver Tudo (scroll infinito) e Coleções | ✅ Funcionando |
+| Debrid Direto (TorBox, Real-Debrid e Premiumize) + Configuração via LAN / Supabase | ✅ Funcionando |
+| Home, Tela de Detalhes, Elenco/Pessoa e Avaliações SeriesGraph | ✅ Funcionando |
+| Player 4K Hardware (AVPlay), HUD Liquid Glass e Controle Remoto Samsung | ✅ Funcionando |
 | Legendas Avançadas (`libass` ASS/SSA, SRT/VTT, Auto-Sync, Filtro SDH) | ✅ Funcionando |
 | Trakt e Simkl (Sync + Scrobble) | ✅ Funcionando |
-| Skip Intro / Recap / Outro (IntroDB, AniSkip, Anime-Skip) | ✅ Funcionando |
+| MDBList (OAuth, Sync, Scrobble, Listas Personalizadas e Avaliações Multi-Fonte) | ✅ Funcionando |
+| Calendário de Lançamentos (Agenda e Mensal com miniaturas) | ✅ Funcionando |
+| Watch Together (Salas em Tempo Real via WebSocket com sincronização de reprodução) | ✅ Funcionando |
+| Skip Intro / Recap / Outro / Pós-Créditos (IntroDB, AniSkip, Anime-Skip) | ✅ Funcionando |
 | Trailers no Player Nativo (YouTube InnerTube) | ✅ Funcionando |
 | Guia Parental, "Ainda está assistindo?", Próximo Episódio e Pós-Filme | ✅ Funcionando |
 | Modo Ambiente / Protetor de Tela | ✅ Funcionando |
+| Configurações Organizadas em Categorias e Submenus Dedicados | ✅ Funcionando |
 | Tradução / Idioma da Interface (`pt-BR`, `en`, `es`) | ✅ Funcionando |
-| Calendário de Lançamentos | 🚧 Em falta |
-| MDBList | 🚧 Em falta |
 | Aviso de Atualização no App | 🚧 Em falta |
 | Plex / Emby / Jellyfin | 🚧 Em falta |
-| Watch Together | 🚧 Em falta |
 | Motor MPV / FFmpeg Software / Hi10p em software | ❌ Inviável |
 | Auto Frame Rate Switching (AFR 23.976/24 Hz) | ❌ Inviável |
 | Blu-ray BDMV / PGS / DTS-HD / TrueHD e DSP PCM (NightMode / AudioDelay) | ❌ Inviável |
@@ -37,6 +64,8 @@ Cliente **nativo em C# / .NET + DALi (`Tizen.NUI` + `Tizen.Multimedia.MediaPlaye
 
 ```text
 ├── .github/workflows/release.yml   # CI/CD: testes, build Tizen .tpk e publicação automática em Releases
+├── docs/
+│   └── screenshots/                # Capturas de tela do app exibidas no README
 ├── src/
 │   ├── Nuvio.Tizen.Core/           # Lógica pura .NET (Addons, Auth, Debrid, TMDB, Tracking, Subtitles, Localization)
 │   │   └── Localization/Strings/   # Traduções JSON (pt-BR.json, en.json, es.json)
@@ -97,7 +126,7 @@ dotnet build src/Nuvio.Tizen.Poc/Nuvio.Tizen.Poc.csproj -c Release
 
 O `.tpk` será gerado em:
 ```text
-src/Nuvio.Tizen.Poc/bin/Release/net6.0-tizen9.0/com.nuvio.tv.tizen-0.2.0.tpk
+src/Nuvio.Tizen.Poc/bin/Release/net6.0-tizen9.0/com.nuvio.tv.tizen-0.2.1.tpk
 ```
 
 ---
@@ -106,7 +135,7 @@ src/Nuvio.Tizen.Poc/bin/Release/net6.0-tizen9.0/com.nuvio.tv.tizen-0.2.0.tpk
 
 1. Na TV Samsung (Tizen 9/10), abra **Apps**, digite **`12345`** no controle remoto, ative o **Developer Mode**, informe o IP do PC/celular e reinicie a TV.
 2. Baixe o `.tpk` na aba **Releases** do GitHub.
-3. Instale via **Apps2Samsung** (ou `sdb install com.nuvio.tv.tizen-0.2.0.tpk`).
+3. Instale via **Apps2Samsung** (ou `sdb install com.nuvio.tv.tizen-0.2.1.tpk`).
 
 ---
 
