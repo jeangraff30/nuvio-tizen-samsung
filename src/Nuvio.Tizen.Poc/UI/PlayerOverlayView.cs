@@ -525,7 +525,7 @@ public sealed class PlayerOverlayView : View
         {
             Position = new Position(0, 12),
             Size = new Size(1770, 7),
-            BackgroundColor = new Color(1f, 1f, 1f, 0.30f),
+            BackgroundColor = new Color(1f, 1f, 1f, 0.36f),
             CornerRadius = NuvioThemeTokens.UniformRadius(3.5f),
             CornerRadiusPolicy = VisualTransformPolicyType.Absolute
         };
@@ -533,7 +533,7 @@ public sealed class PlayerOverlayView : View
         {
             Position = new Position(0, 0),
             Size = new Size(0, 7),
-            BackgroundColor = new Color(1f, 1f, 1f, 0.45f),
+            BackgroundColor = new Color(1f, 1f, 1f, 0.52f),
             CornerRadius = NuvioThemeTokens.UniformRadius(3.5f),
             CornerRadiusPolicy = VisualTransformPolicyType.Absolute
         };
@@ -972,11 +972,13 @@ public sealed class PlayerOverlayView : View
 
         _postPlayPlayBtn = new NuvioFocusableCard(
             width: 318f, height: 64f,
-            normalBackground: NuvioThemeTokens.FromHex("#1C1C1E", 0.82f),
+            normalBackground: new Color(0.84f, 0.88f, 0.96f, 0.24f),
             focusedBackground: Color.White,
             focusRingColor: Color.Transparent,
             cornerRadius: 32f, focusedScale: 1.06f, borderless: true,
-            animateBackgroundFill: true, focusAnimDurationMs: 180)
+            animateBackgroundFill: true, focusAnimDurationMs: 180,
+            restingBorderColor: new Color(1f, 1f, 1f, 0.48f),
+            restingBorderWidth: 1.5f)
         {
             Position = new Position(76, 922)
         };
@@ -4867,11 +4869,13 @@ public sealed class PlayerOverlayView : View
     {
         var card = new NuvioFocusableCard(
             width: 52f, height: 52f,
-            normalBackground: NuvioThemeTokens.FromHex("#1C1C1E", 0.80f),
+            normalBackground: new Color(0.84f, 0.88f, 0.96f, 0.24f),
             focusedBackground: Color.White,
             focusRingColor: Color.Transparent,
             cornerRadius: 26f, focusedScale: 1.08f, borderless: true, enableDepthShadow: true,
-            animateBackgroundFill: true, focusAnimDurationMs: 180)
+            animateBackgroundFill: true, focusAnimDurationMs: 180,
+            restingBorderColor: new Color(1f, 1f, 1f, 0.50f),
+            restingBorderWidth: 1.5f)
         {
             Position = new Position(x, y)
         };
@@ -4894,11 +4898,13 @@ public sealed class PlayerOverlayView : View
     {
         var card = new NuvioFocusableCard(
             width: w, height: 50f,
-            normalBackground: NuvioThemeTokens.FromHex("#1C1C1E", 0.80f),
+            normalBackground: new Color(0.84f, 0.88f, 0.96f, 0.24f),
             focusedBackground: Color.White,
             focusRingColor: Color.Transparent,
             cornerRadius: 25f, focusedScale: 1.05f, borderless: true, enableDepthShadow: true,
-            animateBackgroundFill: true, focusAnimDurationMs: 170)
+            animateBackgroundFill: true, focusAnimDurationMs: 170,
+            restingBorderColor: new Color(1f, 1f, 1f, 0.46f),
+            restingBorderWidth: 1.5f)
         {
             Position = new Position(x, 0)
         };
@@ -4924,11 +4930,13 @@ public sealed class PlayerOverlayView : View
     {
         var card = new NuvioFocusableCard(
             width: w, height: h,
-            normalBackground: NuvioThemeTokens.FromHex("#2C2C2E", 0.84f),
+            normalBackground: new Color(0.84f, 0.88f, 0.96f, 0.22f),
             focusedBackground: Color.White,
             focusRingColor: Color.Transparent,
             cornerRadius: h / 2f, focusedScale: 1.04f, borderless: true,
-            animateBackgroundFill: true, focusAnimDurationMs: 170)
+            animateBackgroundFill: true, focusAnimDurationMs: 170,
+            restingBorderColor: new Color(1f, 1f, 1f, 0.42f),
+            restingBorderWidth: 1.4f)
         {
             Position = new Position(x, y)
         };

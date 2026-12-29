@@ -17,6 +17,8 @@ public class NuvioFocusableCard : View
     private readonly int _focusAnimDurationMs;
     private readonly bool _borderless;
     private readonly bool _enableDepthShadow;
+    private readonly Color? _restingBorderColor;
+    private readonly float _restingBorderWidth;
     private readonly Shadow? _restingShadow;
     private readonly Shadow? _focusedShadow;
     private readonly View? _focusFillLayer;
@@ -41,7 +43,9 @@ public class NuvioFocusableCard : View
         bool borderless = false,
         bool enableDepthShadow = false,
         bool animateBackgroundFill = false,
-        int focusAnimDurationMs = 220)
+        int focusAnimDurationMs = 220,
+        Color? restingBorderColor = null,
+        float restingBorderWidth = 0f)
     {
         _normalBackground = normalBackground ?? NuvioThemeTokens.BackgroundCard;
         _focusedBackground = focusedBackground ?? NuvioThemeTokens.FocusBackground;
@@ -50,13 +54,23 @@ public class NuvioFocusableCard : View
         _focusAnimDurationMs = Math.Clamp(focusAnimDurationMs, 80, 400);
         _borderless = borderless;
         _enableDepthShadow = enableDepthShadow;
+        _restingBorderColor = restingBorderColor;
+        _restingBorderWidth = restingBorderWidth;
 
         Size = new Size(width, height);
         CornerRadius = NuvioThemeTokens.UniformRadius(cornerRadius);
         CornerRadiusPolicy = VisualTransformPolicyType.Absolute;
         BackgroundColor = _normalBackground;
-        BorderlineWidth = _borderless ? 0f : 1f;
-        BorderlineColor = _borderless ? Color.Transparent : NuvioThemeTokens.Border;
+        if (_restingBorderWidth > 0f && _restingBorderColor is not null)
+        {
+            BorderlineWidth = _restingBorderWidth;
+            BorderlineColor = _restingBorderColor;
+        }
+        else
+        {
+            BorderlineWidth = _borderless ? 0f : 1f;
+            BorderlineColor = _borderless ? Color.Transparent : NuvioThemeTokens.Border;
+        }
         Focusable = true;
         FocusableInTouch = true;
         PivotPoint = Position.PivotPointCenter;
@@ -134,7 +148,12 @@ public class NuvioFocusableCard : View
         {
             BackgroundColor = _normalBackground;
         }
-        if (_borderless)
+        if (_restingBorderWidth > 0f && _restingBorderColor is not null)
+        {
+            BorderlineWidth = _restingBorderWidth;
+            BorderlineColor = _restingBorderColor;
+        }
+        else if (_borderless)
         {
             BorderlineWidth = 0f;
             BorderlineColor = Color.Transparent;
