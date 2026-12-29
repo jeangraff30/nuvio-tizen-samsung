@@ -156,11 +156,16 @@ public sealed class PlayerOverlayView : View
     private readonly NuvioFocusableCard _postPlayPlayBtn;
     private readonly TextLabel _postPlayPlayLabel;
     private readonly ImageView _postPlayRingIcon;
+    private readonly View _postPlayTransitionVeil;
     private readonly Shadow _postPlayPipFocusedShadow = new(24f, NuvioThemeTokens.FromHex("#000000", 0.56f), new Vector2(0f, 8f), new Vector2(2f, 2f));
     private readonly Shadow _postPlayPipRestingShadow = new(14f, NuvioThemeTokens.FromHex("#000000", 0.34f), new Vector2(0f, 4f), new Vector2(0f, 0f));
+    private Animation? _postPlayTransitionAnim;
     private global::Tizen.NUI.Timer? _postPlayPipAnimTimer;
     private global::Tizen.NUI.Timer? _postPlayPipFocusTimer;
     private global::Tizen.NUI.Timer? _postPlayPipSettleTimer;
+    private int _postPlayArtCornerGen;
+    private string _lastArtCornerSourceUrl = string.Empty;
+    private readonly string[] _lastArtCornerFiles = new string[4];
     private float _curPipX = PostPlayPipX;
     private float _curPipY = PostPlayPipY;
     private float _curPipW = PostPlayPipW;
@@ -866,16 +871,14 @@ public sealed class PlayerOverlayView : View
             _postPlayArtHost.Add(clipHost);
         }
 
-        // 4 cantos arredondados com a própria arte do próximo episódio (AlphaMaskURL + PixelArea = bordas realmente curvas no PiP!)
+        // 4 cantos arredondados com a própria arte do próximo episódio pré-composta em PNG RGBA 36x36 (zero bug de AlphaMaskURL+PixelArea no DALi!)
         for (int c = 0; c < 4; c++)
         {
             var artCorner = new ImageView
             {
                 Position = new Position(0, 0),
                 Size = new Size(0, 0),
-                FittingMode = FittingModeType.Fill,
-                AlphaMaskURL = alphaCornerSvgs[c],
-                CropToMask = false
+                FittingMode = FittingModeType.Fill
             };
             artCorner.Hide();
             _postPlayArtCorners[c] = artCorner;
@@ -1057,6 +1060,16 @@ public sealed class PlayerOverlayView : View
             return false;
         };
         _postPlayCard.Add(_postPlayPipFrame);
+
+        _postPlayTransitionVeil = new View
+        {
+            Position = new Position(0, 0),
+            Size = new Size(NuvioThemeTokens.ViewportWidth, NuvioThemeTokens.ViewportHeight),
+            BackgroundColor = Color.Black,
+            Opacity = 0f
+        };
+        _postPlayTransitionVeil.Hide();
+        _postPlayCard.Add(_postPlayTransitionVeil);
 
         // Navegação D-Pad travada no Post-Play limpo (somente [▶ Próximo episódio] + PiP acima; Voltar retorna ao player):
         _postPlayPlayBtn.LeftFocusableView = _postPlayPlayBtn;
@@ -4014,9 +4027,21 @@ public sealed class PlayerOverlayView : View
         _postPlayTransitioning = false;
         _postPlayExpanding = false;
         _postPlayPipFocused = false;
+        StopPostPlayTransitionAnim();
         DisposeTimerSafe(ref _postPlayPipAnimTimer);
         DisposeTimerSafe(ref _postPlayPipFocusTimer);
         DisposeTimerSafe(ref _postPlayPipSettleTimer);
+    }
+
+    private void StopPostPlayTransitionAnim()
+    {
+        var anim = _postPlayTransitionAnim;
+        _postPlayTransitionAnim = null;
+        if (anim is not null)
+        {
+            try { anim.Stop(); } catch { }
+            try { anim.Dispose(); } catch { }
+        }
     }
 
     private static void DisposeTimerSafe(ref global::Tizen.NUI.Timer? slot)
@@ -4159,21 +4184,151 @@ public sealed class PlayerOverlayView : View
     private void SyncPostPlayArtCornerResources()
     {
         var url = _postPlayThumbSlices[0].ResourceUrl;
-        if (string.IsNullOrWhiteSpace(url)) return;
-        for (int c = 0; c < 4; c++)
+        if (string.IsNullOrWhiteSpace(url) || !System.IO.File.Exists(url)) return;
+        if (!string.Equals(_lastArtCornerSourceUrl, url, StringComparison.Ordinal))
         {
-            if (!string.Equals(_postPlayArtCorners[c].ResourceUrl, url, StringComparison.Ordinal))
+            if (TryBuildSeamlessArtCornerPngs(url, _postPlayThumbSlices[0].PixelArea, PostPlayPipX, PostPlayPipY, PostPlayPipW, PostPlayPipH, PostPlayPipCornerRadius))
             {
-                _postPlayArtCorners[c].ResourceUrl = url;
+                _lastArtCornerSourceUrl = url;
             }
         }
         UpdatePostPlayCornerPixelAreas(_curPipX, _curPipY, _curPipW, _curPipH, _postPlayPipFrame.CornerRadius.X);
     }
 
+    private bool TryBuildSeamlessArtCornerPngs(string localPath, RelativeVector4 baseArea, float pipX, float pipY, float pipW, float pipH, float cornerRadius)
+    {
+        try
+        {
+            using var sampleSize = new Size2D(480, 270);
+            using var pb = ImageLoader.LoadImageFromFile(localPath, sampleSize, FittingModeType.ScaleToFill, SamplingModeType.Box);
+            if (pb is null) return false;
+            int srcW = (int)pb.GetWidth();
+            int srcH = (int)pb.GetHeight();
+            if (srcW <= 1 || srcH <= 1) return false;
+
+            var fmt = pb.GetPixelFormat();
+            int bpp = fmt switch
+            {
+                PixelFormat.RGB888 => 3,
+                PixelFormat.RGBA8888 or PixelFormat.BGRA8888 => 4,
+                _ => 0
+            };
+            if (bpp == 0) return false;
+            bool isBgr = fmt == PixelFormat.BGRA8888;
+            IntPtr ptr = pb.GetBuffer();
+            if (ptr == IntPtr.Zero) return false;
+
+            var srcBytes = new byte[srcW * srcH * bpp];
+            System.Runtime.InteropServices.Marshal.Copy(ptr, srcBytes, 0, srcBytes.Length);
+
+            const float screenW = NuvioThemeTokens.ViewportWidth;
+            const float screenH = NuvioThemeTokens.ViewportHeight;
+            const int outSize = 36;
+            float r = MathF.Ceiling(cornerRadius);
+            float bu = baseArea.X;
+            float bv = baseArea.Y;
+            float bw = baseArea.Z > 0.001f ? baseArea.Z : 1f;
+            float bh = baseArea.W > 0.001f ? baseArea.W : 1f;
+
+            var coords = new (float X, float Y)[]
+            {
+                (pipX, pipY),
+                (pipX + pipW - r, pipY),
+                (pipX, pipY + pipH - r),
+                (pipX + pipW - r, pipY + pipH - r)
+            };
+
+            int gen = ++_postPlayArtCornerGen;
+            var dir = System.IO.Path.GetTempPath();
+            float rSq = outSize * outSize;
+
+            for (int c = 0; c < 4; c++)
+            {
+                float centerX = (c == 0 || c == 2) ? outSize : 0f;
+                float centerY = (c == 0 || c == 1) ? outSize : 0f;
+                var (cornerScreenX, cornerScreenY) = coords[c];
+                var rgba = new byte[outSize * outSize * 4];
+
+                for (int y = 0; y < outSize; y++)
+                {
+                    float screenY = cornerScreenY + ((y + 0.5f) / outSize) * r;
+                    float v = Math.Clamp(bv + (screenY / screenH) * bh, 0f, 1f);
+                    float fy = v * (srcH - 1);
+                    int y0 = (int)fy;
+                    int y1 = Math.Min(srcH - 1, y0 + 1);
+                    float ty = fy - y0;
+
+                    for (int x = 0; x < outSize; x++)
+                    {
+                        int outside = 0;
+                        for (int sy = 0; sy < 4; sy++)
+                        {
+                            float py = y + (sy + 0.5f) * 0.25f;
+                            float dy = py - centerY;
+                            for (int sx = 0; sx < 4; sx++)
+                            {
+                                float px = x + (sx + 0.5f) * 0.25f;
+                                float dx = px - centerX;
+                                if (dx * dx + dy * dy >= rSq) outside++;
+                            }
+                        }
+                        byte a = (byte)((outside * 255 + 8) / 16);
+                        int dstIdx = (y * outSize + x) * 4;
+                        if (a == 0)
+                        {
+                            rgba[dstIdx] = 0;
+                            rgba[dstIdx + 1] = 0;
+                            rgba[dstIdx + 2] = 0;
+                            rgba[dstIdx + 3] = 0;
+                            continue;
+                        }
+
+                        float screenX = cornerScreenX + ((x + 0.5f) / outSize) * r;
+                        float u = Math.Clamp(bu + (screenX / screenW) * bw, 0f, 1f);
+                        float fx = u * (srcW - 1);
+                        int x0 = (int)fx;
+                        int x1 = Math.Min(srcW - 1, x0 + 1);
+                        float tx = fx - x0;
+
+                        int i00 = (y0 * srcW + x0) * bpp;
+                        int i10 = (y0 * srcW + x1) * bpp;
+                        int i01 = (y1 * srcW + x0) * bpp;
+                        int i11 = (y1 * srcW + x1) * bpp;
+
+                        float w00 = (1f - tx) * (1f - ty);
+                        float w10 = tx * (1f - ty);
+                        float w01 = (1f - tx) * ty;
+                        float w11 = tx * ty;
+
+                        int rOff = isBgr ? 2 : 0;
+                        int bOff = isBgr ? 0 : 2;
+                        rgba[dstIdx] = (byte)Math.Clamp(srcBytes[i00 + rOff] * w00 + srcBytes[i10 + rOff] * w10 + srcBytes[i01 + rOff] * w01 + srcBytes[i11 + rOff] * w11, 0f, 255f);
+                        rgba[dstIdx + 1] = (byte)Math.Clamp(srcBytes[i00 + 1] * w00 + srcBytes[i10 + 1] * w10 + srcBytes[i01 + 1] * w01 + srcBytes[i11 + 1] * w11, 0f, 255f);
+                        rgba[dstIdx + 2] = (byte)Math.Clamp(srcBytes[i00 + bOff] * w00 + srcBytes[i10 + bOff] * w10 + srcBytes[i01 + bOff] * w01 + srcBytes[i11 + bOff] * w11, 0f, 255f);
+                        rgba[dstIdx + 3] = a;
+                    }
+                }
+
+                string oldPath = _lastArtCornerFiles[c];
+                string outPath = System.IO.Path.Combine(dir, $"nuvio_pip_art_c_{gen}_{c}.png");
+                WriteRgbaPng(outPath, outSize, outSize, rgba);
+                _lastArtCornerFiles[c] = outPath;
+                _postPlayArtCorners[c].ResourceUrl = outPath;
+                if (!string.IsNullOrWhiteSpace(oldPath) && !string.Equals(oldPath, outPath, StringComparison.Ordinal))
+                {
+                    try { System.IO.File.Delete(oldPath); } catch { }
+                }
+            }
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     private void UpdatePostPlayCornerPixelAreas(float pipX, float pipY, float pipW, float pipH, float cornerRadius)
     {
-        const float screenW = NuvioThemeTokens.ViewportWidth;
-        const float screenH = NuvioThemeTokens.ViewportHeight;
         bool showCorners = cornerRadius >= 2f && pipW > 40f && pipH > 40f;
         if (!showCorners)
         {
@@ -4186,11 +4341,6 @@ public sealed class PlayerOverlayView : View
         }
 
         float r = MathF.Ceiling(cornerRadius);
-        var baseArea = _postPlayThumbSlices[0].PixelArea;
-        float bu = baseArea.X;
-        float bv = baseArea.Y;
-        float bw = baseArea.Z > 0.001f ? baseArea.Z : 1f;
-        float bh = baseArea.W > 0.001f ? baseArea.W : 1f;
         bool hasArt = !string.IsNullOrWhiteSpace(_postPlayArtCorners[0].ResourceUrl);
 
         var coords = new (float X, float Y)[]
@@ -4204,24 +4354,20 @@ public sealed class PlayerOverlayView : View
         for (int c = 0; c < 4; c++)
         {
             var (cx, cy) = coords[c];
-            _postPlayBlackCorners[c].Position = new Position(cx, cy);
-            _postPlayBlackCorners[c].Size = new Size(r, r);
-            _postPlayBlackCorners[c].Show();
-
-            _postPlayArtCorners[c].Position = new Position(cx, cy);
-            _postPlayArtCorners[c].Size = new Size(r, r);
             if (hasArt)
             {
-                float u = bu + (cx / screenW) * bw;
-                float v = bv + (cy / screenH) * bh;
-                float uw = (r / screenW) * bw;
-                float vh = (r / screenH) * bh;
-                _postPlayArtCorners[c].PixelArea = new RelativeVector4(u, v, uw, vh);
+                // Arte pré-composta cobre 100% do canto côncavo sem nenhum triângulo preto por baixo!
+                _postPlayBlackCorners[c].Hide();
+                _postPlayArtCorners[c].Position = new Position(cx, cy);
+                _postPlayArtCorners[c].Size = new Size(r, r);
                 _postPlayArtCorners[c].Show();
             }
             else
             {
                 _postPlayArtCorners[c].Hide();
+                _postPlayBlackCorners[c].Position = new Position(cx, cy);
+                _postPlayBlackCorners[c].Size = new Size(r, r);
+                _postPlayBlackCorners[c].Show();
             }
         }
     }
@@ -4287,67 +4433,16 @@ public sealed class PlayerOverlayView : View
         if (_postPlayPipFocused == focused) return;
         _postPlayPipFocused = focused;
 
+        // Destaque visual instantâneo sem chamar SetRoi repetidamente (mantém scaler HW 100% estável)
         _postPlayPipFrame.BorderlineColor = focused
-            ? new Color(1f, 1f, 1f, 0.68f)
+            ? new Color(1f, 1f, 1f, 0.82f)
             : new Color(1f, 1f, 1f, 0.24f);
-        _postPlayPipFrame.BorderlineWidth = focused ? 2.5f : 2f;
+        _postPlayPipFrame.BorderlineWidth = focused ? 3f : 1.5f;
         try
         {
             _postPlayPipFrame.BoxShadow = focused ? _postPlayPipFocusedShadow : _postPlayPipRestingShadow;
         }
         catch { }
-
-        float startX = _curPipX;
-        float startY = _curPipY;
-        float startW = _curPipW;
-        float startH = _curPipH;
-
-        float targetX = focused ? PostPlayPipX - PostPlayPipFocusPadX : PostPlayPipX;
-        float targetY = focused ? PostPlayPipY - PostPlayPipFocusPadY : PostPlayPipY;
-        float targetW = focused ? PostPlayPipW + PostPlayPipFocusPadX * 2f : PostPlayPipW;
-        float targetH = focused ? PostPlayPipH + PostPlayPipFocusPadY * 2f : PostPlayPipH;
-
-        DisposeTimerSafe(ref _postPlayPipFocusTimer);
-        long startTicks = Environment.TickCount64;
-        const float durationMs = 160f;
-        var timer = new global::Tizen.NUI.Timer(16u);
-        _postPlayPipFocusTimer = timer;
-        timer.Tick += (_, _) =>
-        {
-            if (!_postPlayCard.Visibility || _postPlayTransitioning)
-            {
-                DisposeTimerSafe(ref _postPlayPipFocusTimer);
-                return false;
-            }
-            float rawT = Math.Clamp((Environment.TickCount64 - startTicks) / durationMs, 0f, 1f);
-            float p = UiAnimationHelper.EvalSmoothDecel(rawT);
-            float x = startX + (targetX - startX) * p;
-            float y = startY + (targetY - startY) * p;
-            float w = startW + (targetW - startW) * p;
-            float h = startH + (targetH - startH) * p;
-
-            if (focused)
-            {
-                // Expanding slightly -> grow HW video ROI first so opaque slices never uncover empty background
-                _player.SetPostPlayPipRect(x, y, w, h, logApplied: false);
-                ApplyPostPlayCutoutGeometry(x, y, w, h, PostPlayPipCornerRadius);
-            }
-            else
-            {
-                // Shrinking back -> tighten opaque slices first, then shrink HW video ROI
-                ApplyPostPlayCutoutGeometry(x, y, w, h, PostPlayPipCornerRadius);
-                _player.SetPostPlayPipRect(x, y, w, h, logApplied: false);
-            }
-            UpdatePostPlayPipLetterboxMasks(_lastSnap?.Resolution, w, h);
-
-            if (rawT >= 1f)
-            {
-                DisposeTimerSafe(ref _postPlayPipFocusTimer);
-                return false;
-            }
-            return true;
-        };
-        timer.Start();
     }
 
     private void ShowPostPlayCard(EpisodeItem nextEp, int countdownSec)
@@ -4423,83 +4518,111 @@ public sealed class PlayerOverlayView : View
         _midSubtitleBox.Hide();
         _subtitleBox.Hide();
 
-        // 2. Show _postPlayCard FIRST at fullscreen cutout (0,0,1920,1080) BEFORE shrinking HW video ROI
-        //    so the 4 opaque black backing slices ALWAYS stay ahead of the shrinking video (ZERO TV interface flash!)
+        // 2. Transição GPU nativa em 2 fases (zero spam de SetRoi no scaler HW, zero flash da TV, zero travamento):
+        //    Fase 1 (110ms): véu preto suave cobre o vídeo em tela cheia -> aplica ROI do PiP UMA única vez
+        //    Fase 2 (48ms settle + 300ms): véu desaparece revelando PiP arredondado + arte + UI deslizando (+14px -> 0)
         _postPlayPipFrame.BorderlineWidth = 1.5f;
-        _postPlayPipFrame.BorderlineColor = new Color(1f, 1f, 1f, 0.20f);
+        _postPlayPipFrame.BorderlineColor = new Color(1f, 1f, 1f, 0.24f);
         try { _postPlayPipFrame.BoxShadow = _postPlayPipRestingShadow; } catch { }
         ApplyPostPlayCutoutGeometry(0f, 0f, NuvioThemeTokens.ViewportWidth, NuvioThemeTokens.ViewportHeight, 0f);
-        SyncPostPlayArtCornerResources();
         _postPlayArtHost.Opacity = 0f;
         _postPlayUiGroup.Opacity = 0f;
-        _postPlayUiGroup.PositionY = 12f;
+        _postPlayUiGroup.PositionY = 14f;
+        _postPlayPipFrame.Hide();
 
         _postPlayPlayFocused = true;
         _postPlayPipFocused = false;
         _postPlayPlayLabel.TextColor = NuvioThemeTokens.FromHex("#1C1C1E");
         UpdatePostPlayRingIcon(_postPlaySecondsLeft, _postPlayTotalSeconds);
 
+        _postPlayTransitionVeil.Opacity = 0f;
+        _postPlayTransitionVeil.Show();
         _postPlayCard.Show();
         _postPlayCard.RaiseToTop();
         FocusManager.Instance.SetCurrentFocusView(_postPlayPlayBtn);
         HideLetterboxBars();
 
-        // 3. Synchronized 480ms PiP entry animation (cubic-bezier(0.22, 1, 0.36, 1)):
-        //    - Live HW video shrinks continuously fullscreen -> top-right PiP with smooth border-radius 0 -> 16px
-        //    - Full-bleed next-episode artwork fades in (0 -> 1) over opaque black backing
-        //    - Action UI enters after ~100ms delay with fade-in (0 -> 1) + subtle slide up (+12px -> 0)
         _postPlayTransitioning = true;
-        long startTicks = Environment.TickCount64;
-        const float totalMs = 480f;
-        var timer = new global::Tizen.NUI.Timer(16u);
-        _postPlayPipAnimTimer = timer;
-        timer.Tick += (_, _) =>
+        StopPostPlayTransitionAnim();
+
+        void RevealFinalPostPlay()
         {
-            if (!_postPlayCard.Visibility)
+            if (!_postPlayCard.Visibility) return;
+            try
             {
-                StopAllPostPlayTimers();
-                return false;
+                StopPostPlayTransitionAnim();
+                var reveal = new Animation(300)
+                {
+                    DefaultAlphaFunction = UiAnimationHelper.SmoothDecelCurve()
+                };
+                reveal.AnimateTo(_postPlayTransitionVeil, "Opacity", 0f, 0, 260);
+                reveal.AnimateTo(_postPlayUiGroup, "Opacity", 1f, 30, 300);
+                reveal.AnimateTo(_postPlayUiGroup, "PositionY", 0f, 30, 300);
+                reveal.Finished += (_, _) =>
+                {
+                    _postPlayTransitionVeil.Hide();
+                    _postPlayTransitioning = false;
+                    var curFocus = FocusManager.Instance.GetCurrentFocusView();
+                    if (!ReferenceEquals(curFocus, _postPlayPipFrame))
+                    {
+                        FocusManager.Instance.SetCurrentFocusView(_postPlayPlayBtn);
+                    }
+                    if (autoCountdown && _postPlayCard.Visibility)
+                    {
+                        _postPlayTimer.Start();
+                    }
+                };
+                _postPlayTransitionAnim = reveal;
+                reveal.Play();
             }
-            float elapsed = Environment.TickCount64 - startTicks;
-            float rawT = Math.Clamp(elapsed / totalMs, 0f, 1f);
-            float p = UiAnimationHelper.EvalSmoothDecel(rawT);
-
-            float x = PostPlayPipX * p;
-            float y = PostPlayPipY * p;
-            float w = NuvioThemeTokens.ViewportWidth + (PostPlayPipW - NuvioThemeTokens.ViewportWidth) * p;
-            float h = NuvioThemeTokens.ViewportHeight + (PostPlayPipH - NuvioThemeTokens.ViewportHeight) * p;
-            bool isDone = rawT >= 1f;
-
-            // Update opaque black slices FIRST, then shrink HW video ROI -> zero TV interface leak!
-            ApplyPostPlayCutoutGeometry(x, y, w, h, PostPlayPipCornerRadius * p);
-            _player.SetPostPlayPipRect(x, y, w, h, logApplied: isDone);
-            UpdatePostPlayPipLetterboxMasks(_lastSnap?.Resolution, w, h);
-
-            _postPlayArtHost.Opacity = Math.Clamp(p * 1.12f, 0f, 1f);
-
-            float uiRaw = Math.Clamp((elapsed - 100f) / 360f, 0f, 1f);
-            float uiEased = UiAnimationHelper.EvalSmoothDecel(uiRaw);
-            _postPlayUiGroup.Opacity = uiEased;
-            _postPlayUiGroup.PositionY = 12f * (1f - uiEased);
-
-            if (isDone)
+            catch
             {
+                _postPlayTransitionVeil.Opacity = 0f;
+                _postPlayTransitionVeil.Hide();
+                _postPlayUiGroup.Opacity = 1f;
+                _postPlayUiGroup.PositionY = 0f;
                 _postPlayTransitioning = false;
-                DisposeTimerSafe(ref _postPlayPipAnimTimer);
-                var curFocus = FocusManager.Instance.GetCurrentFocusView();
-                if (!ReferenceEquals(curFocus, _postPlayPipFrame))
-                {
-                    FocusManager.Instance.SetCurrentFocusView(_postPlayPlayBtn);
-                }
-                if (autoCountdown)
-                {
-                    _postPlayTimer.Start();
-                }
-                return false;
+                if (autoCountdown && _postPlayCard.Visibility) _postPlayTimer.Start();
             }
-            return true;
-        };
-        timer.Start();
+        }
+
+        void ApplyPipAndScheduleReveal()
+        {
+            if (!_postPlayCard.Visibility) return;
+            ApplyPostPlayCutoutGeometry(PostPlayPipX, PostPlayPipY, PostPlayPipW, PostPlayPipH, PostPlayPipCornerRadius);
+            SyncPostPlayArtCornerResources();
+            _postPlayArtHost.Opacity = 1f;
+            _postPlayPipFrame.Show();
+            _player.SetPostPlayPipRect(PostPlayPipX, PostPlayPipY, PostPlayPipW, PostPlayPipH, logApplied: true);
+            UpdatePostPlayPipLetterboxMasks(_lastSnap?.Resolution, PostPlayPipW, PostPlayPipH);
+
+            var settle = new global::Tizen.NUI.Timer(48u);
+            _postPlayPipSettleTimer = settle;
+            settle.Tick += (_, _) =>
+            {
+                DisposeTimerSafe(ref _postPlayPipSettleTimer);
+                RevealFinalPostPlay();
+                return false;
+            };
+            settle.Start();
+        }
+
+        try
+        {
+            var dimAnim = new Animation(110)
+            {
+                DefaultAlphaFunction = UiAnimationHelper.SmoothDecelCurve()
+            };
+            dimAnim.AnimateTo(_postPlayTransitionVeil, "Opacity", 1f);
+            dimAnim.Finished += (_, _) => ApplyPipAndScheduleReveal();
+            _postPlayTransitionAnim = dimAnim;
+            dimAnim.Play();
+        }
+        catch
+        {
+            _postPlayTransitionVeil.Opacity = 1f;
+            ApplyPipAndScheduleReveal();
+        }
     }
 
     private void UpdatePostPlayPipLetterboxMasks(string? resolution, float boxW = PostPlayPipW, float boxH = PostPlayPipH)
@@ -4595,77 +4718,85 @@ public sealed class PlayerOverlayView : View
         _postPlayExpanding = true;
         FocusManager.Instance.ClearFocus();
         try { _postPlayPipFrame.BoxShadow = _postPlayPipRestingShadow; } catch { }
+        StopPostPlayTransitionAnim();
 
-        float startX = _curPipX;
-        float startY = _curPipY;
-        float startW = _curPipW;
-        float startH = _curPipH;
-        long startTicks = Environment.TickCount64;
-        const float totalMs = 440f;
-
-        var timer = new global::Tizen.NUI.Timer(16u);
-        _postPlayPipAnimTimer = timer;
-        timer.Tick += (_, _) =>
+        void FinishDismiss()
         {
-            if (!_postPlayCard.Visibility)
+            _postPlayTransitionVeil.Opacity = 0f;
+            _postPlayTransitionVeil.Hide();
+            _postPlayTransitioning = false;
+            _postPlayExpanding = false;
+            _postPlayCard.Hide();
+            RepositionSubtitleBox();
+            // Se houver botão "Pular encerramento" ativo ao voltar do Post-Play, foca-o imediatamente para clicar com OK!
+            _skipAutoHidden = false;
+            if (_lastSnap is not null)
             {
-                StopAllPostPlayTimers();
-                return false;
+                UpdateSkipIntervalVisibility(_lastSnap);
             }
-            float rawT = Math.Clamp((Environment.TickCount64 - startTicks) / totalMs, 0f, 1f);
-            float p = UiAnimationHelper.EvalSmoothDecel(rawT);
-
-            float x = startX * (1f - p);
-            float y = startY * (1f - p);
-            float w = startW + (NuvioThemeTokens.ViewportWidth - startW) * p;
-            float h = startH + (NuvioThemeTokens.ViewportHeight - startH) * p;
-
-            // Expand HW video ROI FIRST, then retract opaque black slices -> zero TV interface flash!
-            _player.SetPostPlayPipRect(x, y, w, h, logApplied: false);
-            ApplyPostPlayCutoutGeometry(x, y, w, h, PostPlayPipCornerRadius * (1f - p));
-            UpdatePostPlayPipLetterboxMasks(_lastSnap?.Resolution, w, h);
-
-            float uiFade = Math.Clamp(1f - p * 1.45f, 0f, 1f);
-            _postPlayUiGroup.Opacity = uiFade;
-            _postPlayUiGroup.PositionY = 12f * p;
-            _postPlayArtHost.Opacity = Math.Clamp(1f - p, 0f, 1f);
-
-            if (rawT >= 1f)
+            if (_skipBtn.Visibility && !_hudVisible && !_popover.IsOpen && _trayTab == TrayTab.None)
             {
-                DisposeTimerSafe(ref _postPlayPipAnimTimer);
-                _player.ClearPostPlayPipRect();
-                _lastLetterboxKey = string.Empty;
-                if (_lastSnap is not null) UpdateLetterboxBars(_lastSnap);
+                _skipBtn.RaiseToTop();
+                FocusManager.Instance.SetCurrentFocusView(_skipBtn);
+            }
+        }
 
-                // Brief 32ms settle so HW fullscreen mode commits before hiding the overlay (zero TV flash)
-                var settle = new global::Tizen.NUI.Timer(32u);
-                _postPlayPipSettleTimer = settle;
-                settle.Tick += (_, _) =>
+        void RestoreFullscreenAndReveal()
+        {
+            if (!_postPlayCard.Visibility) return;
+            _player.ClearPostPlayPipRect();
+            ApplyPostPlayCutoutGeometry(0f, 0f, NuvioThemeTokens.ViewportWidth, NuvioThemeTokens.ViewportHeight, 0f);
+            _postPlayArtHost.Opacity = 0f;
+            _postPlayUiGroup.Opacity = 0f;
+            _postPlayPipFrame.Hide();
+            _lastLetterboxKey = string.Empty;
+            if (_lastSnap is not null) UpdateLetterboxBars(_lastSnap);
+
+            var settle = new global::Tizen.NUI.Timer(48u);
+            _postPlayPipSettleTimer = settle;
+            settle.Tick += (_, _) =>
+            {
+                DisposeTimerSafe(ref _postPlayPipSettleTimer);
+                try
                 {
-                    DisposeTimerSafe(ref _postPlayPipSettleTimer);
-                    _postPlayTransitioning = false;
-                    _postPlayExpanding = false;
-                    _postPlayCard.Hide();
-                    RepositionSubtitleBox();
-                    // Se houver botão "Pular encerramento" ativo ao voltar do Post-Play, foca-o imediatamente para clicar com OK!
-                    _skipAutoHidden = false;
-                    if (_lastSnap is not null)
+                    StopPostPlayTransitionAnim();
+                    var unveil = new Animation(200)
                     {
-                        UpdateSkipIntervalVisibility(_lastSnap);
-                    }
-                    if (_skipBtn.Visibility && !_hudVisible && !_popover.IsOpen && _trayTab == TrayTab.None)
-                    {
-                        _skipBtn.RaiseToTop();
-                        FocusManager.Instance.SetCurrentFocusView(_skipBtn);
-                    }
-                    return false;
-                };
-                settle.Start();
+                        DefaultAlphaFunction = UiAnimationHelper.SmoothDecelCurve()
+                    };
+                    unveil.AnimateTo(_postPlayTransitionVeil, "Opacity", 0f);
+                    unveil.Finished += (_, _) => FinishDismiss();
+                    _postPlayTransitionAnim = unveil;
+                    unveil.Play();
+                }
+                catch
+                {
+                    FinishDismiss();
+                }
                 return false;
-            }
-            return true;
-        };
-        timer.Start();
+            };
+            settle.Start();
+        }
+
+        _postPlayTransitionVeil.Opacity = 0f;
+        _postPlayTransitionVeil.Show();
+        try
+        {
+            var cover = new Animation(100)
+            {
+                DefaultAlphaFunction = UiAnimationHelper.SmoothDecelCurve()
+            };
+            cover.AnimateTo(_postPlayTransitionVeil, "Opacity", 1f);
+            cover.AnimateTo(_postPlayUiGroup, "Opacity", 0f);
+            cover.Finished += (_, _) => RestoreFullscreenAndReveal();
+            _postPlayTransitionAnim = cover;
+            cover.Play();
+        }
+        catch
+        {
+            _postPlayTransitionVeil.Opacity = 1f;
+            RestoreFullscreenAndReveal();
+        }
     }
 
     private void TriggerPlayNextEpisode(bool fromAutoPlay = false)

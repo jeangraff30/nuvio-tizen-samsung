@@ -1369,7 +1369,11 @@ public sealed record TrailerVideoItem
     public bool Official { get; init; }
     public string ThumbnailUrl => string.IsNullOrWhiteSpace(Key)
         ? string.Empty
-        : $"https://img.youtube.com/vi/{Key}/hqdefault.jpg";
+        : $"https://img.youtube.com/vi/{Key}/maxresdefault.jpg";
+
+    public string FallbackThumbnailUrl => string.IsNullOrWhiteSpace(Key)
+        ? string.Empty
+        : $"https://img.youtube.com/vi/{Key}/mqdefault.jpg";
 }
 
 public sealed record MetaDetail

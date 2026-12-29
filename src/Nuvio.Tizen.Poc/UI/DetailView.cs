@@ -2216,7 +2216,9 @@ public sealed class DetailView : View
 
     private List<View> BuildTrailersSection(MetaDetail meta, bool omitSectionHeader = false)
     {
-        float sectionH = omitSectionHeader ? 248f : 290f;
+        const float cardW = 344f;
+        const float cardH = 194f;
+        float sectionH = omitSectionHeader ? 228f : 270f;
         var section = new View
         {
             Size = new Size(NuvioThemeTokens.ViewportWidth, sectionH),
@@ -2227,9 +2229,9 @@ public sealed class DetailView : View
 
         var row = new NuvioScrollRow(
             NuvioThemeTokens.ViewportWidth,
-            omitSectionHeader ? 244f : 256f,
-            itemWidth: 384f,
-            gap: 26f,
+            omitSectionHeader ? 224f : 236f,
+            itemWidth: cardW,
+            gap: 24f,
             paddingLeft: 68f,
             paddingTop: omitSectionHeader ? 0f : 20f)
         {
@@ -2242,8 +2244,8 @@ public sealed class DetailView : View
         foreach (var tr in meta.Trailers.Take(8))
         {
             var card = new NuvioFocusableCard(
-                width: 384f,
-                height: 216f,
+                width: cardW,
+                height: cardH,
                 normalBackground: trailerBacking,
                 focusedBackground: trailerBacking,
                 focusRingColor: Color.Transparent,
@@ -2256,20 +2258,26 @@ public sealed class DetailView : View
             var img = new ImageView
             {
                 Position = new Position(0, 0),
-                Size = new Size(384f, 214.5f),
+                Size = new Size(cardW, cardH),
                 FittingMode = FittingModeType.ScaleToFill
             };
             NuvioUiComponents.ApplyRoundedCorners(img, NuvioUiComponents.CardCornerRadius);
             if (!string.IsNullOrWhiteSpace(tr.ThumbnailUrl))
             {
-                _imageCache.LoadInto(img, tr.ThumbnailUrl, isBackdrop: true);
+                _imageCache.LoadInto(
+                    img,
+                    tr.ThumbnailUrl,
+                    isBackdrop: true,
+                    desiredWidth: (int)cardW,
+                    desiredHeight: (int)cardH,
+                    lowResFallbackUrl: tr.FallbackThumbnailUrl);
             }
             card.Add(img);
 
             var trBlurImg = new ImageView
             {
                 Position = new Position(0, 0),
-                Size = new Size(384f, 216f),
+                Size = new Size(cardW, cardH),
                 FittingMode = FittingModeType.ScaleToFill,
                 Opacity = 0f
             };
@@ -2289,7 +2297,7 @@ public sealed class DetailView : View
             };
 
             var trScrim = PlayerVisualHelper.CreateVerticalGradient(
-                0f, 80f, 384f, 136f,
+                0f, 70f, cardW, cardH - 70f,
                 NuvioThemeTokens.BottomRadius(NuvioUiComponents.CardCornerRadius),
                 (0.00f, Color.Transparent),
                 (0.42f, NuvioThemeTokens.FromHex("#16181E", 0.14f)),
@@ -2299,11 +2307,11 @@ public sealed class DetailView : View
 
             card.Add(new TextLabel
             {
-                Position = new Position(16, 150),
-                Size = new Size(352, 28),
+                Position = new Position(14, 132),
+                Size = new Size(cardW - 28f, 26),
                 Text = tr.Name,
                 FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-                PixelSize = 20f,
+                PixelSize = 19f,
                 TextColor = Color.White,
                 TextShadow = new TextShadow(new Color(0f, 0f, 0f, 0.34f), new Vector2(0f, 1f), 5f),
                 Ellipsis = true
@@ -2313,11 +2321,11 @@ public sealed class DetailView : View
                 : "Legendado PT";
             card.Add(new TextLabel
             {
-                Position = new Position(16, 180),
-                Size = new Size(352, 24),
+                Position = new Position(14, 160),
+                Size = new Size(cardW - 28f, 22),
                 Text = $"▶  {tr.Type} · {langHint}",
                 FontFamily = NuvioThemeTokens.PrimaryFontFamily,
-                PixelSize = 16f,
+                PixelSize = 15f,
                 TextColor = new Color(1f, 1f, 1f, 0.84f),
                 TextShadow = new TextShadow(new Color(0f, 0f, 0f, 0.30f), new Vector2(0f, 1f), 4f)
             });
