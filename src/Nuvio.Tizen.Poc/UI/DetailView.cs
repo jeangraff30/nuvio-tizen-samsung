@@ -50,6 +50,8 @@ public sealed class DetailView : View
     private global::Tizen.NUI.Timer? _entryRevealWaitTimer;
     private Action? _pendingEntryRevealAction;
     private long _entryStartedTicks;
+    private bool _pendingHeroReveal;
+    private bool _backdropFadeInPending;
     private Action? _hydrateEpisodesAction;
     private Animation? _modeTransitionAnim;
     private Animation? _entryFadeAnim;
@@ -124,7 +126,11 @@ public sealed class DetailView : View
             Size = new Size(NuvioThemeTokens.ViewportWidth, NuvioThemeTokens.ViewportHeight),
             FittingMode = FittingModeType.ScaleToFill
         };
-        _ambientBackdrop.ResourceReady += (_, _) => _pendingEntryRevealAction?.Invoke();
+        _ambientBackdrop.ResourceReady += (_, _) =>
+        {
+            _backdropFadeInPending = false;
+            _pendingEntryRevealAction?.Invoke();
+        };
         Add(_ambientBackdrop);
 
         // Stage 2 Atmospheric Color-Cloud Blur Backdrop (hidden in Stage 1 = 0 FBO cost!):
@@ -279,9 +285,12 @@ public sealed class DetailView : View
         _loadingLabel.Hide();
 
         // Etapa 1 (0ms -> 300ms): Mantém o catálogo visível por baixo (Opacity=0) até o backdrop 16:9 definitivo
-        // ficar pronto na GPU (teto curto de 320ms), evitando tanto tela preta quanto troca de imagem no meio!
+        // ficar pronto na GPU, evitando tela cinza vazia antes do BindMeta e troca de imagem no meio!
         int entryGen = ++_entryCrossfadeGen;
         CancelPendingEntryWait();
+        _entryStartedTicks = 0;
+        _pendingHeroReveal = false;
+        _backdropFadeInPending = false;
         Opacity = 0f;
 
         void StartStage1Crossfade()
@@ -311,6 +320,12 @@ public sealed class DetailView : View
                 Opacity = 1f;
                 onBackgroundCovered?.Invoke();
             }
+
+            if (_pendingHeroReveal)
+            {
+                _pendingHeroReveal = false;
+                PlayHeroOverlayReveal();
+            }
         }
 
         // Mantém a interface oculta inicialmente para entrar na Etapa 2 (~300ms -> 600ms) com fade + leve subida (+8px -> 0)
@@ -335,7 +350,7 @@ public sealed class DetailView : View
                 if (!bgAlreadyCached)
                 {
                     _pendingEntryRevealAction = StartStage1Crossfade;
-                    ScheduleEntryRevealSafetyTimeout(entryGen, StartStage1Crossfade, 320u);
+                    ScheduleEntryRevealSafetyTimeout(entryGen, StartStage1Crossfade, 550u);
                 }
                 _imageCache.LoadInto(
                     _ambientBackdrop,
@@ -350,6 +365,7 @@ public sealed class DetailView : View
                     {
                         _loadedBackdropUrl = string.Empty;
                         _loadedBackdropIsRealBackground = false;
+                        _backdropFadeInPending = false;
                         _imageCache.ReleaseFrom(_stage2BlurBackdrop, resetOpacityToZero: true);
                         SetHasBackdropVisual(false);
                         _pendingEntryRevealAction?.Invoke();
@@ -378,9 +394,10 @@ public sealed class DetailView : View
             _imageCache.ReleaseFrom(_ambientBackdrop, resetOpacityToZero: true);
             _imageCache.ReleaseFrom(_stage2BlurBackdrop, resetOpacityToZero: true);
             SetHasBackdropVisual(false);
-            // Sem backdrop no preview: aguarda até 320ms o BindMeta entregar o backdrop horizontal real antes de revelar
+            // Sem backdrop no preview: mantém o catálogo visível por baixo (Opacity=0) até o BindMeta chegar
+            // com o backdrop real ou confirmar o fundo cinza-ardósia, evitando tela cinza vazia na entrada.
             _pendingEntryRevealAction = StartStage1Crossfade;
-            ScheduleEntryRevealSafetyTimeout(entryGen, StartStage1Crossfade, 320u);
+            ScheduleEntryRevealSafetyTimeout(entryGen, StartStage1Crossfade, 1600u);
         }
     }
 
@@ -471,27 +488,46 @@ public sealed class DetailView : View
                 : (seasons.Count > 0 ? seasons[0] : 1);
         }
 
-        // Sem backdrop horizontal real, limpa imediatamente e mantém o fundo cinza-ardósia limpo da Home (#2B303D).
+        // Mantém o backdrop horizontal já exibido na abertura para evitar troca/piscada de imagem.
+        // Só substitui se ainda não houver um backdrop horizontal real carregado.
         bool metaHasRealBg = IsRealHorizontalBackdrop(meta.Background, meta.Poster);
+        bool revealNowAfterRebuild = false;
         if (!metaHasRealBg)
         {
-            _loadedBackdropUrl = string.Empty;
-            _loadedBackdropIsRealBackground = false;
-            _imageCache.ReleaseFrom(_ambientBackdrop, resetOpacityToZero: true);
-            _imageCache.ReleaseFrom(_stage2BlurBackdrop, resetOpacityToZero: true);
-            SetHasBackdropVisual(false);
-            _pendingEntryRevealAction?.Invoke();
+            if (!_loadedBackdropIsRealBackground)
+            {
+                _loadedBackdropUrl = string.Empty;
+                _backdropFadeInPending = false;
+                _imageCache.ReleaseFrom(_ambientBackdrop, resetOpacityToZero: true);
+                _imageCache.ReleaseFrom(_stage2BlurBackdrop, resetOpacityToZero: true);
+                SetHasBackdropVisual(false);
+                revealNowAfterRebuild = _pendingEntryRevealAction is not null;
+            }
         }
         else
         {
             var bg = meta.Background!;
-            bool shouldUpdateBg = !string.Equals(_loadedBackdropUrl, bg, StringComparison.Ordinal) || !_loadedBackdropIsRealBackground;
+            bool shouldUpdateBg = !string.Equals(_loadedBackdropUrl, bg, StringComparison.Ordinal)
+                                  && (string.IsNullOrWhiteSpace(_loadedBackdropUrl) || !_loadedBackdropIsRealBackground);
             if (shouldUpdateBg)
             {
                 _loadedBackdropUrl = bg;
                 _loadedBackdropIsRealBackground = true;
                 SetHasBackdropVisual(true);
                 bool waitingForInitialReveal = _pendingEntryRevealAction is not null;
+                bool bgAlreadyCached = _imageCache.IsCachedOnDisk(bg, isBackdrop: true, maxWidthHint: 1280);
+                _backdropFadeInPending = !waitingForInitialReveal && !bgAlreadyCached;
+                if (waitingForInitialReveal && !bgAlreadyCached)
+                {
+                    var pendingAction = _pendingEntryRevealAction;
+                    if (pendingAction is not null)
+                    {
+                        int curGen = _entryCrossfadeGen;
+                        CancelPendingEntryWait();
+                        _pendingEntryRevealAction = pendingAction;
+                        ScheduleEntryRevealSafetyTimeout(curGen, pendingAction, 550u);
+                    }
+                }
                 _imageCache.LoadInto(
                     _ambientBackdrop,
                     bg,
@@ -499,12 +535,13 @@ public sealed class DetailView : View
                     desiredWidth: 1280,
                     desiredHeight: 720,
                     clearBeforeLoad: _ambientBackdrop.Opacity < 0.1f,
-                    fadeInOnLoad: !waitingForInitialReveal,
+                    fadeInOnLoad: _backdropFadeInPending,
                     rejectPortrait: true,
                     onPortraitRejected: () =>
                     {
                         _loadedBackdropUrl = string.Empty;
                         _loadedBackdropIsRealBackground = false;
+                        _backdropFadeInPending = false;
                         _imageCache.ReleaseFrom(_stage2BlurBackdrop, resetOpacityToZero: true);
                         SetHasBackdropVisual(false);
                         _pendingEntryRevealAction?.Invoke();
@@ -512,11 +549,20 @@ public sealed class DetailView : View
                 if (_loadedBackdropIsRealBackground)
                 {
                     _imageCache.LoadSoftBlurredBackdropInto(_stage2BlurBackdrop, bg, sourceWidthHint: 1280);
+                    if (waitingForInitialReveal && bgAlreadyCached)
+                    {
+                        revealNowAfterRebuild = true;
+                    }
                 }
             }
         }
 
         RebuildAllSections(focusPrimary: !keepCurrentStage, animateHeroFadeIn: animateHeroIn, restoreExactFocus: keepCurrentStage);
+
+        if (revealNowAfterRebuild)
+        {
+            _pendingEntryRevealAction?.Invoke();
+        }
     }
 
     public void UpdateMdbListRatings(string metaId, MdbListRatings? ratings, AppUserSettings settings)
@@ -784,7 +830,10 @@ public sealed class DetailView : View
             _isStage2Deep = false;
             if (_loadedBackdropIsRealBackground)
             {
-                _ambientBackdrop.Opacity = 1f;
+                if (!_backdropFadeInPending)
+                {
+                    _ambientBackdrop.Opacity = 1f;
+                }
                 SetHasBackdropVisual(true);
             }
             else
@@ -803,10 +852,23 @@ public sealed class DetailView : View
 
             if (animateHeroFadeIn)
             {
-                // Etapa 2 (300ms -> 650ms): UI Overlay + bottom peek entram juntos com fade-in (0->1) + leve subida (+14px -> 0)
-                PlayHeroOverlayReveal();
+                if (_pendingEntryRevealAction is not null)
+                {
+                    // Aguarda a Etapa 1 (crossfade do backdrop) começar para só então disparar a Etapa 2 (+300ms)
+                    _heroLayer.Opacity = 0f;
+                    _heroLayer.PositionY = 8f;
+                    _sectionsList.Opacity = 0f;
+                    _sectionsList.PositionY = Stage1PeekY + 8f;
+                    _pendingHeroReveal = true;
+                }
+                else
+                {
+                    // Etapa 2 (300ms -> 600ms): UI Overlay + bottom peek entram juntos com fade-in (0->1) + leve subida (+8px -> 0)
+                    _pendingHeroReveal = false;
+                    PlayHeroOverlayReveal();
+                }
             }
-            else
+            else if (!_pendingHeroReveal)
             {
                 _heroLayer.Opacity = 1f;
                 _heroLayer.PositionY = 0f;
