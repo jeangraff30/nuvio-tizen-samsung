@@ -64,6 +64,7 @@ public sealed class PlayerOverlayView : View
 
     // 3. Main Nuvio TV Minimalist HUD
     private readonly View _hudContainer;
+    private readonly View _hudDimOverlay;
     private readonly View _mainBarGroup;
     private readonly View _hudChromeGroup;
     private readonly TextLabel _eyebrowLabel;
@@ -391,6 +392,15 @@ public sealed class PlayerOverlayView : View
             Position = new Position(0, 0),
             BackgroundColor = Color.Transparent
         };
+
+        // Subtle uniform full-screen dim (no bottom gradient) that fades in/out with the HUD
+        _hudDimOverlay = new View
+        {
+            Size = new Size(NuvioThemeTokens.ViewportWidth, NuvioThemeTokens.ViewportHeight),
+            Position = new Position(0, 0),
+            BackgroundColor = new Color(0f, 0f, 0f, 0.24f)
+        };
+        _hudContainer.Add(_hudDimOverlay);
 
         // 5A. Main Bar Group: Full-HUD Chrome (hidden in seek-only minimal mode) + Scrubber + Tracking Timestamp
         _mainBarGroup = new View
@@ -1153,11 +1163,12 @@ public sealed class PlayerOverlayView : View
         _hudTimer = new global::Tizen.NUI.Timer(1000u);
         _hudTimer.Tick += (_, _) =>
         {
-            if (!_hudVisible || _popover.IsOpen || IsWatchPartyPopoverOpen || _trayTab != TrayTab.None || _player.IsPaused || _shuttle.IsActive)
+            if (!_hudVisible || _popover.IsOpen || IsWatchPartyPopoverOpen || _trayTab != TrayTab.None || _shuttle.IsActive)
             {
                 return true;
             }
-            if (Environment.TickCount64 - _lastInteractionTicks >= 4500)
+            long timeoutMs = _player.IsPaused ? 6000L : 4500L;
+            if (Environment.TickCount64 - _lastInteractionTicks >= timeoutMs)
             {
                 HideHud();
                 return false;
@@ -1627,13 +1638,15 @@ public sealed class PlayerOverlayView : View
             _trayCard.Hide();
         }
 
+        _hudDimOverlay.Show();
         _hudContainer.Show();
         if (upgradingFromSeekOnly)
         {
-            // Keep timeline bar solid while smoothly gliding + fading in title/buttons/pills
+            // Keep timeline bar solid while smoothly gliding + fading in dim/title/buttons/pills
             _hudContainer.Opacity = 1.0f;
             try
             {
+                _hudDimOverlay.Opacity = 0.02f;
                 _hudChromeGroup.Opacity = 0.02f;
                 _hudChromeGroup.PositionY = 12f;
                 _pillsRow.Opacity = 0.02f;
@@ -1642,6 +1655,7 @@ public sealed class PlayerOverlayView : View
                 {
                     DefaultAlphaFunction = UiAnimationHelper.SmoothDecelCurve()
                 };
+                anim.AnimateTo(_hudDimOverlay, "Opacity", 1.0f);
                 anim.AnimateTo(_hudChromeGroup, "Opacity", 1.0f);
                 anim.AnimateTo(_hudChromeGroup, "PositionY", 0f);
                 anim.AnimateTo(_pillsRow, "Opacity", 1.0f);
@@ -1656,6 +1670,7 @@ public sealed class PlayerOverlayView : View
             }
             catch
             {
+                _hudDimOverlay.Opacity = 1.0f;
                 _hudChromeGroup.Opacity = 1.0f;
                 _hudChromeGroup.PositionY = 0f;
                 _pillsRow.Opacity = 1.0f;
@@ -1664,6 +1679,7 @@ public sealed class PlayerOverlayView : View
         }
         else if (!wasFullVisible)
         {
+            _hudDimOverlay.Opacity = 1.0f;
             _hudChromeGroup.Opacity = 1.0f;
             _hudChromeGroup.PositionY = 0f;
             _pillsRow.Opacity = 1.0f;
@@ -1706,6 +1722,7 @@ public sealed class PlayerOverlayView : View
         else
         {
             _hudContainer.Opacity = 1.0f;
+            _hudDimOverlay.Opacity = 1.0f;
             _hudChromeGroup.Opacity = 1.0f;
             _hudChromeGroup.PositionY = 0f;
             _pillsRow.Opacity = 1.0f;
@@ -1741,8 +1758,9 @@ public sealed class PlayerOverlayView : View
         _hudTimer.Stop();
         StopHudFadeAnim();
 
-        // Seek-only minimal mode: hide title, eyebrow, circular buttons & bottom pills —
+        // Seek-only minimal mode: hide dim overlay, title, eyebrow, circular buttons & bottom pills —
         // show ONLY the timeline bar + tracking timestamp & skip/shuttle icons directly under the thumb!
+        _hudDimOverlay.Hide();
         _hudChromeGroup.Hide();
         _pillsRow.Hide();
         _trayCard.Hide();
