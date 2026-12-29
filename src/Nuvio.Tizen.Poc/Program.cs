@@ -195,7 +195,7 @@ internal sealed class Program : NUIApplication
     {
         return new LanStatusResponse
         {
-            AppVersion = "0.2.1",
+            AppVersion = "0.3.0",
             TizenPlatformVersion = _tizenVersion,
             LanUrl = _lanServer?.BaseUrl ?? string.Empty,
             ProxyBaseUrl = _proxy?.BaseUrl ?? string.Empty,

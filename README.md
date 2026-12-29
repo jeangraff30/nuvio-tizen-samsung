@@ -1,4 +1,4 @@
-# Nuvio TV — Samsung Tizen 9 / 10 Native (`v0.2.1`)
+# Nuvio TV — Samsung Tizen 9 / 10 Native (`v0.3.0`)
 
 Cliente **nativo em C# / .NET + DALi (`Tizen.NUI` + `Tizen.Multimedia.MediaPlayer`)** para **Samsung Smart TVs (Tizen 9.0 / API Level 12 e Tizen 10.0+)**, com interface cinema moderna (Liquid Glass), renderizador nativo `libass` ARMv7 para legendas estilizadas e pacote `.tpk` pronto para instalação via **Apps2Samsung** ou `sdb`.
 
@@ -126,7 +126,7 @@ dotnet build src/Nuvio.Tizen.Poc/Nuvio.Tizen.Poc.csproj -c Release
 
 O `.tpk` será gerado em:
 ```text
-src/Nuvio.Tizen.Poc/bin/Release/net6.0-tizen9.0/com.nuvio.tv.tizen-0.2.1.tpk
+src/Nuvio.Tizen.Poc/bin/Release/net6.0-tizen9.0/com.nuvio.tv.tizen-0.3.0.tpk
 ```
 
 ---
@@ -135,7 +135,7 @@ src/Nuvio.Tizen.Poc/bin/Release/net6.0-tizen9.0/com.nuvio.tv.tizen-0.2.1.tpk
 
 1. Na TV Samsung (Tizen 9/10), abra **Apps**, digite **`12345`** no controle remoto, ative o **Developer Mode**, informe o IP do PC/celular e reinicie a TV.
 2. Baixe o `.tpk` na aba **Releases** do GitHub.
-3. Instale via **Apps2Samsung** (ou `sdb install com.nuvio.tv.tizen-0.2.1.tpk`).
+3. Instale via **Apps2Samsung** (ou `sdb install com.nuvio.tv.tizen-0.3.0.tpk`).
 
 ---
 
