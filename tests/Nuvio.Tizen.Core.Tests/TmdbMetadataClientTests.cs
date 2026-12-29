@@ -288,7 +288,7 @@ public sealed class TmdbMetadataClientTests
         Assert.Equal("Jason Dessen", enriched.CastMembers[0].Character);
         Assert.Equal("https://image.tmdb.org/t/p/w300/joel.jpg", enriched.CastMembers[0].ProfileUrl);
         Assert.Equal(2, enriched.Trailers.Count);
-        Assert.Equal("https://img.youtube.com/vi/abc123/hqdefault.jpg", enriched.Trailers[0].ThumbnailUrl);
+        Assert.Equal("https://img.youtube.com/vi/abc123/maxresdefault.jpg", enriched.Trailers[0].ThumbnailUrl);
     }
 
     [Fact]
