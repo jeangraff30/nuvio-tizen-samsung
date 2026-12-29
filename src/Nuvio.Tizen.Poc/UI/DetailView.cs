@@ -2218,7 +2218,7 @@ public sealed class DetailView : View
     {
         const float cardW = 344f;
         const float cardH = 194f;
-        float sectionH = omitSectionHeader ? 228f : 270f;
+        float sectionH = omitSectionHeader ? 242f : 270f;
         var section = new View
         {
             Size = new Size(NuvioThemeTokens.ViewportWidth, sectionH),
@@ -2229,11 +2229,11 @@ public sealed class DetailView : View
 
         var row = new NuvioScrollRow(
             NuvioThemeTokens.ViewportWidth,
-            omitSectionHeader ? 224f : 236f,
+            236f,
             itemWidth: cardW,
             gap: 24f,
             paddingLeft: 68f,
-            paddingTop: omitSectionHeader ? 0f : 20f)
+            paddingTop: omitSectionHeader ? 14f : 20f)
         {
             Position = new Position(0, omitSectionHeader ? 0f : 44f)
         };
