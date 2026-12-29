@@ -77,6 +77,8 @@ public sealed class CatalogSeeAllView : View
     private int _lastFocusedCol = -1;
     private bool _loadingMore;
 
+    public bool TmdbArtworkEnabled { get; set; } = true;
+
 #pragma warning disable CS0067
     public event Action? BackRequested;
 #pragma warning restore CS0067
@@ -395,7 +397,7 @@ public sealed class CatalogSeeAllView : View
             return false;
         };
 
-        var artUrl = item.IsLandscapePoster ? null : item.Poster;
+        var artUrl = (item.HasCleanTextlessPoster || !TmdbArtworkEnabled) && !item.IsLandscapePoster ? item.Poster : null;
         var posterTarget = new RowImageTarget(img, artUrl, ImgW, ImgH, FadeIn: true, thematicState);
         var logoUrl = item.HasCleanTextlessPoster && !string.IsNullOrWhiteSpace(item.Logo) ? item.Logo : null;
         var logoTarget = new RowImageTarget(logoImg, logoUrl, LogoW, LogoH, FadeIn: false, ThematicState: null);
@@ -547,7 +549,7 @@ public sealed class CatalogSeeAllView : View
         CatalogItem item,
         int rowIdx)
     {
-        var artUrl = item.IsLandscapePoster ? null : item.Poster;
+        var artUrl = (item.HasCleanTextlessPoster || !TmdbArtworkEnabled) && !item.IsLandscapePoster ? item.Poster : null;
         var cardBacking = NuvioThemeTokens.FromHex("#141418");
 
         var card = new NuvioFocusableCard(

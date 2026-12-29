@@ -267,8 +267,9 @@ public sealed partial class PocMainShell
         _activeScreen = ActiveScreen.SeeAll;
         UpdateTopBarVisibilityForScreen();
         SetOnlyVisible(_seeAllView);
-        _seeAllView.BindCatalog(row);
-        _ = EnrichSeeAllItemsAsync(row.Items);
+        var latestRow = _currentCatalogRows.FirstOrDefault(r => string.Equals(r.Key, row.Key, StringComparison.OrdinalIgnoreCase)) ?? row;
+        _seeAllView.BindCatalog(latestRow);
+        _ = EnrichSeeAllItemsAsync(latestRow.Items);
     }
 
     private void OpenDiagnosticsScreen()
@@ -873,7 +874,9 @@ public sealed partial class PocMainShell
         _homeDataDirtyFromPlayback = false;
 
         var state = _store.Current;
-        _homeView.TmdbArtworkEnabled = _tmdb.IsConfigured && state.Settings.EnrichMetadataWithTmdbPtBr;
+        bool tmdbArtEnabled = _tmdb.IsConfigured && state.Settings.EnrichMetadataWithTmdbPtBr;
+        _homeView.TmdbArtworkEnabled = tmdbArtEnabled;
+        _seeAllView.TmdbArtworkEnabled = tmdbArtEnabled;
         var watchedIds = state.WatchedItems
             .Where(w => w.Season is null or <= 0)
             .Select(w => w.ContentId)
