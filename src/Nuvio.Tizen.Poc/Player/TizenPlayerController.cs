@@ -44,6 +44,7 @@ public sealed class TizenPlayerController : IDisposable
     private readonly ConcurrentDictionary<string, List<SubtitleCue>> _parsedSubtitleCache = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, string> _rawExternalSubtitleCache = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, (DateTimeOffset WarmedAt, DirectUrlProbeResult Probe)> _prewarmCache = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, Task<DirectUrlProbeResult>> _inFlightProbes = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, PortugueseProbeResult> _ptProbeCache = new(StringComparer.Ordinal);
     private bool _loggedRawEmbeddedSample;
     private CancellationTokenSource? _subtitleProbeCts;
@@ -305,6 +306,24 @@ public sealed class TizenPlayerController : IDisposable
             {
                 probe = warmed.Probe;
                 NuvioDiagnosticsLog.Write("PLAYER", $"Prewarm HIT (0ms): {probe.FinalUrl} (head={(probe.HeadBootstrapBytes?.Length ?? 0) / 1024}KB, tail={(probe.TailBootstrapBytes?.Length ?? 0) / 1024}KB)");
+            }
+            else if (_inFlightProbes.TryGetValue(request.Url, out var inFlightProbe))
+            {
+                var joinSw = Stopwatch.StartNew();
+                try
+                {
+                    probe = await inFlightProbe.WaitAsync(ct).ConfigureAwait(false);
+                    _prewarmCache.TryRemove(request.Url, out _);
+                    NuvioDiagnosticsLog.Write("PLAYER", $"Prewarm IN-FLIGHT HIT ({joinSw.ElapsedMilliseconds}ms): {probe.FinalUrl} (head={(probe.HeadBootstrapBytes?.Length ?? 0) / 1024}KB)");
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch
+                {
+                    probe = await ResolveFinalDirectUrlAsync(request.Url, request.Headers, ct).ConfigureAwait(false);
+                }
             }
             else
             {
@@ -674,9 +693,15 @@ public sealed class TizenPlayerController : IDisposable
     public async Task PrewarmStreamUrlAsync(string rawUrl, IReadOnlyDictionary<string, string>? headers, CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(rawUrl)) return;
+        if (_prewarmCache.TryGetValue(rawUrl, out var existing) && (DateTimeOffset.UtcNow - existing.WarmedAt).TotalMinutes < 5)
+        {
+            return;
+        }
         try
         {
-            var probe = await ResolveFinalDirectUrlAsync(rawUrl, headers, ct).ConfigureAwait(false);
+            // Single-flight: compartilha o probe em voo com PlayAsync (com timeout interno de 5s) para evitar conexões duplicadas
+            var probeTask = _inFlightProbes.GetOrAdd(rawUrl, key => RunAndCleanupProbeAsync(key, headers));
+            var probe = await probeTask.WaitAsync(ct).ConfigureAwait(false);
             if (probe.ContentLength > 0 || probe.HeadBootstrapBytes is { Length: > 0 })
             {
                 if (_prewarmCache.Count >= 4)
@@ -706,6 +731,18 @@ public sealed class TizenPlayerController : IDisposable
         catch
         {
             // Otimização silenciosa
+        }
+    }
+
+    private async Task<DirectUrlProbeResult> RunAndCleanupProbeAsync(string rawUrl, IReadOnlyDictionary<string, string>? headers)
+    {
+        try
+        {
+            return await ResolveFinalDirectUrlAsync(rawUrl, headers, CancellationToken.None).ConfigureAwait(false);
+        }
+        finally
+        {
+            _inFlightProbes.TryRemove(rawUrl, out _);
         }
     }
 
