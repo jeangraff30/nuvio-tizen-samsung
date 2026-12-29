@@ -64,7 +64,6 @@ public sealed class PlayerOverlayView : View
 
     // 3. Main Nuvio TV Minimalist HUD
     private readonly View _hudContainer;
-    private readonly View _hudScrim;
     private readonly View _mainBarGroup;
     private readonly View _hudChromeGroup;
     private readonly TextLabel _eyebrowLabel;
@@ -393,13 +392,6 @@ public sealed class PlayerOverlayView : View
             BackgroundColor = Color.Transparent
         };
 
-        _hudScrim = PlayerVisualHelper.CreateVerticalGradient(
-            0f, 620f, NuvioThemeTokens.ViewportWidth, 460f,
-            (0.0f, Color.Transparent),
-            (0.45f, NuvioThemeTokens.FromHex("#000000", 0.42f)),
-            (1.0f, NuvioThemeTokens.FromHex("#000000", 0.86f)));
-        _hudContainer.Add(_hudScrim);
-
         // 5A. Main Bar Group: Full-HUD Chrome (hidden in seek-only minimal mode) + Scrubber + Tracking Timestamp
         _mainBarGroup = new View
         {
@@ -721,9 +713,9 @@ public sealed class PlayerOverlayView : View
         {
             Position = new Position(0f, 0f),
             Size = new Size(1768f, 220f),
-            BackgroundColor = new Color(0.38f, 0.41f, 0.46f, 0.56f),
+            BackgroundColor = new Color(0.16f, 0.18f, 0.22f, 0.66f),
             BorderlineWidth = 1.25f,
-            BorderlineColor = new Color(1f, 1f, 1f, 0.36f)
+            BorderlineColor = new Color(1f, 1f, 1f, 0.30f)
         };
         NuvioUiComponents.ApplyCircularRoundedCorners(_trayInfoBoxBg, 34f);
         NuvioUiComponents.ApplyDepthShadow(_trayInfoBoxBg, blurRadius: 28f, opacity: 0.48f, offsetY: 12f, extents: 2f);
@@ -4976,9 +4968,9 @@ public sealed class PlayerOverlayView : View
 
     private void HighlightActivePill(TrayTab tab)
     {
-        // Frosted Liquid Glass resting pill with subtle bright lift on the active tab when tray content below is focused
-        var normal = new Color(0.43f, 0.45f, 0.50f, 0.48f);
-        var active = new Color(0.68f, 0.71f, 0.76f, 0.58f);
+        // Darker smoky Liquid Glass resting pill with subtle lift on the active tab when tray content below is focused
+        var normal = new Color(0.18f, 0.20f, 0.24f, 0.58f);
+        var active = new Color(0.32f, 0.35f, 0.40f, 0.68f);
         _infoPillBtn.SetNormalBackground(tab is TrayTab.Info or TrayTab.Cast ? active : normal);
         _cwPillBtn.SetNormalBackground(tab == TrayTab.ContinueWatching ? active : normal);
         _episodesPillBtn.SetNormalBackground(tab == TrayTab.Episodes ? active : normal);
@@ -5002,12 +4994,12 @@ public sealed class PlayerOverlayView : View
         var focusedInk = NuvioThemeTokens.FromHex("#141416");
         var card = new NuvioFocusableCard(
             width: 52f, height: 52f,
-            normalBackground: new Color(0.61f, 0.64f, 0.69f, 0.42f),
+            normalBackground: new Color(0.20f, 0.22f, 0.26f, 0.56f),
             focusedBackground: Color.White,
             focusRingColor: Color.Transparent,
             cornerRadius: 26f, focusedScale: 1.10f, borderless: true, enableDepthShadow: true,
             animateBackgroundFill: true, focusAnimDurationMs: 180,
-            restingBorderColor: new Color(1f, 1f, 1f, 0.48f),
+            restingBorderColor: new Color(1f, 1f, 1f, 0.42f),
             restingBorderWidth: 1.4f)
         {
             Position = new Position(x, y)
@@ -5032,12 +5024,12 @@ public sealed class PlayerOverlayView : View
         var focusedInk = NuvioThemeTokens.FromHex("#141416");
         var card = new NuvioFocusableCard(
             width: w, height: 50f,
-            normalBackground: new Color(0.43f, 0.45f, 0.50f, 0.48f),
+            normalBackground: new Color(0.18f, 0.20f, 0.24f, 0.58f),
             focusedBackground: Color.White,
             focusRingColor: Color.Transparent,
             cornerRadius: 25f, focusedScale: 1.06f, borderless: true, enableDepthShadow: true,
             animateBackgroundFill: true, focusAnimDurationMs: 170,
-            restingBorderColor: new Color(1f, 1f, 1f, 0.42f),
+            restingBorderColor: new Color(1f, 1f, 1f, 0.38f),
             restingBorderWidth: 1.4f)
         {
             Position = new Position(x, 0)
@@ -5065,12 +5057,12 @@ public sealed class PlayerOverlayView : View
         var focusedInk = NuvioThemeTokens.FromHex("#141416");
         var card = new NuvioFocusableCard(
             width: w, height: h,
-            normalBackground: new Color(1f, 1f, 1f, 0.20f),
+            normalBackground: new Color(0.14f, 0.16f, 0.20f, 0.54f),
             focusedBackground: Color.White,
             focusRingColor: Color.Transparent,
             cornerRadius: h / 2f, focusedScale: 1.05f, borderless: true, enableDepthShadow: true,
             animateBackgroundFill: true, focusAnimDurationMs: 170,
-            restingBorderColor: new Color(1f, 1f, 1f, 0.38f),
+            restingBorderColor: new Color(1f, 1f, 1f, 0.34f),
             restingBorderWidth: 1.25f)
         {
             Position = new Position(x, y)
